@@ -3,8 +3,11 @@ Package {
     version: "0.1.0"
     src: "src"
     entry: "visual_blood_gui.main"
+    caps: [.Fs, .Clock, .Stdio, .Env]
+    test_caps: [.Fs, .Clock]
     deps: [
         Dep { name: "visual_blood_core", caps: [] }
+        Dep { name: "visual_blood_data", caps: [.Fs, .Clock, .Stdio] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
     ]

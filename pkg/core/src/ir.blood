@@ -1,0 +1,355 @@
+namespace visual_blood_core
+
+@derive(Eq, std.Json)
+pub struct Component {
+    pub id: str
+    pub kind: str
+    pub label: str
+    pub x: i64 = 16
+    pub y: i64 = 16
+    pub w: i64 = 200
+    pub h: i64 = 36
+    pub text: str = ""
+    pub binding: str = ""
+    pub on_click: str = ""
+    pub on_change: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct NonVisual {
+    pub id: str
+    pub kind: str
+    pub target: str = ""
+    pub query: str = ""
+    pub enabled: bool = true
+}
+
+@derive(Eq, std.Json)
+pub struct Form {
+    pub id: str
+    pub title: str
+    pub width: i64 = 1120
+    pub height: i64 = 720
+    pub grid_size: i64 = 8
+    pub components: Vec<Component> = []
+    pub non_visuals: Vec<NonVisual> = []
+}
+
+@derive(Eq, std.Json)
+pub struct Project {
+    pub name: str
+    pub version: str = "0.1.0"
+    pub active_form: str = "frmJournaal"
+    pub forms: Vec<Form> = []
+}
+
+pub fn snap(v: i64, grid: i64) -> i64 {
+    if grid <= 1 {
+        return v
+    }
+    let half = grid / 2
+    if v >= 0 {
+        ((v + half) / grid) * grid
+    } else {
+        ((v - half) / grid) * grid
+    }
+}
+
+pub fn project_to_json(p: Project) -> str {
+    let raw = std.json.encode(p)
+    try {
+        std.json.format_pretty(raw)?
+    } catch {
+        std.json.Bad { .. } => raw,
+    }
+}
+
+pub fn project_from_json(raw: str) -> Project fails { std.json.Bad } {
+    std.json.decode<Project>(raw)?
+}
+
+pub fn active_form_index(p: Project) -> u64 {
+    let i: u64 = 0
+    while i < p.forms.len() {
+        if p.forms[i].id == p.active_form {
+            return i
+        }
+        i = i + 1
+    }
+    0
+}
+
+pub fn add_component(mut p: Project, kind: str, id: str, label: str, x: i64, y: i64) {
+    if p.forms.len() == 0 {
+        return
+    }
+    let fi = active_form_index(p)
+    let grid = p.forms[fi].grid_size
+    let spec = palette_find(kind)
+    let c = Component {
+        id: id.clone(),
+        kind: kind.clone(),
+        label: label.clone(),
+        x: snap(x, grid),
+        y: snap(y, grid),
+        w: spec.default_w,
+        h: spec.default_h,
+        text: label.clone(),
+        binding: "",
+        on_click: "",
+        on_change: "",
+    }
+    p.forms[fi].components.push(move c)
+}
+
+pub fn add_non_visual(mut p: Project, kind: str, id: str, target: str, query: str) {
+    if p.forms.len() == 0 {
+        return
+    }
+    let fi = active_form_index(p)
+    let nv = NonVisual {
+        id: id.clone(),
+        kind: kind.clone(),
+        target: target.clone(),
+        query: query.clone(),
+        enabled: true,
+    }
+    p.forms[fi].non_visuals.push(move nv)
+}
+
+pub fn move_component(mut p: Project, id: str, dx: i64, dy: i64) {
+    if p.forms.len() == 0 {
+        return
+    }
+    let fi = active_form_index(p)
+    let grid = p.forms[fi].grid_size
+    let i: u64 = 0
+    while i < p.forms[fi].components.len() {
+        if p.forms[fi].components[i].id == id {
+            let nx = snap(p.forms[fi].components[i].x + dx, grid)
+            let ny = snap(p.forms[fi].components[i].y + dy, grid)
+            p.forms[fi].components[i].x = if nx < 0 { 0 } else { nx }
+            p.forms[fi].components[i].y = if ny < 0 { 0 } else { ny }
+            return
+        }
+        i = i + 1
+    }
+}
+
+pub fn resize_component(mut p: Project, id: str, dw: i64, dh: i64) {
+    if p.forms.len() == 0 {
+        return
+    }
+    let fi = active_form_index(p)
+    let grid = p.forms[fi].grid_size
+    let i: u64 = 0
+    while i < p.forms[fi].components.len() {
+        if p.forms[fi].components[i].id == id {
+            let nw = snap(p.forms[fi].components[i].w + dw, grid)
+            let nh = snap(p.forms[fi].components[i].h + dh, grid)
+            p.forms[fi].components[i].w = if nw < 32 { 32 } else { nw }
+            p.forms[fi].components[i].h = if nh < 24 { 24 } else { nh }
+            return
+        }
+        i = i + 1
+    }
+}
+
+pub fn set_component_prop(mut p: Project, id: str, prop: str, val: str) {
+    if p.forms.len() == 0 {
+        return
+    }
+    let fi = active_form_index(p)
+    let i: u64 = 0
+    while i < p.forms[fi].components.len() {
+        if p.forms[fi].components[i].id == id {
+            if prop == "label" {
+                p.forms[fi].components[i].label = val.clone()
+            } else if prop == "text" {
+                p.forms[fi].components[i].text = val.clone()
+            } else if prop == "binding" {
+                p.forms[fi].components[i].binding = val.clone()
+            } else if prop == "on_click" {
+                p.forms[fi].components[i].on_click = val.clone()
+            } else if prop == "on_change" {
+                p.forms[fi].components[i].on_change = val.clone()
+            }
+            return
+        }
+        i = i + 1
+    }
+}
+
+pub fn delete_component(mut p: Project, id: str) {
+    if p.forms.len() == 0 {
+        return
+    }
+    let fi = active_form_index(p)
+    let kept: Vec<Component> = []
+    let i: u64 = 0
+    while i < p.forms[fi].components.len() {
+        if p.forms[fi].components[i].id != id {
+            kept.push(p.forms[fi].components[i].clone())
+        }
+        i = i + 1
+    }
+    p.forms[fi].components = kept
+}
+
+pub fn emit_blood_unit(f: Form) -> str {
+    let out = "// Generated by Visual-Blood RAD IDE from form ${f.id}\n"
+    out.push("namespace ${f.id}_unit\n\n")
+    out.push("// Non-visual capability tray (${f.non_visuals.len()} components)\n")
+    let ni: u64 = 0
+    while ni < f.non_visuals.len() {
+        let nv = f.non_visuals[ni].clone()
+        out.push("//   [${nv.kind}] ${nv.id} -> ${nv.target}\n")
+        ni = ni + 1
+    }
+    out.push("\npub fn wire_capabilities() {\n")
+    out.push("    // provide { sql.sqlite.Open(db_path, .{}), mcp.Stdio } { ... }\n")
+    out.push("}\n\n")
+    out.push("// Event handlers\n")
+    let ci: u64 = 0
+    while ci < f.components.len() {
+        let c = f.components[ci].clone()
+        if !c.on_click.is_empty() {
+            out.push("pub fn ${c.on_click}() {\n    // TODO: handle click for ${c.id} (${c.kind})\n}\n\n")
+        }
+        if !c.on_change.is_empty() {
+            out.push("pub fn ${c.on_change}(value: str) {\n    // TODO: handle change for ${c.id} (${c.kind})\n}\n\n")
+        }
+        ci = ci + 1
+    }
+    out
+}
+
+pub fn default_boekhouden_project(db_path: str) -> Project {
+    let comps: Vec<Component> = []
+    comps.push(Component {
+        id: "lbl_title",
+        kind: "TLabel",
+        label: "Boekhouden SKS — Journaal",
+        x: 16,
+        y: 16,
+        w: 360,
+        h: 32,
+        text: "Stichting Kleurrijk Segbroek (ANBI)",
+        binding: "",
+        on_click: "",
+        on_change: "",
+    })
+    comps.push(Component {
+        id: "flt_journaal",
+        kind: "TFilterBar",
+        label: "Filter Journaal",
+        x: 16,
+        y: 56,
+        w: 440,
+        h: 36,
+        text: "",
+        binding: "ds_journaal.filter",
+        on_click: "",
+        on_change: "on_filter_change",
+    })
+    comps.push(Component {
+        id: "btn_refresh",
+        kind: "TButton",
+        label: "Ververs",
+        x: 472,
+        y: 56,
+        w: 112,
+        h: 36,
+        text: "Ververs",
+        binding: "",
+        on_click: "on_refresh_click",
+        on_change: "",
+    })
+    comps.push(Component {
+        id: "bdg_count",
+        kind: "TBadge",
+        label: "Posten",
+        x: 600,
+        y: 56,
+        w: 120,
+        h: 32,
+        text: "ds_journaal.count",
+        binding: "ds_journaal.count",
+        on_click: "",
+        on_change: "",
+    })
+    comps.push(Component {
+        id: "grd_journaal",
+        kind: "TDataGrid",
+        label: "Journaal Grid",
+        x: 16,
+        y: 104,
+        w: 720,
+        h: 360,
+        text: "Datum | Status | Bron | Omschrijving | Bedrag",
+        binding: "ds_journaal.rows",
+        on_click: "on_post_select",
+        on_change: "",
+    })
+    comps.push(Component {
+        id: "crd_detail",
+        kind: "TCard",
+        label: "Post Regels (Debet / Credit)",
+        x: 16,
+        y: 480,
+        w: 720,
+        h: 184,
+        text: "Selecteer een journaalpost om de regels te bekijken",
+        binding: "ds_regels.rows",
+        on_click: "",
+        on_change: "",
+    })
+
+    let nvs: Vec<NonVisual> = []
+    nvs.push(NonVisual {
+        id: "sqlite_sks",
+        kind: "TSqliteConnection",
+        target: db_path.clone(),
+        query: "",
+        enabled: true,
+    })
+    nvs.push(NonVisual {
+        id: "qry_journaal",
+        kind: "TQuery",
+        target: "sqlite_sks",
+        query: "SELECT jp.id, jp.datum, jp.status, jp.bron, jp.omschrijving, COALESCE(SUM(jr.debet), 0) AS totaal_centen FROM journaalpost jp LEFT JOIN journaalregel jr ON jr.journaalpost_id = jp.id GROUP BY jp.id ORDER BY jp.datum DESC, jp.id DESC",
+        enabled: true,
+    })
+    nvs.push(NonVisual {
+        id: "ds_journaal",
+        kind: "TDataSource",
+        target: "qry_journaal",
+        query: "live_refresh=true",
+        enabled: true,
+    })
+    nvs.push(NonVisual {
+        id: "mcp_door",
+        kind: "TMcpServer",
+        target: "stdio://visual-blood-mcp",
+        query: "realtime_ide_sync=true",
+        enabled: true,
+    })
+
+    let forms: Vec<Form> = []
+    forms.push(Form {
+        id: "frmJournaal",
+        title: "Visual Boekhouden SKS — Journaal",
+        width: 1120,
+        height: 720,
+        grid_size: 8,
+        components: comps,
+        non_visuals: nvs,
+    })
+
+    Project {
+        name: "visual-boekhouden-sks",
+        version: "0.1.0",
+        active_form: "frmJournaal",
+        forms,
+    }
+}

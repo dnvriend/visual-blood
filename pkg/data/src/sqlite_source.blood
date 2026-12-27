@@ -1,0 +1,48 @@
+namespace visual_blood_data
+
+@derive(Eq, sql.Row)
+pub struct JournaalRow {
+    pub id: i64
+    pub datum: str
+    pub status: str
+    pub bron: str
+    pub omschrijving: str
+    pub totaal_centen: i64
+}
+
+@derive(Eq, sql.Row)
+pub struct JournaalRegelRow {
+    pub rekening_code: str
+    pub rekening_naam: str
+    pub debet: i64
+    pub credit: i64
+}
+
+pub fn query_journaal_in_db(filter: str, limit: i64) -> Vec<JournaalRow> needs { sql.Db } fails { sql.Error } {
+    let trimmed = filter.trim()
+    if trimmed.is_empty() {
+        sql"SELECT jp.id, jp.datum, jp.status, jp.bron, jp.omschrijving, COALESCE(SUM(jr.debet), 0) AS totaal_centen FROM journaalpost jp LEFT JOIN journaalregel jr ON jr.journaalpost_id = jp.id GROUP BY jp.id, jp.datum, jp.status, jp.bron, jp.omschrijving ORDER BY jp.datum DESC, jp.id DESC LIMIT $limit"
+            .query_as<JournaalRow>()?
+    } else {
+        let pat = "%${trimmed}%"
+        sql"SELECT jp.id, jp.datum, jp.status, jp.bron, jp.omschrijving, COALESCE(SUM(jr.debet), 0) AS totaal_centen FROM journaalpost jp LEFT JOIN journaalregel jr ON jr.journaalpost_id = jp.id WHERE jp.omschrijving LIKE $pat OR jp.status LIKE $pat OR jp.datum LIKE $pat OR jp.bron LIKE $pat GROUP BY jp.id, jp.datum, jp.status, jp.bron, jp.omschrijving ORDER BY jp.datum DESC, jp.id DESC LIMIT $limit"
+            .query_as<JournaalRow>()?
+    }
+}
+
+pub fn query_regels_in_db(post_id: i64) -> Vec<JournaalRegelRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT r.code AS rekening_code, r.naam AS rekening_naam, jr.debet, jr.credit FROM journaalregel jr JOIN grootboekrekening r ON r.id = jr.rekening_id WHERE jr.journaalpost_id = $post_id ORDER BY jr.id ASC"
+        .query_as<JournaalRegelRow>()?
+}
+
+pub fn query_journaal(db_path: str, filter: str, limit: i64) -> Vec<JournaalRow> needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(db_path, trusted: true) } {
+        query_journaal_in_db(filter, limit)?
+    }
+}
+
+pub fn query_regels(db_path: str, post_id: i64) -> Vec<JournaalRegelRow> needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(db_path, trusted: true) } {
+        query_regels_in_db(post_id)?
+    }
+}

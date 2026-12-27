@@ -1,6 +1,9 @@
 namespace visual_blood_cli
 
-pub fn dispatch(args: [str]) -> str {
+const DEFAULT_SKS_DB: str = "projects/visual-boekhouden-sks/sks-copy.db"
+const DEFAULT_VBF: str = "projects/visual-boekhouden-sks/app.vbf.json"
+
+pub fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Clock } {
     if args.len() == 0 {
         return visual_blood_core.status_line(visual_blood_core.AppState {})
     }
@@ -9,17 +12,64 @@ pub fn dispatch(args: [str]) -> str {
         return visual_blood_core.version_line()
     }
     if cmd == "--help" || cmd == "-h" || cmd == "help" {
-        return "Usage: visual-blood [--version | --help | status]"
+        return "Usage: visual-blood [init-boekhouden [path] | inspect <vbf> | codegen <vbf> | journaal [db] [filter] | mcp <vbf>]"
     }
     if cmd == "status" {
         return visual_blood_core.status_line(visual_blood_core.AppState {})
     }
-    "Unknown command: ${cmd}\nUsage: visual-blood [--version | --help | status]"
+    if cmd == "init-boekhouden" {
+        let target = if args.len() > 1 { args[1].clone() } else { DEFAULT_VBF.clone() }
+        let p = visual_blood_core.default_boekhouden_project(DEFAULT_SKS_DB)
+        let json = visual_blood_core.project_to_json(p)
+        try {
+            std.sys.write_text(target, json)?
+            return "Wrote ${target}"
+        } catch {
+            std.sys.IoError { .. } => return "Failed writing ${target}",
+        }
+    }
+    if cmd == "inspect" {
+        let target = if args.len() > 1 { args[1].clone() } else { DEFAULT_VBF.clone() }
+        let p = load_or_default(target)
+        let fi = visual_blood_core.active_form_index(p)
+        let f = p.forms[fi].clone()
+        return "Project: ${p.name} v${p.version} | Form: ${f.id} (${f.components.len()} visual, ${f.non_visuals.len()} non-visual)"
+    }
+    if cmd == "codegen" {
+        let target = if args.len() > 1 { args[1].clone() } else { DEFAULT_VBF.clone() }
+        let p = load_or_default(target)
+        let fi = visual_blood_core.active_form_index(p)
+        return visual_blood_core.emit_blood_unit(p.forms[fi])
+    }
+    if cmd == "journaal" {
+        let db = if args.len() > 1 { args[1].clone() } else { DEFAULT_SKS_DB.clone() }
+        let flt = if args.len() > 2 { args[2].clone() } else { "" }
+        let rows = try {
+            visual_blood_data.query_journaal(db, flt, 20)?
+        } catch {
+            err => return "SQLite error reading ${db}: ${std.text.show(err)}",
+        }
+        let out = "Journaal (${rows.len()} rows from ${db}):\n"
+        let i: u64 = 0
+        while i < rows.len() {
+            let r = rows[i].clone()
+            let amt = visual_blood_core.format_euro_cents(r.totaal_centen)
+            out.push("#${r.id} | ${r.datum} | ${r.status} | ${amt} | ${r.omschrijving}\n")
+            i = i + 1
+        }
+        return out
+    }
+    "Unknown command: ${cmd}\nUsage: visual-blood [init-boekhouden | inspect | codegen | journaal | mcp]"
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let raw = std.os.args()
+        if raw.len() >= 1 && raw[0] == "mcp" {
+            let target = if raw.len() > 1 { raw[1].clone() } else { DEFAULT_VBF.clone() }
+            run_mcp_stdio(target)
+            return 0
+        }
         let out = dispatch(raw)
         std.sys.Stdio.write_out("${out}\n") ?? ()
         0

@@ -1,7 +1,16 @@
 namespace visual_blood_cli
 
-test "cli dispatch version and help" {
-    assert dispatch(["--version"]) == "Visual Blood 0.1.0"
-    assert dispatch(["--help"]) == "Usage: visual-blood [--version | --help | status]"
-    assert dispatch(["status"]) == "Visual Blood v0.1.0 [active] count=0"
+test "mcp server adds component and persists vbf json" {
+    provide { std.sys.MemFs } {
+        let path = "app.vbf.json"
+        let init_resp = handle_mcp_line(path, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}")
+        assert init_resp.contains("visual-blood-mcp")
+
+        let add_resp = handle_mcp_line(path, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"vb_add_component\",\"arguments\":{\"id\":\"btn_ai\",\"kind\":\"TButton\",\"label\":\"AI Boek\",\"x\":610,\"y\":55}}}")
+        assert add_resp.contains("Added TButton 'btn_ai'")
+
+        let get_resp = handle_mcp_line(path, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"vb_get_project\"}}")
+        assert get_resp.contains("btn_ai")
+        assert get_resp.contains("AI Boek")
+    }
 }

@@ -34,3 +34,13 @@ pub fn status_line(state: AppState) -> str {
 pub fn version_line() -> str {
     "${APP_NAME} ${APP_VERSION}"
 }
+
+pub fn format_euro_cents(centen: i64) -> str {
+    let neg = centen < 0
+    let abs_c = if neg { -centen } else { centen }
+    let euros = abs_c / 100
+    let cents = abs_c % 100
+    let cents_str = if cents < 10 { "0${cents}" } else { "${cents}" }
+    let sign = if neg { "-" } else { "" }
+    "€ ${sign}${euros},${cents_str}"
+}

@@ -1,0 +1,52 @@
+namespace visual_blood_core
+
+@derive(Eq, std.Json)
+pub struct PaletteItem {
+    pub kind: str
+    pub category: str
+    pub label: str
+    pub default_w: i64
+    pub default_h: i64
+    pub is_non_visual: bool
+    pub description: str
+}
+
+pub fn default_palette() -> Vec<PaletteItem> {
+    let items: Vec<PaletteItem> = []
+    items.push(PaletteItem { kind: "TLabel", category: "Standard", label: "Label", default_w: 220, default_h: 28, is_non_visual: false, description: "Static or data-bound text label" })
+    items.push(PaletteItem { kind: "TButton", category: "Standard", label: "Button", default_w: 120, default_h: 36, is_non_visual: false, description: "Clickable action button with on_click handler" })
+    items.push(PaletteItem { kind: "TTextField", category: "Standard", label: "Text Field", default_w: 240, default_h: 36, is_non_visual: false, description: "Single-line text or decimal input" })
+    items.push(PaletteItem { kind: "TFilterBar", category: "Standard", label: "Filter Bar", default_w: 420, default_h: 36, is_non_visual: false, description: "Live query filter bar bound to TDataSource" })
+    items.push(PaletteItem { kind: "TSwitch", category: "Standard", label: "Switch", default_w: 140, default_h: 32, is_non_visual: false, description: "Native toggle switch" })
+    items.push(PaletteItem { kind: "TBadge", category: "Standard", label: "Badge", default_w: 112, default_h: 28, is_non_visual: false, description: "Status or counter pill badge" })
+    items.push(PaletteItem { kind: "TCard", category: "macOS", label: "Card Panel", default_w: 480, default_h: 180, is_non_visual: false, description: "Grouped detail container card" })
+    items.push(PaletteItem { kind: "TDataGrid", category: "Data", label: "Data Grid", default_w: 680, default_h: 340, is_non_visual: false, description: "Sortable, selectable grid bound to TDataSource" })
+    items.push(PaletteItem { kind: "TSqliteConnection", category: "Data", label: "SQLite Conn", default_w: 160, default_h: 48, is_non_visual: true, description: "Blood bsqlite / sql.sqlite database connection" })
+    items.push(PaletteItem { kind: "TQuery", category: "Data", label: "SQL Query", default_w: 160, default_h: 48, is_non_visual: true, description: "Typed @derive(sql.Row) query component" })
+    items.push(PaletteItem { kind: "TDataSource", category: "Data", label: "Data Source", default_w: 160, default_h: 48, is_non_visual: true, description: "Reactive binding bridge between TQuery and UI" })
+    items.push(PaletteItem { kind: "TMcpServer", category: "Web/MCP", label: "MCP Server", default_w: 160, default_h: 48, is_non_visual: true, description: "Embedded agent-first MCP control plane" })
+    items.push(PaletteItem { kind: "TOtelExporter", category: "Observability", label: "OTel Tracer", default_w: 160, default_h: 48, is_non_visual: true, description: "OpenTelemetry traces and metrics sink" })
+    items.push(PaletteItem { kind: "TScheduler", category: "EnterpriseAI", label: "Scheduler", default_w: 160, default_h: 48, is_non_visual: true, description: "Cron & budget-guarded task scheduler (pkg/schedule)" })
+    items.push(PaletteItem { kind: "TSwarmBus", category: "EnterpriseAI", label: "Swarm Bus", default_w: 160, default_h: 48, is_non_visual: true, description: "Multi-agent swarm coordinator & message bus" })
+    items
+}
+
+pub fn palette_find(kind: str) -> PaletteItem {
+    let items = default_palette()
+    let i: u64 = 0
+    while i < items.len() {
+        if items[i].kind == kind {
+            return items[i].clone()
+        }
+        i = i + 1
+    }
+    PaletteItem {
+        kind: kind.clone(),
+        category: "Custom",
+        label: "Component",
+        default_w: 200,
+        default_h: 36,
+        is_non_visual: false,
+        description: "Custom component",
+    }
+}

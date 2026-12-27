@@ -1,0 +1,150 @@
+namespace visual_blood_cli
+
+@derive(std.Json)
+struct RpcRequest {
+    pub jsonrpc: str = "2.0"
+    pub id: i64 = 0
+    pub method: str = ""
+    pub params: RpcParams = RpcParams {}
+}
+
+@derive(std.Json)
+struct RpcParams {
+    pub name: str = ""
+    pub arguments: ToolArgs = ToolArgs {}
+}
+
+@derive(std.Json)
+struct ToolArgs {
+    pub id: str = ""
+    pub kind: str = ""
+    pub label: str = ""
+    pub prop: str = ""
+    pub value: str = ""
+    pub x: i64 = 16
+    pub y: i64 = 16
+    pub dx: i64 = 0
+    pub dy: i64 = 0
+}
+
+@derive(std.Json)
+struct TextContent {
+    pub r#type: str = "text"
+    pub text: str
+}
+
+@derive(std.Json)
+struct ToolCallResult {
+    pub content: Vec<TextContent>
+}
+
+@derive(std.Json)
+struct RpcResponseText {
+    pub jsonrpc: str = "2.0"
+    pub id: i64
+    pub result: ToolCallResult
+}
+
+fn load_or_default(path: str) -> visual_blood_core.Project needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+    if text.is_empty() {
+        return visual_blood_core.default_boekhouden_project("/Users/dennisvriend/.config/boekhouden-sks-app/app.db")
+    }
+    try {
+        visual_blood_core.project_from_json(text)?
+    } catch {
+        std.json.Bad { .. } => visual_blood_core.default_boekhouden_project("/Users/dennisvriend/.config/boekhouden-sks-app/app.db"),
+    }
+}
+
+fn save_project(path: str, p: visual_blood_core.Project) needs { std.sys.Fs } {
+    let body = visual_blood_core.project_to_json(p)
+    try {
+        std.sys.write_text(path, body)?
+    } catch {
+        std.sys.IoError { .. } => (),
+    }
+}
+
+pub fn handle_mcp_line(project_path: str, line: str) -> str needs { std.sys.Fs } {
+    let trimmed = line.trim()
+    if trimmed.is_empty() {
+        return ""
+    }
+    let req = try {
+        std.json.decode<RpcRequest>(trimmed)?
+    } catch {
+        std.json.Bad { .. } => return "{\"jsonrpc\":\"2.0\",\"id\":0,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}",
+    }
+
+    if req.method == "initialize" {
+        return "{\"jsonrpc\":\"2.0\",\"id\":${req.id},\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"visual-blood-mcp\",\"version\":\"0.1.0\"}}}"
+    }
+    if req.method == "notifications/initialized" {
+        return ""
+    }
+    if req.method == "tools/list" {
+        return "{\"jsonrpc\":\"2.0\",\"id\":${req.id},\"result\":{\"tools\":[{\"name\":\"vb_list_palette\",\"description\":\"List all Visual-Blood palette components (visual and non-visual)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},{\"name\":\"vb_get_project\",\"description\":\"Read current .vbf.json project IR\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},{\"name\":\"vb_add_component\",\"description\":\"Add a component snapped to grid and live-update IDE\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"kind\":{\"type\":\"string\"},\"label\":{\"type\":\"string\"},\"x\":{\"type\":\"integer\"},\"y\":{\"type\":\"integer\"}},\"required\":[\"id\",\"kind\",\"label\"]}},{\"name\":\"vb_move_component\",\"description\":\"Move component by dx/dy snapped to grid and live-update IDE\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"dx\":{\"type\":\"integer\"},\"dy\":{\"type\":\"integer\"}},\"required\":[\"id\",\"dx\",\"dy\"]}},{\"name\":\"vb_set_property\",\"description\":\"Set label/text/binding/on_click/on_change property on a component and live-update IDE\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"prop\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"}},\"required\":[\"id\",\"prop\",\"value\"]}},{\"name\":\"vb_delete_component\",\"description\":\"Remove component by id and live-update IDE\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"]}}]}}"
+    }
+    if req.method == "tools/call" {
+        let name = req.params.name.clone()
+        let a = req.params.arguments.clone()
+        let out_text = if name == "vb_list_palette" {
+            std.json.encode(visual_blood_core.default_palette())
+        } else if name == "vb_get_project" {
+            let p = load_or_default(project_path)
+            visual_blood_core.project_to_json(p)
+        } else if name == "vb_add_component" {
+            let p = load_or_default(project_path)
+            visual_blood_core.add_component(mut p, a.kind, a.id, a.label, a.x, a.y)
+            save_project(project_path, p)
+            "Added ${a.kind} '${a.id}' -> live IDE updated (${project_path})"
+        } else if name == "vb_move_component" {
+            let p = load_or_default(project_path)
+            visual_blood_core.move_component(mut p, a.id, a.dx, a.dy)
+            save_project(project_path, p)
+            "Moved '${a.id}' by (${a.dx}, ${a.dy}) -> live IDE updated"
+        } else if name == "vb_set_property" {
+            let p = load_or_default(project_path)
+            visual_blood_core.set_component_prop(mut p, a.id, a.prop, a.value)
+            save_project(project_path, p)
+            "Set ${a.id}.${a.prop} = '${a.value}' -> live IDE updated"
+        } else if name == "vb_delete_component" {
+            let p = load_or_default(project_path)
+            visual_blood_core.delete_component(mut p, a.id)
+            save_project(project_path, p)
+            "Deleted '${a.id}' -> live IDE updated"
+        } else {
+            "Unknown tool: ${name}"
+        }
+        let items: Vec<TextContent> = []
+        items.push(TextContent { r#type: "text", text: out_text })
+        let resp = RpcResponseText {
+            jsonrpc: "2.0",
+            id: req.id,
+            result: ToolCallResult { content: items },
+        }
+        return std.json.encode(resp)
+    }
+    "{\"jsonrpc\":\"2.0\",\"id\":${req.id},\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}"
+}
+
+pub fn run_mcp_stdio(project_path: str) needs { std.sys.Stdio, std.sys.Fs } {
+    let buf = std.bytes.Bytes.new()
+    while true {
+        let n = try { std.sys.Stdio.read_in(mut buf)? } catch { std.sys.IoError { .. } => 0 }
+        if n == 0 {
+            break
+        }
+    }
+    let all = try { buf.to_str()? } catch { std.Malformed { .. } => "" }
+    let lines = all.lines()
+    let i: u64 = 0
+    while i < lines.len() {
+        let resp = handle_mcp_line(project_path, lines[i])
+        if !resp.is_empty() {
+            std.sys.Stdio.write_out("${resp}\n") ?? ()
+        }
+        i = i + 1
+    }
+}

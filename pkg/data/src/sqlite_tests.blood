@@ -1,0 +1,32 @@
+namespace visual_blood_data
+
+test "sqlite journaal and regels queries work on in-memory boekhouden fixture" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        sql.exec_script("
+            CREATE TABLE grootboekrekening (id INTEGER PRIMARY KEY, code TEXT NOT NULL, naam TEXT NOT NULL);
+            CREATE TABLE journaalpost (id INTEGER PRIMARY KEY, datum TEXT NOT NULL, status TEXT NOT NULL, bron TEXT NOT NULL, omschrijving TEXT NOT NULL);
+            CREATE TABLE journaalregel (id INTEGER PRIMARY KEY, journaalpost_id INTEGER NOT NULL, rekening_id INTEGER NOT NULL, debet INTEGER NOT NULL, credit INTEGER NOT NULL);
+            INSERT INTO grootboekrekening VALUES (1, '1100', 'Bank Hoofd'), (2, '4000', 'Projectkosten');
+            INSERT INTO journaalpost VALUES (10, '2026-12-15', 'bevestigd', 'bank_hoofd', 'URI Youth Workshop');
+            INSERT INTO journaalpost VALUES (11, '2026-12-16', 'voorstel', 'kas', 'Koffie vergadering');
+            INSERT INTO journaalregel VALUES (1, 10, 2, 12500, 0), (2, 10, 1, 0, 12500);
+            INSERT INTO journaalregel VALUES (3, 11, 2, 1850, 0), (4, 11, 1, 0, 1850);
+        ")?
+
+        let all = query_journaal_in_db("", 50)?
+        assert all.len() == 2
+        assert all[0].id == 11
+        assert all[0].totaal_centen == 1850
+        assert all[1].id == 10
+        assert all[1].totaal_centen == 12500
+
+        let filtered = query_journaal_in_db("Workshop", 50)?
+        assert filtered.len() == 1
+        assert filtered[0].omschrijving == "URI Youth Workshop"
+
+        let regels = query_regels_in_db(10)?
+        assert regels.len() == 2
+        assert regels[0].rekening_code == "4000"
+        assert regels[0].debet == 12500
+    }
+}

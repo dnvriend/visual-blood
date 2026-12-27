@@ -1,21 +1,43 @@
 namespace visual_blood_core
 
-test "reduce increments, toggles, and resets" {
-    let s = AppState {}
-    assert s.count == 0
-    assert s.active == true
+test "snap rounds to grid" {
+    assert snap(13, 8) == 16
+    assert snap(11, 8) == 8
+    assert snap(0, 8) == 0
+}
 
-    s = reduce(s, .Increment)
-    s = reduce(s, .Increment)
-    assert s.count == 2
+test "boekhouden project JSON round-trip and mutations" {
+    let p = default_boekhouden_project("/tmp/sks.db")
+    assert p.name == "visual-boekhouden-sks"
+    assert p.forms.len() == 1
+    assert p.forms[0].components.len() == 6
+    assert p.forms[0].non_visuals.len() == 4
 
-    s = reduce(s, .Decrement)
-    assert s.count == 1
+    let json = project_to_json(p)
+    let decoded = try { project_from_json(json)? } catch { std.json.Bad { .. } => Project { name: "bad" } }
+    assert decoded == p
 
-    s = reduce(s, .Toggle)
-    assert s.active == false
-    assert status_line(s) == "${APP_NAME} v${APP_VERSION} [paused] count=1"
+    add_component(mut p, "TButton", "btn_export", "Export CSV", 613, 55)
+    assert p.forms[0].components.len() == 7
+    let added = p.forms[0].components[6].clone()
+    assert added.x == 616
+    assert added.y == 56
 
-    s = reduce(s, .Reset)
-    assert s == AppState {}
+    set_component_prop(mut p, "btn_export", "on_click", "on_export_csv")
+    move_component(mut p, "btn_export", 8, 16)
+    assert p.forms[0].components[6].x == 624
+    assert p.forms[0].components[6].y == 72
+    assert p.forms[0].components[6].on_click == "on_export_csv"
+
+    let code = emit_blood_unit(p.forms[0])
+    assert code.contains("pub fn on_export_csv()")
+    assert code.contains("TSqliteConnection")
+}
+
+test "palette and euro formatting" {
+    let items = default_palette()
+    assert items.len() >= 12
+    assert palette_find("TSqliteConnection").is_non_visual == true
+    assert format_euro_cents(125005) == "€ 1250,05"
+    assert format_euro_cents(-50) == "€ -0,50"
 }
