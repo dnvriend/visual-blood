@@ -1,0 +1,4 @@
+title = "Visual Blood gitleaks config"
+
+[extend]
+useDefault = true

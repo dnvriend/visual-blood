@@ -1,0 +1,21 @@
+namespace visual_blood_core
+
+test "reduce increments, toggles, and resets" {
+    let s = AppState {}
+    assert s.count == 0
+    assert s.active == true
+
+    s = reduce(s, .Increment)
+    s = reduce(s, .Increment)
+    assert s.count == 2
+
+    s = reduce(s, .Decrement)
+    assert s.count == 1
+
+    s = reduce(s, .Toggle)
+    assert s.active == false
+    assert status_line(s) == "${APP_NAME} v${APP_VERSION} [paused] count=1"
+
+    s = reduce(s, .Reset)
+    assert s == AppState {}
+}

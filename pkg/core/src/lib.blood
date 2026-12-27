@@ -1,0 +1,36 @@
+namespace visual_blood_core
+
+pub const APP_NAME: str = "Visual Blood"
+pub const APP_VERSION: str = "0.1.0"
+
+@derive(Copy, Eq)
+pub struct AppState {
+    pub count: i64 = 0
+    pub active: bool = true
+}
+
+@derive(Copy, Eq)
+pub enum Action {
+    Increment
+    Decrement
+    Toggle
+    Reset
+}
+
+pub fn reduce(state: AppState, action: Action) -> AppState {
+    match action {
+        .Increment => AppState { count: state.count + 1, active: state.active },
+        .Decrement => AppState { count: state.count - 1, active: state.active },
+        .Toggle => AppState { count: state.count, active: !state.active },
+        .Reset => AppState {},
+    }
+}
+
+pub fn status_line(state: AppState) -> str {
+    let mode = if state.active { "active" } else { "paused" }
+    "${APP_NAME} v${APP_VERSION} [${mode}] count=${state.count}"
+}
+
+pub fn version_line() -> str {
+    "${APP_NAME} ${APP_VERSION}"
+}

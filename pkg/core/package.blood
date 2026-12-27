@@ -1,0 +1,7 @@
+Package {
+    name: "visual_blood_core"
+    version: "0.1.0"
+    src: "src"
+    caps: []
+    test_caps: []
+}

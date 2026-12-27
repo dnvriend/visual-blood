@@ -1,0 +1,11 @@
+Package {
+    name: "visual_blood_cli"
+    version: "0.1.0"
+    src: "src"
+    entry: "visual_blood_cli.main"
+    caps: [.Stdio, .Env, .Fs]
+    test_caps: []
+    deps: [
+        Dep { name: "visual_blood_core", caps: [] }
+    ]
+}

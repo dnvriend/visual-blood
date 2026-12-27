@@ -1,0 +1,12 @@
+namespace visual_blood_gui
+
+test "gui state transitions via MVU on()" {
+    let s = visual_blood_core.AppState {}
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+    on(mut s, move Msg.Increment, mut cmds)
+    assert s.count == 1
+    on(mut s, move Msg.Toggle, mut cmds)
+    assert s.active == false
+    on(mut s, move Msg.Reset, mut cmds)
+    assert s == visual_blood_core.AppState {}
+}

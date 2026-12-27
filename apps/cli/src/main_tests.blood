@@ -1,0 +1,7 @@
+namespace visual_blood_cli
+
+test "cli dispatch version and help" {
+    assert dispatch(["--version"]) == "Visual Blood 0.1.0"
+    assert dispatch(["--help"]) == "Usage: visual-blood [--version | --help | status]"
+    assert dispatch(["status"]) == "Visual Blood v0.1.0 [active] count=0"
+}
