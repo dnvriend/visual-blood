@@ -1,0 +1,347 @@
+namespace visual_blood_daw_ui
+
+// Dark Audacity 4 / Pro Studio DAW color palette.
+pub const COL_BG: str = "#11151C"
+pub const COL_SURFACE: str = "#171D27"
+pub const COL_SURFACE_ALT: str = "#1F2735"
+pub const COL_HEADER: str = "#1B2230"
+pub const COL_BORDER: str = "#2B3547"
+pub const COL_DIM: str = "#58657A"
+pub const COL_MUTED: str = "#8D9BB0"
+pub const COL_TEXT: str = "#E6EDF3"
+pub const COL_WHITE: str = "#F8FAFC"
+
+// Semantic DAW accent colors.
+pub const COL_BLUE: str = "#4E8DF5"
+pub const COL_BLUE_DARK: str = "#2A4D8F"
+pub const COL_CYAN: str = "#38BDF8"
+pub const COL_GREEN: str = "#10B981"
+pub const COL_AMBER: str = "#F59E0B"
+pub const COL_RED: str = "#EF4444"
+pub const COL_PURPLE: str = "#A855F7"
+pub const COL_ROSE: str = "#F43F5E"
+pub const COL_TEAL: str = "#14B8A6"
+
+// Timeline & meter semantic tokens.
+pub const COL_PLAYHEAD: str = "#F8FAFC"
+pub const COL_LOOP: str = "#38BDF8"
+pub const COL_SEL: str = "#4E8DF5"
+pub const COL_SPEC_SEL: str = "#F59E0B"
+pub const COL_ENVELOPE: str = "#FACC15"
+pub const COL_FADE: str = "#0B0F15"
+pub const COL_SLIDER_BG: str = "#263042"
+pub const COL_METER_OFF: str = "#202938"
+pub const COL_LABEL_BG: str = "#1A2232"
+pub const COL_LABEL_FLAG: str = "#F59E0B"
+
+/// Zero-dependency JSON builder for `blood_swift_kit.draw_view` commands.
+pub struct DrawBuf {
+    pub raw: str = "["
+    pub count: i64 = 0
+}
+
+pub fn draw_buf_new() -> DrawBuf {
+    DrawBuf { raw: "[", count: 0 }
+}
+
+priv fn push_cmd(mut b: DrawBuf, entry: str) {
+    if b.count > 0 {
+        b.raw.push(",")
+    }
+    b.raw.push(entry)
+    b.count = b.count + 1
+}
+
+pub fn draw_buf_finish(b: DrawBuf) -> str {
+    "${b.raw}]"
+}
+
+priv fn esc_json(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 4)
+    let bs = std.bytes.of_str(s)
+    let i: u64 = 0
+    while i < bs.len() {
+        let c = bs[i]
+        if c == 34u8 {
+            out.push_byte(92u8)
+            out.push_byte(34u8)
+        } else if c == 92u8 {
+            out.push_byte(92u8)
+            out.push_byte(92u8)
+        } else if c == 10u8 || c == 13u8 {
+            out.push_byte(32u8)
+        } else {
+            out.push_byte(c)
+        }
+        i = i + 1
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => s.clone() }
+}
+
+pub fn clamp_i64(v: i64, lo: i64, hi: i64) -> i64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn min_i64(a: i64, b: i64) -> i64 {
+    if a < b { a } else { b }
+}
+
+pub fn max_i64(a: i64, b: i64) -> i64 {
+    if a > b { a } else { b }
+}
+
+pub fn abs_i64(v: i64) -> i64 {
+    if v < 0 { -v } else { v }
+}
+
+priv fn format_alpha(alpha_pct: i64) -> str {
+    let a = clamp_i64(alpha_pct, 0, 100)
+    let whole = a / 100
+    let frac = a % 100
+    let frac_s = if frac < 10 { "0${frac}" } else { "${frac}" }
+    "${whole}.${frac_s}"
+}
+
+priv fn format_milli(v: i64) -> str {
+    let neg = v < 0
+    let a = if neg { -v } else { v }
+    let whole = a / 1000
+    let rem = a % 1000
+    let pad = if rem < 10 { "00${rem}" } else if rem < 100 { "0${rem}" } else { "${rem}" }
+    if neg { "-${whole}.${pad}" } else { "${whole}.${pad}" }
+}
+
+priv fn format_milli_array(samples: Vec<i64>) -> str {
+    let arr = "["
+    let i: u64 = 0
+    while i < samples.len() {
+        if i > 0 { arr.push(",") }
+        arr.push(format_milli(samples[i]))
+        i = i + 1
+    }
+    arr.push("]")
+    arr
+}
+
+priv fn format_int_array(vals: Vec<i64>) -> str {
+    let arr = "["
+    let i: u64 = 0
+    while i < vals.len() {
+        if i > 0 { arr.push(",") }
+        arr.push("${vals[i]}")
+        i = i + 1
+    }
+    arr.push("]")
+    arr
+}
+
+pub fn draw_rect(mut b: DrawBuf, x: i64, y: i64, w: i64, h: i64, color: str) {
+    push_cmd(mut b, "{\"op\":\"rect\",\"x\":${x},\"y\":${y},\"w\":${w},\"h\":${h},\"color\":\"${color}\"}")
+}
+
+pub fn draw_rect_stroke(mut b: DrawBuf, x: i64, y: i64, w: i64, h: i64, color: str, lw: i64) {
+    push_cmd(mut b, "{\"op\":\"rect\",\"x\":${x},\"y\":${y},\"w\":${w},\"h\":${h},\"color\":\"${color}\",\"stroke\":true,\"line_width\":${lw}}")
+}
+
+pub fn draw_rect_alpha(mut b: DrawBuf, x: i64, y: i64, w: i64, h: i64, color: str, alpha_pct: i64) {
+    let a = format_alpha(alpha_pct)
+    push_cmd(mut b, "{\"op\":\"rect\",\"x\":${x},\"y\":${y},\"w\":${w},\"h\":${h},\"color\":\"${color}\",\"alpha\":${a}}")
+}
+
+pub fn draw_rrect(mut b: DrawBuf, x: i64, y: i64, w: i64, h: i64, r: i64, color: str) {
+    push_cmd(mut b, "{\"op\":\"rrect\",\"x\":${x},\"y\":${y},\"w\":${w},\"h\":${h},\"r\":${r},\"color\":\"${color}\"}")
+}
+
+pub fn draw_rrect_stroke(mut b: DrawBuf, x: i64, y: i64, w: i64, h: i64, r: i64, color: str, lw: i64) {
+    push_cmd(mut b, "{\"op\":\"rrect\",\"x\":${x},\"y\":${y},\"w\":${w},\"h\":${h},\"r\":${r},\"color\":\"${color}\",\"stroke\":true,\"line_width\":${lw}}")
+}
+
+pub fn draw_line(mut b: DrawBuf, x1: i64, y1: i64, x2: i64, y2: i64, color: str, lw: i64) {
+    push_cmd(mut b, "{\"op\":\"line\",\"x\":${x1},\"y\":${y1},\"x2\":${x2},\"y2\":${y2},\"color\":\"${color}\",\"line_width\":${lw}}")
+}
+
+pub fn draw_circle(mut b: DrawBuf, x: i64, y: i64, r: i64, color: str) {
+    push_cmd(mut b, "{\"op\":\"circle\",\"x\":${x},\"y\":${y},\"r\":${r},\"color\":\"${color}\"}")
+}
+
+pub fn draw_circle_stroke(mut b: DrawBuf, x: i64, y: i64, r: i64, color: str, lw: i64) {
+    push_cmd(mut b, "{\"op\":\"circle\",\"x\":${x},\"y\":${y},\"r\":${r},\"color\":\"${color}\",\"stroke\":true,\"line_width\":${lw}}")
+}
+
+priv fn draw_text_styled(mut b: DrawBuf, x: i64, y: i64, w: i64, h: i64, align: str, text: str, color: str, size: i64, bold: bool, mono: bool) {
+    let eb = if bold { "true" } else { "false" }
+    let em = if mono { "true" } else { "false" }
+    if align == "center" {
+        push_cmd(mut b, "{\"op\":\"text\",\"x\":${x},\"y\":${y},\"w\":${w},\"h\":${h},\"align\":\"center\",\"text\":\"${esc_json(text)}\",\"color\":\"${color}\",\"size\":${size},\"bold\":${eb},\"mono\":${em}}")
+    } else if align == "trailing" {
+        push_cmd(mut b, "{\"op\":\"text\",\"x\":${x},\"y\":${y},\"w\":${w},\"align\":\"trailing\",\"text\":\"${esc_json(text)}\",\"color\":\"${color}\",\"size\":${size},\"bold\":${eb},\"mono\":${em}}")
+    } else {
+        push_cmd(mut b, "{\"op\":\"text\",\"x\":${x},\"y\":${y},\"text\":\"${esc_json(text)}\",\"color\":\"${color}\",\"size\":${size},\"bold\":${eb},\"mono\":${em}}")
+    }
+}
+
+pub fn draw_text(mut b: DrawBuf, x: i64, y: i64, text: str, color: str, size: i64, bold: bool) {
+    draw_text_styled(mut b, x, y, 0, 0, "leading", text, color, size, bold, true)
+}
+
+pub fn draw_text_center(mut b: DrawBuf, x: i64, y: i64, w: i64, h: i64, text: str, color: str, size: i64, bold: bool) {
+    draw_text_styled(mut b, x, y, w, h, "center", text, color, size, bold, true)
+}
+
+pub fn draw_text_right(mut b: DrawBuf, x: i64, y: i64, w: i64, text: str, color: str, size: i64, bold: bool) {
+    draw_text_styled(mut b, x, y, w, 0, "trailing", text, color, size, bold, true)
+}
+
+pub fn draw_text_sans(mut b: DrawBuf, x: i64, y: i64, text: str, color: str, size: i64, bold: bool) {
+    draw_text_styled(mut b, x, y, 0, 0, "leading", text, color, size, bold, false)
+}
+
+/// Emit Audacity-style dual-tone min/max + RMS waveform (`mins`, `maxs` in `-1000..=1000`, `rms` in `0..=1000`).
+pub fn draw_minmax_wave_milli(
+    mut b: DrawBuf,
+    x: i64,
+    y: i64,
+    w: i64,
+    h: i64,
+    peak_color: str,
+    rms_color: str,
+    mins: Vec<i64>,
+    maxs: Vec<i64>,
+    rms: Vec<i64>,
+) {
+    let mins_s = format_milli_array(mins)
+    let maxs_s = format_milli_array(maxs)
+    if rms.is_empty() {
+        push_cmd(mut b, "{\"op\":\"minmax_wave\",\"x\":${x},\"y\":${y},\"w\":${w},\"h\":${h},\"color\":\"${peak_color}\",\"mins\":${mins_s},\"maxs\":${maxs_s}}")
+    } else {
+        let rms_s = format_milli_array(rms)
+        push_cmd(mut b, "{\"op\":\"minmax_wave\",\"x\":${x},\"y\":${y},\"w\":${w},\"h\":${h},\"color\":\"${peak_color}\",\"color2\":\"${rms_color}\",\"mins\":${mins_s},\"maxs\":${maxs_s},\"rms\":${rms_s}}")
+    }
+}
+
+/// Emit filled closed 2D polygon (`points` as `[[x, y], ...]`) for fade wedges, playhead caps, and FFT fills.
+pub fn draw_polygon_fill(mut b: DrawBuf, pts: Vec<(i64, i64)>, color: str, alpha_pct: i64) {
+    if pts.len() < 2 { return }
+    let arr = format_points_array(pts)
+    let a = format_alpha(alpha_pct)
+    push_cmd(mut b, "{\"op\":\"polygon\",\"points\":${arr},\"color\":\"${color}\",\"alpha\":${a},\"stroke\":false,\"closed\":true}")
+}
+
+/// Emit stroked 2D polygon or open polyline curve (`points` as `[[x, y], ...]`) for envelopes and FFT outlines.
+pub fn draw_polygon_stroke(mut b: DrawBuf, pts: Vec<(i64, i64)>, color: str, alpha_pct: i64, lw: i64, closed: bool) {
+    if pts.len() < 2 { return }
+    let arr = format_points_array(pts)
+    let a = format_alpha(alpha_pct)
+    let cl = if closed { "true" } else { "false" }
+    push_cmd(mut b, "{\"op\":\"polygon\",\"points\":${arr},\"color\":\"${color}\",\"alpha\":${a},\"stroke\":true,\"line_width\":${lw},\"closed\":${cl}}")
+}
+
+priv fn format_points_array(pts: Vec<(i64, i64)>) -> str {
+    let arr = "["
+    let i: u64 = 0
+    while i < pts.len() {
+        if i > 0 { arr.push(",") }
+        let (px, py) = pts[i]
+        arr.push("[${px},${py}]")
+        i = i + 1
+    }
+    arr.push("]")
+    arr
+}
+
+/// Emit 2D spectrogram heatmap (`cells` in `0..=255`, `cols * rows`, `palette`: `"roseus"`, `"classic"`, `"grayscale"`).
+pub fn draw_heatmap(mut b: DrawBuf, x: i64, y: i64, w: i64, h: i64, cols: i64, rows: i64, cells: Vec<i64>, palette: str) {
+    if cols <= 0 || rows <= 0 || cells.is_empty() { return }
+    let arr = format_int_array(cells)
+    push_cmd(mut b, "{\"op\":\"heatmap\",\"x\":${x},\"y\":${y},\"w\":${w},\"h\":${h},\"cols\":${cols},\"rows\":${rows},\"cells\":${arr},\"palette\":\"${palette}\"}")
+}
+
+/// Parse `"x:y"` pointer or scroll payloads from `BSKDrawView`.
+pub fn parse_xy(val: str) -> (i64, i64) {
+    let parts = val.split(":")
+    if parts.len() < 2 {
+        return (0, 0)
+    }
+    let x = try { std.text.parse_i64(parts[0].trim())? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+    let y = try { std.text.parse_i64(parts[1].trim())? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+    (x, y)
+}
+
+/// Parse `"delta_x1000:x:y"` pinch-zoom payload from `BSKDrawView` (`phase = 7`).
+pub fn parse_pinch(val: str) -> (i64, i64, i64) {
+    let parts = val.split(":")
+    if parts.len() < 3 {
+        return (0, 0, 0)
+    }
+    let d = try { std.text.parse_i64(parts[0].trim())? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+    let x = try { std.text.parse_i64(parts[1].trim())? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+    let y = try { std.text.parse_i64(parts[2].trim())? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+    (d, x, y)
+}
+
+/// Decode `BSKDrawView` `number` into `(phase, shift, cmd, opt, ctrl)`.
+/// `phase = number % 10`; `mods = number / 10` (bit0=shift, bit1=cmd, bit2=opt, bit3=ctrl).
+pub fn decode_mouse_number(number: i64) -> (i64, bool, bool, bool, bool) {
+    let n = if number < 0 { 0 } else { number }
+    let phase = n % 10
+    let mods = n / 10
+    let shift = (mods % 2) == 1
+    let cmd = ((mods / 2) % 2) == 1
+    let opt = ((mods / 4) % 2) == 1
+    let ctrl = ((mods / 8) % 2) == 1
+    (phase, shift, cmd, opt, ctrl)
+}
+
+/// Format milliseconds as `HH:MM:SS.mmm` Audacity transport timecode.
+pub fn fmt_timecode_ms(ms: i64) -> str {
+    let clamped = if ms < 0 { 0 } else { ms }
+    let total_sec = clamped / 1000
+    let rem_ms = clamped % 1000
+    let hrs = total_sec / 3600
+    let mins = (total_sec / 60) % 60
+    let secs = total_sec % 60
+    let hs = if hrs < 10 { "0${hrs}" } else { "${hrs}" }
+    let ms_pad = if mins < 10 { "0${mins}" } else { "${mins}" }
+    let ss = if secs < 10 { "0${secs}" } else { "${secs}" }
+    let mmm = if rem_ms < 10 { "00${rem_ms}" } else if rem_ms < 100 { "0${rem_ms}" } else { "${rem_ms}" }
+    "${hs}:${ms_pad}:${ss}.${mmm}"
+}
+
+/// Format tenths of a dB (`gain_db_x10`) as `"+3.5 dB"` or `"-6.0 dB"`.
+pub fn fmt_db_x10(db_x10: i64) -> str {
+    let neg = db_x10 < 0
+    let a = if neg { -db_x10 } else { db_x10 }
+    let whole = a / 10
+    let tenth = a % 10
+    if db_x10 > 0 {
+        "+${whole}.${tenth} dB"
+    } else if neg {
+        "-${whole}.${tenth} dB"
+    } else {
+        "0.0 dB"
+    }
+}
+
+/// Format pan (`-100..=100`) as `"C"`, `"L35"`, `"R50"`.
+pub fn fmt_pan(pan: i64) -> str {
+    if pan == 0 {
+        "C"
+    } else if pan < 0 {
+        "L${-pan}"
+    } else {
+        "R${pan}"
+    }
+}
+
+/// Clip header / peak / RMS colors by Audacity clip color index.
+pub fn clip_palette(color_idx: i64) -> (str, str, str) {
+    let idx = ((color_idx % 6) + 6) % 6
+    match idx {
+        0 => ("#3B6FD4", "#4E8DF5", "#89B7FF"),
+        1 => ("#7C4DDA", "#A855F7", "#D4A5FF"),
+        2 => ("#158E80", "#14B8A6", "#6FE5D7"),
+        3 => ("#C27810", "#F59E0B", "#FCD36D"),
+        4 => ("#C93B52", COL_ROSE, "#FDA4AF"),
+        _ => ("#168A5C", "#10B981", "#6EE7B7"),
+    }
+}

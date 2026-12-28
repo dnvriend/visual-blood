@@ -1,0 +1,107 @@
+namespace visual_blood_audio_io
+
+/// Unified error type returned by CoreAudio, codec, and file I/O operations.
+@derive(Eq, Show)
+pub struct AudioIoError {
+    pub msg: str
+    pub code: i32 = 0
+}
+
+/// Snapshot of an audio hardware device reported by macOS CoreAudio HAL.
+@derive(Eq, Show)
+pub struct AudioDevice {
+    pub id: u32
+    pub name: str
+    pub input_channels: u32
+    pub output_channels: u32
+    pub nominal_sample_rate: f64
+    pub is_default_input: bool
+    pub is_default_output: bool
+}
+
+/// True when the device exposes at least one capture (input) channel.
+pub fn AudioDevice.has_input(d: AudioDevice) -> bool {
+    d.input_channels > 0u32
+}
+
+/// True when the device exposes at least one playback (output) channel.
+pub fn AudioDevice.has_output(d: AudioDevice) -> bool {
+    d.output_channels > 0u32
+}
+
+/// Enumerate all CoreAudio input and output devices currently visible on the system.
+/// Returns an empty list gracefully on headless systems with no audio hardware.
+pub fn list_devices() -> Vec<AudioDevice> needs { MacosAudioIo } {
+    let count = ffi_device_count()
+    let out = Vec.with_capacity<AudioDevice>(count.to_u64())
+    let i: u32 = 0
+    while i < count {
+        if ffi_device_info(i) is .Some((raw, name)) {
+            out.push(AudioDevice {
+                id: raw.device_id,
+                name,
+                input_channels: raw.input_channels,
+                output_channels: raw.output_channels,
+                nominal_sample_rate: raw.nominal_sample_rate,
+                is_default_input: raw.is_default_in != 0u32,
+                is_default_output: raw.is_default_out != 0u32,
+            })
+        }
+        i = i + 1
+    }
+    out
+}
+
+/// Enumerate only devices that expose capture (input) channels.
+pub fn list_input_devices() -> Vec<AudioDevice> needs { MacosAudioIo } {
+    let all = list_devices()
+    let out: Vec<AudioDevice> = []
+    for dev in move all {
+        if dev.input_channels > 0u32 {
+            out.push(move dev)
+        }
+    }
+    out
+}
+
+/// Enumerate only devices that expose playback (output) channels.
+pub fn list_output_devices() -> Vec<AudioDevice> needs { MacosAudioIo } {
+    let all = list_devices()
+    let out: Vec<AudioDevice> = []
+    for dev in move all {
+        if dev.output_channels > 0u32 {
+            out.push(move dev)
+        }
+    }
+    out
+}
+
+/// Return the system default CoreAudio output device, or `.None` if none is available.
+pub fn default_output_device() -> Option<AudioDevice> needs { MacosAudioIo } {
+    let def_id = ffi_default_output_device()
+    if def_id == 0u32 {
+        return .None
+    }
+    let devices = list_devices()
+    for dev in move devices {
+        if dev.id == def_id {
+            return .Some(move dev)
+        }
+    }
+    .None
+}
+
+/// Return the system default CoreAudio input device, or `.None` if none is available.
+pub fn default_input_device() -> Option<AudioDevice> needs { MacosAudioIo } {
+    let def_id = ffi_default_input_device()
+    if def_id == 0u32 {
+        return .None
+    }
+    let devices = list_devices()
+    for dev in move devices {
+        if dev.id == def_id {
+            return .Some(move dev)
+        }
+    }
+    .None
+}

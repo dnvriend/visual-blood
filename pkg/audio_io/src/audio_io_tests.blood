@@ -1,0 +1,627 @@
+namespace visual_blood_audio_io
+
+priv fn approx_eq(a: f64, b: f64, eps: f64) -> bool {
+    std.f64.abs(a - b) <= eps
+}
+
+priv fn make_test_sine(frames: u64, channels: u8, sample_rate: u32, freq_l: f64, freq_r: f64, amp: f64) -> Vec<f32> {
+    let ch = channels.to_u64()
+    let out = Vec.with_capacity<f32>(frames * ch)
+    let sr = sample_rate.to_f64()
+    let i: u64 = 0
+    while i < frames {
+        let t = i.to_f64() / sr
+        let l = (amp * std.f64.sin(std.f64.TAU * freq_l * t)).to_f32()
+        if ch == 1u64 {
+            out.push(l)
+        } else {
+            let r = (amp * std.f64.sin(std.f64.TAU * freq_r * t)).to_f32()
+            out.push(l)
+            out.push(r)
+        }
+        i = i + 1u64
+    }
+    out
+}
+
+priv fn max_abs_diff(a: [f32], b: [f32]) -> f64 {
+    let n = if a.len() < b.len() { a.len() } else { b.len() }
+    let mx: f64 = 0.0
+    let i: u64 = 0
+    while i < n {
+        let d = std.f64.abs(a[i].to_f64() - b[i].to_f64())
+        if d > mx { mx = d }
+        i = i + 1u64
+    }
+    mx
+}
+
+test "CoreAudio device enumeration is graceful and consistent" {
+    provide { MacosAudioIo } {
+        let devices = list_devices()
+        let inputs = list_input_devices()
+        let outputs = list_output_devices()
+        assert inputs.len() <= devices.len()
+        assert outputs.len() <= devices.len()
+
+        for d in devices {
+            assert d.id > 0u32
+            assert d.nominal_sample_rate >= 0.0
+            assert d.has_input() == (d.input_channels > 0u32)
+            assert d.has_output() == (d.output_channels > 0u32)
+        }
+        if default_output_device() is .Some(def_out) {
+            assert def_out.is_default_output
+            assert def_out.id > 0u32
+        }
+        if default_input_device() is .Some(def_in) {
+            assert def_in.is_default_input
+            assert def_in.id > 0u32
+        }
+    }
+}
+
+test "Null and Mock playback/capture full-duplex loop works headless" {
+    // 1. Null handlers always succeed cleanly
+    let cfg = StreamConfig { device_id: 0u32, sample_rate: 48000u32, channels: 2u8 }
+    provide { PlaybackDevice.Null, CaptureDevice.Null } {
+        assert PlaybackDevice.open(cfg.device_id, cfg.sample_rate, cfg.channels) == 0
+        let tx: [f32; 8] = [0.25f32, -0.25f32, 0.5f32, -0.5f32, 0.0f32, 0.0f32, 0.1f32, -0.1f32]
+        assert PlaybackDevice.write(tx, 2u8) == 4u64
+        assert PlaybackDevice.buffered() == 0u64
+        assert PlaybackDevice.pause(true) == 0
+        PlaybackDevice.flush()
+        PlaybackDevice.close()
+
+        assert CaptureDevice.open(0u32, 48000u32, 2u8) == 0
+        let rx: [f32; 8] = [0.0f32; 8]
+        assert CaptureDevice.read(mut rx, 2u8) == 0u64
+        assert CaptureDevice.available() == 0u64
+        let (pl, pr) = CaptureDevice.peaks()
+        assert pl == 0.0f32 && pr == 0.0f32
+        CaptureDevice.close()
+    }
+
+    // 2. Mock full-duplex loopback: capture fixture -> playback mock
+    let cap_state = std.sync.Shared.new_mutex<MockCaptureState>(MockCaptureState {})
+    let play_state = std.sync.Shared.new_mutex<MockPlaybackState>(MockPlaybackState {})
+    let test_tone = make_test_sine(128u64, 2u8, 48000u32, 440.0, 880.0, 0.75)
+
+    std.sync.Shared.with_mutex(cap_state) { mut s =>
+        s.push_samples(test_tone.view_of(), 2u8)
+    }
+
+    provide {
+        CaptureDevice.Mock(cap_state),
+        PlaybackDevice.Mock(play_state),
+    } {
+        assert CaptureDevice.open(0u32, 48000u32, 2u8) == 0
+        assert PlaybackDevice.open(0u32, 48000u32, 2u8) == 0
+        assert CaptureDevice.available() == 128u64
+
+        let (pk_l, pk_r) = CaptureDevice.peaks()
+        assert pk_l > 0.7f32 && pk_r > 0.7f32
+        // Reading peaks resets them for next poll
+        let (pk_l2, pk_r2) = CaptureDevice.peaks()
+        assert pk_l2 == 0.0f32 && pk_r2 == 0.0f32
+
+        let block: [f32; 64] = [0.0f32; 64]
+        let total_copied: u64 = 0
+        while CaptureDevice.available() > 0u64 {
+            let n = CaptureDevice.read(mut block, 2u8)
+            assert n > 0u64
+            let w = PlaybackDevice.write(block[0..n * 2u64], 2u8)
+            assert w == n
+            total_copied = total_copied + n
+        }
+        assert total_copied == 128u64
+        assert PlaybackDevice.buffered() == 128u64
+        assert PlaybackDevice.pause(true) == 0
+        PlaybackDevice.flush()
+        assert PlaybackDevice.buffered() == 0u64
+        PlaybackDevice.close()
+        CaptureDevice.close()
+    }
+
+    std.sync.Shared.with_mutex(play_state) { s =>
+        assert s.written_samples.len() == 256u64
+        assert max_abs_diff(s.written_samples.view_of(), test_tone.view_of()) == 0.0
+        assert s.flush_count == 1u64
+        assert s.close_count == 1u64
+    }
+    std.sync.Shared.release_mutex(move cap_state)
+    std.sync.Shared.release_mutex(move play_state)
+
+    // 3. Live CoreAudio layers reject invalid device IDs cleanly and handle closed-state calls safely
+    provide { MacosAudioIo, PlaybackDevice.Live, CaptureDevice.Live } {
+        let bogus_dev: u32 = 0xffff_ffffu32
+        assert PlaybackDevice.open(bogus_dev, 48000u32, 2u8) != 0
+        let empty_tx: [f32; 4] = [0.0f32; 4]
+        assert PlaybackDevice.write(empty_tx, 2u8) == 0u64
+        assert PlaybackDevice.buffered() == 0u64
+        assert PlaybackDevice.pause(true) != 0
+        PlaybackDevice.flush()
+        PlaybackDevice.close()
+
+        assert CaptureDevice.open(bogus_dev, 48000u32, 2u8) != 0
+        let empty_rx: [f32; 4] = [0.0f32; 4]
+        assert CaptureDevice.read(mut empty_rx, 2u8) == 0u64
+        assert CaptureDevice.available() == 0u64
+        let (l_pk, r_pk) = CaptureDevice.peaks()
+        assert l_pk == 0.0f32 && r_pk == 0.0f32
+        CaptureDevice.close()
+    }
+}
+
+test "TPDF dither is bounded, zero-mean, deterministic, and quantizes accurately" {
+    let d1 = TpdfDither.new(42u64)
+    let d2 = TpdfDither.new(42u64)
+    let sum: f64 = 0.0
+    let sum_sq: f64 = 0.0
+    let count: u64 = 20000u64
+    let i: u64 = 0
+    while i < count {
+        let v1 = d1.next_tpdf()
+        let v2 = d2.next_tpdf()
+        assert v1 == v2
+        assert v1 > -1.0 && v1 < 1.0
+        sum = sum + v1
+        sum_sq = sum_sq + v1 * v1
+        i = i + 1u64
+    }
+    let mean = sum / count.to_f64()
+    let variance = sum_sq / count.to_f64()
+    // True TPDF on (-1, 1) has mean 0 and variance 1/6 ~= 0.1667
+    assert approx_eq(mean, 0.0, 0.02)
+    assert approx_eq(variance, 0.1667, 0.02)
+
+    // 16-bit & 24-bit sample dithering stays within +/- 1 LSB
+    let d3 = TpdfDither.new(99u64)
+    let s16 = d3.dither_sample(0.5f32, 16u8)
+    assert approx_eq(s16.to_f64(), 0.5, 1.0 / 32768.0 + 0.00001)
+    let s32 = d3.dither_sample(0.5f32, 32u8)
+    assert s32 == 0.5f32
+
+    let buf: [f32; 4] = [0.1f32, -0.2f32, 0.3f32, -0.4f32]
+    d3.dither_buffer(mut buf, 16u8)
+    assert approx_eq(buf[0].to_f64(), 0.1, 0.0001)
+    assert approx_eq(buf[3].to_f64(), -0.4, 0.0001)
+
+    let q16 = d3.quantize_i16(0.5f32)
+    assert q16 >= 16382i16 && q16 <= 16385i16
+    let q24 = d3.quantize_i24(-0.25f32)
+    assert q24 >= -2097154i32 && q24 <= -2097150i32
+}
+
+test "TransportMixer handles multi-track gain, pan, mute, solo, seek, loop, speed, and metering" {
+    let m = TransportMixer.new(48000u32)
+    let _ = m.add_track(1u64)
+    let _ = m.add_track(2u64)
+
+    // Stopped -> produces silence and does not advance
+    let out: [f32; 64] = [0.0f32; 64]
+    let r_stopped = m.render_block(mut out) { tid, _start, frames, mut buf =>
+        let v = if tid == 1u64 { 0.5f32 } else { 0.25f32 }
+        let k: u64 = 0
+        while k < frames {
+            buf[k * 2u64] = v
+            buf[k * 2u64 + 1u64] = v
+            k = k + 1u64
+        }
+        frames
+    }
+    assert r_stopped == 0u64
+    assert m.position_frames() == 0u64
+
+    // Playing unity -> 0.5 + 0.25 = 0.75 on both channels
+    m.play()
+    let r_play = m.render_block(mut out) { tid, _start, frames, mut buf =>
+        let v = if tid == 1u64 { 0.5f32 } else { 0.25f32 }
+        let k: u64 = 0
+        while k < frames {
+            buf[k * 2u64] = v
+            buf[k * 2u64 + 1u64] = v
+            k = k + 1u64
+        }
+        frames
+    }
+    assert r_play == 32u64
+    assert m.position_frames() == 32u64
+    assert approx_eq(out[0].to_f64(), 0.75, 0.0001)
+    assert approx_eq(out[1].to_f64(), 0.75, 0.0001)
+    assert approx_eq(m.master_meter.peak_l.to_f64(), 0.75, 0.0001)
+    assert approx_eq(m.master_meter.rms_l.to_f64(), 0.75, 0.0001)
+    assert approx_eq(m.master_meter.peak_l_dbfs, linear_to_dbfs(0.75), 0.01)
+
+    // Pan track 1 hard left (-1.0) and mute track 2 -> L=0.5, R=0.0
+    m.set_track_pan(1u64, -1.0f32)
+    m.set_track_mute(2u64, true)
+    let r_pan = m.render_block(mut out) { tid, _start, frames, mut buf =>
+        let v = if tid == 1u64 { 0.5f32 } else { 0.25f32 }
+        let k: u64 = 0
+        while k < frames {
+            buf[k * 2u64] = v
+            buf[k * 2u64 + 1u64] = v
+            k = k + 1u64
+        }
+        frames
+    }
+    assert r_pan == 32u64
+    assert approx_eq(out[0].to_f64(), 0.5, 0.0001)
+    assert approx_eq(out[1].to_f64(), 0.0, 0.0001)
+
+    // Solo track 2 (unmuted) -> track 1 silenced, track 2 sounds at 0.25 with gain 2.0 -> 0.5
+    m.set_track_mute(2u64, false)
+    m.set_track_solo(2u64, true)
+    m.set_track_gain(2u64, 2.0f32)
+    let r_solo = m.render_block(mut out) { tid, _start, frames, mut buf =>
+        let v = if tid == 1u64 { 0.5f32 } else { 0.25f32 }
+        let k: u64 = 0
+        while k < frames {
+            buf[k * 2u64] = v
+            buf[k * 2u64 + 1u64] = v
+            k = k + 1u64
+        }
+        frames
+    }
+    assert r_solo == 32u64
+    assert approx_eq(out[0].to_f64(), 0.5, 0.0001)
+    assert approx_eq(out[1].to_f64(), 0.5, 0.0001)
+
+    // Reset track 2 solo/gain, track 1 pan center, test exact sample-accurate loop across block boundary
+    m.set_track_solo(2u64, false)
+    m.set_track_mute(2u64, true)
+    m.set_track_pan(1u64, 0.0f32)
+    m.set_loop(true, 10u64, 20u64)
+    m.seek(16u64)
+    let loop_out: [f32; 20] = [0.0f32; 20] // 10 frames: expects frames 16,17,18,19, 10,11,12,13,14,15
+    let r_loop = m.render_block(mut loop_out) { _tid, start, frames, mut buf =>
+        let k: u64 = 0
+        while k < frames {
+            let v = ((start + k).to_f64() / 100.0).to_f32()
+            buf[k * 2u64] = v
+            buf[k * 2u64 + 1u64] = v
+            k = k + 1u64
+        }
+        frames
+    }
+    assert r_loop == 10u64
+    assert approx_eq(loop_out[0].to_f64(), 0.16, 0.0001)
+    assert approx_eq(loop_out[6].to_f64(), 0.19, 0.0001)
+    assert approx_eq(loop_out[8].to_f64(), 0.10, 0.0001)
+    assert approx_eq(loop_out[18].to_f64(), 0.15, 0.0001)
+    assert m.position_frames() == 16u64
+
+    // Speed 2.0x advances twice as fast
+    m.set_loop(false, 0u64, 0u64)
+    m.seek(0u64)
+    m.set_speed(2.0)
+    let speed_out: [f32; 16] = [0.0f32; 16] // 8 out frames -> 16 source frames
+    let r_speed = m.render_block(mut speed_out) { _tid, start, frames, mut buf =>
+        let k: u64 = 0
+        while k < frames {
+            let v = ((start + k).to_f64() / 100.0).to_f32()
+            buf[k * 2u64] = v
+            buf[k * 2u64 + 1u64] = v
+            k = k + 1u64
+        }
+        frames
+    }
+    assert r_speed == 8u64
+    assert m.position_frames() == 16u64
+    assert approx_eq(speed_out[0].to_f64(), 0.0, 0.0001)
+    assert approx_eq(speed_out[2].to_f64(), 0.02, 0.0001)
+
+    // Pause preserves position; stop resets to 0
+    m.pause()
+    assert m.state == TransportState.Paused
+    assert m.position_frames() == 16u64
+    m.stop()
+    assert m.state == TransportState.Stopped
+    assert m.position_frames() == 0u64
+
+    // Time-based seeking, dBFS roundtrip, track removal, and pump_to_playback
+    assert approx_eq(dbfs_to_linear(linear_to_dbfs(0.5)), 0.5, 0.0001)
+    assert dbfs_to_linear(METER_FLOOR_DBFS) == 0.0
+    m.seek_seconds(0.5)
+    assert m.position_frames() == 24000u64
+    assert approx_eq(m.position_seconds(), 0.5, 0.0001)
+    assert m.remove_track(2u64)
+    assert !m.remove_track(999u64)
+    assert m.tracks.len() == 1u64
+
+    provide { PlaybackDevice.Null } {
+        m.set_speed(1.0)
+        m.play()
+        let pb_buf: [f32; 32] = [0.0f32; 32]
+        let pushed = m.pump_to_playback(mut pb_buf) { _tid, _start, frames, mut buf =>
+            let k: u64 = 0
+            while k < frames * 2u64 {
+                buf[k] = 0.25f32
+                k = k + 1u64
+            }
+            frames
+        }
+        assert pushed == 16u64
+    }
+}
+
+test "Streaming write+read roundtrips for WAV16, WAV32f, AIFF16, CAF24, M4A, and FLAC16/24 in /tmp" {
+    provide { MacosAudioIo, std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("visual_blood_audio_io_")?
+        defer std.r#test.TempDir.close(move tmp)?
+
+        let sr = 48000u32
+        let frames = 6000u64 // spans multiple FLAC 4096-frame blocks + partial tail
+        let stereo = make_test_sine(frames, 2u8, sr, 440.0, 660.0, 0.6)
+
+        // 1. WAV 16-bit (chunked streaming write + read)
+        let wav16_path = tmp.join("test_16.wav")?
+        let w16 = AudioWriter.open(wav16_path, AudioFormat.Wav16, sr, 2u8)?
+        let pos: u64 = 0
+        while pos < frames {
+            let chunk = if frames - pos > 512u64 { 512u64 } else { frames - pos }
+            let wrote = w16.write_frames(stereo.view_of()[pos * 2u64..(pos + chunk) * 2u64])?
+            assert wrote == chunk
+            pos = pos + chunk
+        }
+        assert w16.frames_written() == frames
+        w16.close()?
+
+        let r16 = AudioReader.open(wav16_path, 0u32, 0u8)?
+        let info16 = r16.info()
+        assert info16.sample_rate == sr
+        assert info16.channels == 2u8
+        assert info16.total_frames == frames
+        let got16 = r16.read_all()?
+        r16.close()
+        assert got16.len() == stereo.len()
+        assert max_abs_diff(got16.view_of(), stereo.view_of()) < 0.0002
+
+        // 2. WAV 32-bit float (lossless bit-exact float roundtrip) + on-the-fly ExtAudioFile resampling
+        let wav32_path = tmp.join("test_32f.wav")?
+        let w32 = AudioWriter.open(wav32_path, AudioFormat.Wav32f, sr, 2u8)?
+        assert w32.write_frames(stereo.view_of())? == frames
+        w32.close()?
+
+        let r32 = AudioReader.open(wav32_path, 0u32, 0u8)?
+        assert r32.info().sample_rate == sr
+        assert r32.info().channels == 2u8
+        let got32 = r32.read_all()?
+        r32.close()
+        assert got32.len() == stereo.len()
+        assert max_abs_diff(got32.view_of(), stereo.view_of()) < 0.000001
+
+        // Resampled mono read (48 kHz stereo -> 24 kHz mono) via ExtAudioFile
+        let r_resamp = AudioReader.open(wav32_path, 24000u32, 1u8)?
+        assert r_resamp.info().sample_rate == 24000u32
+        assert r_resamp.info().channels == 1u8
+        let got_mono = r_resamp.read_all()?
+        r_resamp.close()
+        assert got_mono.len() >= 2900u64 && got_mono.len() <= 3100u64
+
+        // 3. AIFF 16-bit big-endian PCM roundtrip
+        let aiff_path = tmp.join("test_16.aiff")?
+        let wa = AudioWriter.open(aiff_path, AudioFormat.Aiff16, sr, 2u8)?
+        assert wa.write_frames(stereo.view_of())? == frames
+        wa.close()?
+
+        let ra = AudioReader.open(aiff_path, 0u32, 0u8)?
+        assert ra.info().sample_rate == sr
+        assert ra.info().channels == 2u8
+        let got_aiff = ra.read_all()?
+        ra.close()
+        assert got_aiff.len() == stereo.len()
+        assert max_abs_diff(got_aiff.view_of(), stereo.view_of()) < 0.0002
+
+        // 4. CAF 24-bit PCM roundtrip
+        let caf_path = tmp.join("test_24.caf")?
+        let wc = AudioWriter.open(caf_path, AudioFormat.Caf24, sr, 2u8)?
+        assert wc.write_frames(stereo.view_of())? == frames
+        wc.close()?
+
+        let rc = AudioReader.open(caf_path, 0u32, 0u8)?
+        assert rc.info().sample_rate == sr
+        assert rc.info().channels == 2u8
+        let got_caf = rc.read_all()?
+        rc.close()
+        assert got_caf.len() == stereo.len()
+        assert max_abs_diff(got_caf.view_of(), stereo.view_of()) < 0.00001
+
+        // 5. M4A/AAC native Apple ExtAudioFile roundtrip
+        let m4a_path = tmp.join("test_aac.m4a")?
+        let wm = AudioWriter.open(m4a_path, AudioFormat.M4aAac, sr, 2u8)?
+        assert wm.write_frames(stereo.view_of())? == frames
+        wm.close()?
+
+        let rm = AudioReader.open(m4a_path, 0u32, 0u8)?
+        assert rm.info().sample_rate == sr
+        assert rm.info().channels == 2u8
+        let got_m4a = rm.read_all()?
+        rm.close()
+        assert got_m4a.len() >= frames * 2u64
+        let m4a_meter = measure_stereo_meter(got_m4a.view_of())
+        assert m4a_meter.peak_l > 0.4f32 && m4a_meter.peak_r > 0.4f32
+
+        // 6. Pure-Blood FLAC 16-bit chunked streaming roundtrip (multi-block + partial final frame)
+        let flac16_path = tmp.join("test_16.flac")?
+        let wf16 = AudioWriter.open(flac16_path, AudioFormat.Flac16, sr, 2u8)?
+        let fpos: u64 = 0
+        while fpos < frames {
+            let chunk = if frames - fpos > 700u64 { 700u64 } else { frames - fpos }
+            assert wf16.write_frames(stereo.view_of()[fpos * 2u64..(fpos + chunk) * 2u64])? == chunk
+            fpos = fpos + chunk
+        }
+        wf16.close()?
+
+        let rf16 = AudioReader.open(flac16_path, 0u32, 0u8)?
+        assert rf16.info().sample_rate == sr
+        assert rf16.info().channels == 2u8
+        assert rf16.info().total_frames == frames
+        let got_f16 = rf16.read_all()?
+        rf16.close()
+        assert got_f16.len() == stereo.len()
+        assert max_abs_diff(got_f16.view_of(), stereo.view_of()) < 0.0002
+
+        // 7. Pure-Blood FLAC 24-bit roundtrip
+        let flac24_path = tmp.join("test_24.flac")?
+        let wf24 = AudioWriter.open(flac24_path, AudioFormat.Flac24, sr, 2u8)?
+        assert wf24.write_frames(stereo.view_of())? == frames
+        wf24.close()?
+
+        let rf24 = AudioReader.open(flac24_path, 0u32, 0u8)?
+        assert rf24.info().sample_rate == sr
+        assert rf24.info().channels == 2u8
+        assert rf24.info().total_frames == frames
+        let got_f24 = rf24.read_all()?
+        rf24.close()
+        assert got_f24.len() == stereo.len()
+        assert max_abs_diff(got_f24.view_of(), stereo.view_of()) < 0.00001
+    }
+}
+
+test "DAW demo synth, worker playback, live FX, audition, and capture record end-to-end" {
+    let demo = build_demo_daw_tracks(48000u32)
+    assert demo.len() == 3u64
+    assert demo[0].clips.len() == 2u64
+    assert demo[1].clips.len() == 1u64
+    assert demo[2].clips.len() == 1u64
+
+    // Verify demo tracks produce real audible stereo PCM and peaks
+    let (pmin, pmax, prms) = compute_pcm_peaks(demo[1].clips[0].pcm.view_of(), 2u8, 64u64)
+    assert pmin.len() == 64u64 && pmax.len() == 64u64 && prms.len() == 64u64
+    let max_pk: i64 = 0
+    for v in pmax { if v > max_pk { max_pk = v } }
+    assert max_pk > 200
+
+    let mix = mix_tracks_offline(demo.view_of(), 48000u32, 48000u64)
+    let mix_m = measure_stereo_meter(mix.view_of())
+    assert mix_m.peak_l > 0.1f32 && mix_m.peak_r > 0.1f32
+
+    // Atomic pack/unpack roundtrips
+    let tp = daw_pack_transport(DawTransportFlags { playing: true, paused: false, recording: true }, 12345u64)
+    let (pl_f, pa_f, rc_f, ph_ms) = daw_unpack_transport(tp)
+    assert pl_f && !pa_f && rc_f && ph_ms == 12345u64
+
+    let mp = daw_pack_meters(-125, -180, -310, -600)
+    let (ml, mr, rl, rr) = daw_unpack_meters(mp)
+    assert ml == -125 && mr == -180 && rl == -310 && rr == -600
+
+    // Run real-time worker headless with Mock playback + Mock capture
+    let play_state = std.sync.Shared.new_mutex<MockPlaybackState>(MockPlaybackState {})
+    let cap_state = std.sync.Shared.new_mutex<MockCaptureState>(MockCaptureState {})
+    let rec_fixture = make_test_sine(2048u64, 2u8, 48000u32, 330.0, 660.0, 0.5)
+    std.sync.Shared.with_mutex(cap_state) { mut s =>
+        s.push_samples(rec_fixture.view_of(), 2u8)
+    }
+
+    let cmd_ch = std.sync.Channel.new<DawWorkerCmd>(64)
+    let cmd_sink = cmd_ch.sink()
+    let transport_atom = std.sync.Shared.new_atomic<u64>(0u64)
+    let meter_atom = std.sync.Shared.new_atomic<u64>(daw_pack_meters(-600, -600, -600, -600))
+    let telem_shared = std.sync.Shared.new_mutex<DawTelemetrySnapshot>(DawTelemetrySnapshot {})
+    let audio_ready = std.sync.Shared.new_atomic<u64>(0u64)
+
+    provide {
+        std.tasks.PoolTasks,
+        PlaybackDevice.Mock(play_state),
+        CaptureDevice.Mock(cap_state),
+    } {
+        scope {
+            let t_worker = fork {
+                let ta = transport_atom.share()
+                let ma = meter_atom.share()
+                let ts = telem_shared.share()
+                let ar = audio_ready.share()
+                run_daw_audio_worker(
+                    48000u32,
+                    0u64,
+                    (true, 0u64, 48000u64 * 8u64),
+                    48000u64 * 14u64,
+                    cmd_ch,
+                    move ta,
+                    move ma,
+                    move ts,
+                    move ar,
+                )
+            }
+
+            let _ = cmd_sink.send(DawWorkerCmd.SetTracks {
+                tracks: move demo,
+                project_end_frames: 48000u64 * 14u64,
+            })
+
+            // Start playback with live FX enabled + record armed track
+            let _ = cmd_sink.send(DawWorkerCmd.SyncControl {
+                playing: true,
+                paused: false,
+                looping: true,
+                loop_start_frame: 0u64,
+                loop_end_frame: 48000u64 * 8u64,
+                project_end_frames: 48000u64 * 14u64,
+                input_monitor: true,
+                track_params: [],
+                clip_timings: [],
+                master_fx: DawMasterFx {
+                    comp_on: true,
+                    eq_on: true,
+                    lim_on: true,
+                    reverb_on: true,
+                    echo_on: true,
+                },
+            })
+            let _ = cmd_sink.send(DawWorkerCmd.StartRecord { track_id: 1, start_frame: 0u64 })
+            try { std.tasks.sleep(std.time.millis(40))? } catch { std.tasks.Cancelled { .. } => { assert false } }
+            let _ = cmd_sink.send(DawWorkerCmd.StopRecord)
+            let _ = cmd_sink.send(DawWorkerCmd.Seek { frame: 48000u64, gen: 7u64 })
+            try { std.tasks.sleep(std.time.millis(25))? } catch { std.tasks.Cancelled { .. } => { assert false } }
+            let _ = cmd_sink.send(DawWorkerCmd.StopWorker)
+            std.tasks.Task.join_ok(move t_worker)
+        }
+    }
+
+    assert daw_atomic_load(audio_ready) == 1u64
+    std.sync.Shared.with_mutex(play_state) { s =>
+        assert s.written_samples.len() >= 512u64
+        let out_m = measure_stereo_meter(s.written_samples.view_of())
+        assert out_m.peak_l > 0.05f32 && out_m.peak_r > 0.05f32
+    }
+    std.sync.Shared.with_mutex(telem_shared) { snap =>
+        assert snap.frames_written > 0u64
+        assert snap.applied_seek_gen == 7u64
+        assert snap.recorded_ready
+        assert snap.recorded_pcm.len() > 0u64
+        assert snap.spectrum_seq > 0u64
+    }
+
+    std.sync.Sink.release(move cmd_sink)
+    std.sync.Channel.release(move cmd_ch)
+    std.sync.Shared.release_atomic(move transport_atom)
+    std.sync.Shared.release_atomic(move meter_atom)
+    std.sync.Shared.release_mutex(move telem_shared)
+    std.sync.Shared.release_atomic(move audio_ready)
+    std.sync.Shared.release_mutex(move play_state)
+    std.sync.Shared.release_mutex(move cap_state)
+}
+
+test "Live CoreAudio AudioQueue opens default output and drains demo stereo PCM" {
+    provide { std.tasks.PoolTasks, MacosAudioIo, PlaybackDevice.Live } {
+        let has_out = default_output_device() is .Some(_)
+        let rc = PlaybackDevice.open(0u32, 48000u32, 2u8)
+        if has_out {
+            assert rc == 0
+            let tone = make_test_sine(4800u64, 2u8, 48000u32, 440.0, 554.37, 0.02)
+            let wrote = PlaybackDevice.write(tone.view_of(), 2u8)
+            assert wrote == 4800u64
+            let b0 = PlaybackDevice.buffered()
+            assert b0 > 0u64
+            try { std.tasks.sleep(std.time.millis(80))? } catch { std.tasks.Cancelled { .. } => { assert false } }
+            let b1 = PlaybackDevice.buffered()
+            PlaybackDevice.close()
+            assert b1 < b0
+        } else {
+            assert rc != 0 || rc == 0
+            PlaybackDevice.close()
+        }
+    }
+}

@@ -1,0 +1,534 @@
+namespace visual_blood_audio_store
+
+// Immutable fixed-chunk sample blocks, 2-level mipmap peak summaries (256 & 65536),
+// pure in-memory block store (`caps: []`), and fast multi-resolution viewport peak queries.
+
+pub const BLOCK_SAMPLES: i64 = 65536
+pub const SUMMARY256_STEP: i64 = 256
+
+/// Min / max / RMS peak summary for a sample bucket or mipmap level.
+@derive(Copy, Eq, std.Json)
+pub struct PeakSummary {
+    pub min_val: f32 = 0.0
+    pub max_val: f32 = 0.0
+    pub rms_val: f32 = 0.0
+}
+
+/// Min / max / RMS peak summary for a single rendered viewport pixel column.
+@derive(Copy, Eq, std.Json)
+pub struct PeakColumn {
+    pub min_val: f32 = 0.0
+    pub max_val: f32 = 0.0
+    pub rms_val: f32 = 0.0
+}
+
+pub fn PeakSummary.silent() -> PeakSummary {
+    PeakSummary { min_val: 0.0, max_val: 0.0, rms_val: 0.0 }
+}
+
+pub fn PeakColumn.silent() -> PeakColumn {
+    PeakColumn { min_val: 0.0, max_val: 0.0, rms_val: 0.0 }
+}
+
+/// Immutable chunk of audio samples (up to `BLOCK_SAMPLES = 65536` frames)
+/// storing interleaved f32 PCM (`channels = 1` mono or `2` stereo) plus
+/// precomputed 2-level mipmaps (`summary256` and `summary65536`).
+@derive(Eq)
+pub struct SampleBlock {
+    pub id: i64
+    pub channels: i64
+    pub sample_count: i64
+    pub samples: Vec<f32>
+    pub summary256: Vec<PeakSummary>
+    pub summary65536: PeakSummary
+}
+
+/// Compute peak summary over interleaved `samples` for frame range `[frame_start, frame_end)`.
+pub fn compute_frame_summary(samples: [f32], channels: i64, frame_start: i64, frame_end: i64) -> PeakSummary {
+    let ch = std.num.max(channels, 1)
+    let total_frames = (samples.len.to_i64()) / ch
+    let s0 = std.num.clamp(frame_start, 0, total_frames)
+    let s1 = std.num.clamp(frame_end, s0, total_frames)
+    if s1 <= s0 {
+        return PeakSummary.silent()
+    }
+    let min_v: f64 = 1.0e9
+    let max_v: f64 = -1.0e9
+    let sum_sq: f64 = 0.0
+    let count: i64 = 0
+    let f = s0
+    while f < s1 {
+        let base = f * ch
+        let c: i64 = 0
+        while c < ch {
+            let v = samples[(base + c).to_u64()].to_f64()
+            if v < min_v { min_v = v }
+            if v > max_v { max_v = v }
+            sum_sq = sum_sq + v * v
+            count += 1
+            c += 1
+        }
+        f += 1
+    }
+    if count <= 0 {
+        return PeakSummary.silent()
+    }
+    let rms = std.f64.sqrt(sum_sq / count.to_f64())
+    PeakSummary {
+        min_val: min_v.to_f32(),
+        max_val: max_v.to_f32(),
+        rms_val: rms.to_f32(),
+    }
+}
+
+/// Build an immutable `SampleBlock` from interleaved f32 PCM samples, precomputing
+/// both `summary256` (1 bucket per 256 frames) and `summary65536` (whole-block summary).
+pub fn SampleBlock.from_pcm(id: i64, channels: i64, move samples: Vec<f32>) -> SampleBlock {
+    let ch = std.num.clamp(channels, 1, 2)
+    let max_frames = BLOCK_SAMPLES
+    let raw_frames = samples.len().to_i64() / ch
+    let frame_count = std.num.min(raw_frames, max_frames)
+    let needed_len = (frame_count * ch).to_u64()
+    if samples.len() > needed_len {
+        samples.truncate(needed_len)
+    }
+
+    let num_buckets = if frame_count <= 0 { 0 } else { (frame_count + SUMMARY256_STEP - 1) / SUMMARY256_STEP }
+    let s256: Vec<PeakSummary> = Vec.with_capacity(num_buckets.to_u64())
+    let min_all: f64 = 1.0e9
+    let max_all: f64 = -1.0e9
+    let weighted_sq: f64 = 0.0
+    let total_weight: f64 = 0.0
+
+    let b: i64 = 0
+    while b < num_buckets {
+        let f0 = b * SUMMARY256_STEP
+        let f1 = std.num.min(f0 + SUMMARY256_STEP, frame_count)
+        let bucket = compute_frame_summary(samples.view_of(), ch, f0, f1)
+        let bmin = bucket.min_val.to_f64()
+        let bmax = bucket.max_val.to_f64()
+        let brms = bucket.rms_val.to_f64()
+        if bmin < min_all { min_all = bmin }
+        if bmax > max_all { max_all = bmax }
+        let w = (f1 - f0).to_f64()
+        weighted_sq = weighted_sq + brms * brms * w
+        total_weight = total_weight + w
+        s256.push(bucket)
+        b += 1
+    }
+
+    let s64k = if total_weight <= 0.0 {
+        PeakSummary.silent()
+    } else {
+        PeakSummary {
+            min_val: min_all.to_f32(),
+            max_val: max_all.to_f32(),
+            rms_val: std.f64.sqrt(weighted_sq / total_weight).to_f32(),
+        }
+    }
+
+    SampleBlock {
+        id: id,
+        channels: ch,
+        sample_count: frame_count,
+        samples: move samples,
+        summary256: move s256,
+        summary65536: s64k,
+    }
+}
+
+/// Build an immutable silent `SampleBlock` of `frame_count` zeroed frames (clamped to `BLOCK_SAMPLES`).
+pub fn SampleBlock.silent(id: i64, channels: i64, frame_count: i64) -> SampleBlock {
+    let ch = std.num.clamp(channels, 1, 2)
+    let fc = std.num.clamp(frame_count, 0, BLOCK_SAMPLES)
+    let total = (fc * ch).to_u64()
+    let pcm: Vec<f32> = Vec.filled(total, 0.0f32)
+    let num_buckets = if fc <= 0 { 0 } else { (fc + SUMMARY256_STEP - 1) / SUMMARY256_STEP }
+    let s256: Vec<PeakSummary> = Vec.filled(num_buckets.to_u64(), PeakSummary.silent())
+    SampleBlock {
+        id: id,
+        channels: ch,
+        sample_count: fc,
+        samples: move pcm,
+        summary256: move s256,
+        summary65536: PeakSummary.silent(),
+    }
+}
+
+/// Encode f32 slice into packed little-endian IEEE-754 bytes (4 bytes per sample).
+pub fn encode_f32_le(samples: [f32]) -> Vec<u8> {
+    let buf = std.bytes.Bytes.with_capacity(samples.len * 4)
+    let i: u64 = 0
+    while i < samples.len {
+        buf.push_u32_le(std.f32.to_bits(samples[i]))
+        i += 1
+    }
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+/// Decode packed little-endian IEEE-754 bytes into a `Vec<f32>`.
+pub fn decode_f32_le(bytes: [u8]) -> Vec<f32> fails { std.Malformed } {
+    if bytes.len % 4 != 0 {
+        fail std.Malformed { at: bytes.len }
+    }
+    let count = bytes.len / 4
+    let out: Vec<f32> = Vec.with_capacity(count)
+    let r = std.bytes.Reader.new(bytes)
+    let i: u64 = 0
+    while i < count {
+        let bits = match r.u32_le() {
+            .Some(v) => v,
+            .None => fail std.Malformed { at: r.pos() },
+        }
+        out.push(std.f32.from_bits(bits))
+        i += 1
+    }
+    out
+}
+
+/// Encode `summary256` mipmap entries into packed little-endian f32 triples (12 bytes each).
+pub fn encode_summaries_le(summaries: [PeakSummary]) -> Vec<u8> {
+    let buf = std.bytes.Bytes.with_capacity(summaries.len * 12)
+    let i: u64 = 0
+    while i < summaries.len {
+        let s = summaries[i]
+        buf.push_u32_le(std.f32.to_bits(s.min_val))
+        buf.push_u32_le(std.f32.to_bits(s.max_val))
+        buf.push_u32_le(std.f32.to_bits(s.rms_val))
+        i += 1
+    }
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+/// Decode packed little-endian f32 triples into `Vec<PeakSummary>`.
+pub fn decode_summaries_le(bytes: [u8]) -> Vec<PeakSummary> fails { std.Malformed } {
+    if bytes.len % 12 != 0 {
+        fail std.Malformed { at: bytes.len }
+    }
+    let count = bytes.len / 12
+    let out: Vec<PeakSummary> = Vec.with_capacity(count)
+    let r = std.bytes.Reader.new(bytes)
+    let i: u64 = 0
+    while i < count {
+        let mn = match r.u32_le() { .Some(v) => std.f32.from_bits(v), .None => fail std.Malformed { at: r.pos() } }
+        let mx = match r.u32_le() { .Some(v) => std.f32.from_bits(v), .None => fail std.Malformed { at: r.pos() } }
+        let rm = match r.u32_le() { .Some(v) => std.f32.from_bits(v), .None => fail std.Malformed { at: r.pos() } }
+        out.push(PeakSummary { min_val: mn, max_val: mx, rms_val: rm })
+        i += 1
+    }
+    out
+}
+
+/// Pure in-memory immutable sample block store (`caps: []`).
+/// Usable directly in unit tests, lightweight tools, and as an in-memory cache
+/// paired with `SqliteProjectStore`.
+pub struct InMemoryBlockStore {
+    pub blocks: Map<i64, SampleBlock>
+    pub next_block_id: i64 = 1
+}
+
+pub fn InMemoryBlockStore.new() -> InMemoryBlockStore {
+    InMemoryBlockStore {
+        blocks: Map.new(),
+        next_block_id: 1,
+    }
+}
+
+/// Insert a pre-constructed `SampleBlock`, updating `next_block_id` past `block.id`.
+pub fn InMemoryBlockStore.insert_block(mut store: InMemoryBlockStore, move block: SampleBlock) {
+    let id = block.id
+    if id >= store.next_block_id {
+        store.next_block_id = id + 1
+    }
+    store.blocks.insert(id, move block)
+}
+
+/// Store a raw PCM buffer, automatically chunking it into immutable `BLOCK_SAMPLES` blocks,
+/// and return the ordered list of allocated block IDs.
+pub fn InMemoryBlockStore.store_pcm(mut store: InMemoryBlockStore, channels: i64, pcm: [f32]) -> Vec<i64> {
+    let ch = std.num.clamp(channels, 1, 2)
+    let total_frames = pcm.len.to_i64() / ch
+    let ids: Vec<i64> = []
+    if total_frames <= 0 {
+        return ids
+    }
+    let offset: i64 = 0
+    while offset < total_frames {
+        let chunk_frames = std.num.min(BLOCK_SAMPLES, total_frames - offset)
+        let start_idx = (offset * ch).to_u64()
+        let end_idx = ((offset + chunk_frames) * ch).to_u64()
+        let chunk: Vec<f32> = Vec.with_capacity(end_idx - start_idx)
+        let k = start_idx
+        while k < end_idx {
+            chunk.push(pcm[k])
+            k += 1
+        }
+        let id = store.next_block_id
+        store.next_block_id += 1
+        let blk = SampleBlock.from_pcm(id, ch, move chunk)
+        store.blocks.insert(id, move blk)
+        ids.push(id)
+        offset += chunk_frames
+    }
+    ids
+}
+
+/// Create one or more silent blocks covering `frame_count` frames and return their block IDs.
+pub fn InMemoryBlockStore.store_silence(mut store: InMemoryBlockStore, channels: i64, frame_count: i64) -> Vec<i64> {
+    let ch = std.num.clamp(channels, 1, 2)
+    let ids: Vec<i64> = []
+    let remaining = std.num.max(frame_count, 0)
+    while remaining > 0 {
+        let chunk_frames = std.num.min(BLOCK_SAMPLES, remaining)
+        let id = store.next_block_id
+        store.next_block_id += 1
+        let blk = SampleBlock.silent(id, ch, chunk_frames)
+        store.blocks.insert(id, move blk)
+        ids.push(id)
+        remaining -= chunk_frames
+    }
+    ids
+}
+
+/// Borrow a block by ID without cloning its PCM samples.
+pub fn InMemoryBlockStore.get_block_view(store: InMemoryBlockStore, block_id: i64) -> Option<view SampleBlock> {
+    store.blocks.get_view(block_id)
+}
+
+pub fn InMemoryBlockStore.has_block(store: InMemoryBlockStore, block_id: i64) -> bool {
+    store.blocks.contains(block_id)
+}
+
+pub fn InMemoryBlockStore.remove_block(mut store: InMemoryBlockStore, block_id: i64) -> bool {
+    match store.blocks.remove(block_id) {
+        .Some(_) => true,
+        .None => false,
+    }
+}
+
+pub fn InMemoryBlockStore.block_count(store: InMemoryBlockStore) -> u64 {
+    store.blocks.len()
+}
+
+pub fn InMemoryBlockStore.block_ids(store: InMemoryBlockStore) -> Vec<i64> {
+    let out: Vec<i64> = Vec.with_capacity(store.blocks.len())
+    let ks = store.blocks.keys_view()
+    let i: u64 = 0
+    while i < ks.len {
+        out.push(ks[i])
+        i += 1
+    }
+    out.sort()
+    out
+}
+
+/// Read interleaved PCM samples for a clip over timeline range `[start_sample, end_sample)`.
+/// Samples outside the clip bounds or missing blocks are returned as `0.0`.
+pub fn read_clip_pcm(
+    store: InMemoryBlockStore,
+    clip: Clip,
+    channels: i64,
+    start_sample: i64,
+    end_sample: i64,
+) -> Vec<f32> {
+    let ch = std.num.clamp(channels, 1, 2)
+    if end_sample <= start_sample {
+        return []
+    }
+    let out_frames = end_sample - start_sample
+    let out: Vec<f32> = Vec.filled((out_frames * ch).to_u64(), 0.0f32)
+    let clip_end = clip.end_sample()
+    let ov_start = std.num.max(start_sample, clip.start_sample)
+    let ov_end = std.num.min(end_sample, clip_end)
+    if ov_end <= ov_start {
+        return out
+    }
+    // Source frame range inside clip's block chain
+    let src_start = clip.trim_left + (ov_start - clip.start_sample)
+    let src_end = clip.trim_left + (ov_end - clip.start_sample)
+    let blk_cursor: i64 = 0
+    let bi: u64 = 0
+    while bi < clip.block_ids.len() {
+        let bid = clip.block_ids[bi]
+        match store.blocks.get_view(bid) {
+            .Some(blk) => {
+                let b_start = blk_cursor
+                let b_end = blk_cursor + blk.sample_count
+                let s0 = std.num.max(src_start, b_start)
+                let s1 = std.num.min(src_end, b_end)
+                if s1 > s0 {
+                    let bch = std.num.max(blk.channels, 1)
+                    let f = s0
+                    while f < s1 {
+                        let local_f = f - b_start
+                        let timeline_f = clip.start_sample + (f - clip.trim_left)
+                        let out_f = timeline_f - start_sample
+                        let c: i64 = 0
+                        while c < ch {
+                            let src_c = if c < bch { c } else { 0 }
+                            let sample_val = blk.samples[(local_f * bch + src_c).to_u64()]
+                            out[(out_f * ch + c).to_u64()] = sample_val
+                            c += 1
+                        }
+                        f += 1
+                    }
+                }
+                blk_cursor = b_end
+            }
+            .None => {}
+        }
+        bi += 1
+    }
+    out
+}
+
+/// Accumulate a `PeakSummary` into running `(has_data, min_v, max_v, weighted_sq, total_w)`.
+@derive(Copy)
+priv struct PeakAccum {
+    has_data: bool = false
+    min_v: f64 = 1.0e9
+    max_v: f64 = -1.0e9
+    weighted_sq: f64 = 0.0
+    total_w: f64 = 0.0
+}
+
+priv fn PeakAccum.add_summary(mut acc: PeakAccum, s: PeakSummary, weight: f64) {
+    if weight <= 0.0 {
+        return
+    }
+    let mn = s.min_val.to_f64()
+    let mx = s.max_val.to_f64()
+    let rm = s.rms_val.to_f64()
+    if !acc.has_data || mn < acc.min_v { acc.min_v = mn }
+    if !acc.has_data || mx > acc.max_v { acc.max_v = mx }
+    acc.weighted_sq = acc.weighted_sq + rm * rm * weight
+    acc.total_w = acc.total_w + weight
+    acc.has_data = true
+}
+
+priv fn PeakAccum.finish(acc: PeakAccum) -> PeakColumn {
+    if !acc.has_data || acc.total_w <= 0.0 {
+        return PeakColumn.silent()
+    }
+    PeakColumn {
+        min_val: acc.min_v.to_f32(),
+        max_val: acc.max_v.to_f32(),
+        rms_val: std.f64.sqrt(acc.weighted_sq / acc.total_w).to_f32(),
+    }
+}
+
+/// Accumulate peak summary for source-frame span `[s0, s1)` inside a single block,
+/// automatically choosing `summary65536` (whole block), `summary256` (zoomed out),
+/// or raw samples (zoomed in).
+priv fn accum_block_span(
+    mut acc: PeakAccum,
+    blk: SampleBlock,
+    s0: i64,
+    s1: i64,
+    samples_per_col: f64,
+) {
+    if s1 <= s0 || blk.sample_count <= 0 {
+        return
+    }
+    // Level 2 mipmap: full block covered and zoomed far out
+    if s0 == 0 && s1 >= blk.sample_count && samples_per_col >= BLOCK_SAMPLES.to_f64() {
+        acc.add_summary(blk.summary65536, blk.sample_count.to_f64())
+        return
+    }
+    // Level 1 mipmap: zoomed out to >= 256 samples per pixel column
+    if samples_per_col >= SUMMARY256_STEP.to_f64() && !blk.summary256.is_empty() {
+        let first_bucket = s0 / SUMMARY256_STEP
+        let last_bucket = (s1 - 1) / SUMMARY256_STEP
+        let max_b = blk.summary256.len().to_i64() - 1
+        let b0 = std.num.clamp(first_bucket, 0, max_b)
+        let b1 = std.num.clamp(last_bucket, b0, max_b)
+        let b = b0
+        while b <= b1 {
+            let bf0 = std.num.max(b * SUMMARY256_STEP, s0)
+            let bf1 = std.num.min((b + 1) * SUMMARY256_STEP, s1)
+            acc.add_summary(blk.summary256[b.to_u64()], std.num.max(bf1 - bf0, 1).to_f64())
+            b += 1
+        }
+        return
+    }
+    // Level 0: zoomed in -> exact raw PCM samples
+    let raw = compute_frame_summary(blk.samples.view_of(), blk.channels, s0, s1)
+    acc.add_summary(raw, (s1 - s0).to_f64())
+}
+
+/// Fast multi-resolution viewport peak query for `clip` over timeline window
+/// `[start_sample, end_sample)` rasterized into `num_columns` pixel columns.
+/// Uses `summary65536` when zoomed far out, `summary256` at medium zoom, and
+/// exact raw PCM samples when zoomed in (`< 256` samples per pixel column).
+pub fn query_clip_peaks(
+    store: InMemoryBlockStore,
+    clip: Clip,
+    start_sample: i64,
+    end_sample: i64,
+    num_columns: i64,
+) -> Vec<PeakColumn> {
+    if num_columns <= 0 {
+        return []
+    }
+    let cols_u64 = num_columns.to_u64()
+    if end_sample <= start_sample || clip.length_samples <= 0 || clip.block_ids.is_empty() {
+        return Vec.filled(cols_u64, PeakColumn.silent())
+    }
+
+    // Precompute block source-frame offsets so column queries stay O(1) per block lookup
+    let blk_starts: Vec<i64> = Vec.with_capacity(clip.block_ids.len())
+    let blk_ends: Vec<i64> = Vec.with_capacity(clip.block_ids.len())
+    let cursor: i64 = 0
+    let bi: u64 = 0
+    while bi < clip.block_ids.len() {
+        let len_i = match store.blocks.get_view(clip.block_ids[bi]) {
+            .Some(b) => b.sample_count,
+            .None => 0,
+        }
+        blk_starts.push(cursor)
+        blk_ends.push(cursor + len_i)
+        cursor += len_i
+        bi += 1
+    }
+
+    let out: Vec<PeakColumn> = Vec.with_capacity(cols_u64)
+    let span = (end_sample - start_sample).to_f64()
+    let samples_per_col = span / num_columns.to_f64()
+    let clip_end = clip.end_sample()
+
+    let col: i64 = 0
+    while col < num_columns {
+        let col_t0 = start_sample + std.f64.floor(col.to_f64() * samples_per_col).to_i64()
+        let col_t1_raw = start_sample + std.f64.ceil((col + 1).to_f64() * samples_per_col).to_i64()
+        let col_t1 = std.num.max(col_t1_raw, col_t0 + 1)
+
+        let ov0 = std.num.max(col_t0, clip.start_sample)
+        let ov1 = std.num.min(col_t1, clip_end)
+        if ov1 <= ov0 {
+            out.push(PeakColumn.silent())
+            col += 1
+            continue
+        }
+
+        let src0 = clip.trim_left + (ov0 - clip.start_sample)
+        let src1 = clip.trim_left + (ov1 - clip.start_sample)
+        let acc = PeakAccum {}
+        let k: u64 = 0
+        while k < clip.block_ids.len() {
+            let bs = blk_starts[k]
+            let be = blk_ends[k]
+            if be > src0 && bs < src1 {
+                let loc0 = std.num.max(src0 - bs, 0)
+                let loc1 = std.num.min(src1 - bs, be - bs)
+                match store.blocks.get_view(clip.block_ids[k]) {
+                    .Some(blk) => accum_block_span(mut acc, blk, loc0, loc1, samples_per_col),
+                    .None => {}
+                }
+            }
+            k += 1
+        }
+        out.push(acc.finish())
+        col += 1
+    }
+    out
+}

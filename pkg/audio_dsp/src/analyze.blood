@@ -1,0 +1,291 @@
+namespace visual_blood_audio_dsp
+
+/// Single frequency-magnitude point from Audacity-style averaged Plot Spectrum.
+@derive(Copy)
+pub struct SpectrumPoint {
+    pub freq_hz: f64 = 0.0
+    pub magnitude_db: f64 = -240.0
+}
+
+/// Computes an averaged power spectrum across overlapping windowed frames (Audacity Plot Spectrum).
+pub fn compute_spectrum_plot(
+    samples: [f32],
+    sample_rate: u32,
+    fft_size: u64,
+    window: WindowKind,
+) -> Vec<SpectrumPoint> {
+    let n = samples.len()
+    if n == 0 {
+        return Vec.new<SpectrumPoint>()
+    }
+    let sr = if sample_rate == 0 { 44100u32 } else { sample_rate }
+    let sz = next_pow2(if fft_size < 16 { 16u64 } else { fft_size })
+    let hop = if sz / 2 == 0 { 1u64 } else { sz / 2 }
+    let bins = sz / 2 + 1
+
+    let win = generate_window(window, sz)
+    let win_sum = 0.0
+    for i in 0..sz {
+        win_sum = win_sum + win[i]
+    }
+    if win_sum <= 1.0e-12 {
+        win_sum = 1.0
+    }
+
+    let accum = Vec.filled<f64>(bins, 0.0)
+    let buf = Vec.filled<Complex>(sz, Complex.zero())
+    let frames: u64 = 0
+    let start: u64 = 0
+
+    while start < n {
+        for i in 0..sz {
+            let idx = start + i
+            let s = if idx < n { samples[idx].to_f64() } else { 0.0 }
+            buf[i] = Complex { re: s * win[i], im: 0.0 }
+        }
+        fft_in_place(mut buf, false)
+        for k in 0..bins {
+            let scale = if k == 0 || k == sz / 2 { 1.0 / win_sum } else { 2.0 / win_sum }
+            let m = buf[k].mag() * scale
+            accum[k] = accum[k] + m * m
+        }
+        frames = frames + 1
+        if start + sz >= n {
+            break
+        }
+        start = start + hop
+    }
+
+    let inv_frames = if frames > 0 { 1.0 / frames.to_f64() } else { 1.0 }
+    let bin_hz = sr.to_f64() / sz.to_f64()
+    let out = Vec.with_capacity<SpectrumPoint>(bins)
+    for k in 0..bins {
+        let rms_mag = std.f64.sqrt(accum[k] * inv_frames)
+        out.push(SpectrumPoint {
+            freq_hz: k.to_f64() * bin_hz,
+            magnitude_db: linear_to_db(rms_mag),
+        })
+    }
+    out
+}
+
+/// Summary audio measurements (peak, RMS, DC offset, ITU-R BS.1770 approx LUFS, clipping count).
+@derive(Copy)
+pub struct AudioStats {
+    pub peak_db: f64 = -240.0
+    pub rms_db: f64 = -240.0
+    pub dc_offset: f64 = 0.0
+    pub lufs_approx: f64 = -240.0
+    pub clipped_samples: u64 = 0
+    pub peak_linear: f64 = 0.0
+    pub rms_linear: f64 = 0.0
+    pub sample_count: u64 = 0
+}
+
+/// Measures peak, RMS, DC offset, clipping count, and K-weighted integrated LUFS approximation.
+/// Pass an empty `samples_r` slice for mono audio.
+pub fn measure_stats(samples_l: [f32], samples_r: [f32], sample_rate: u32) -> AudioStats {
+    let n_l = samples_l.len()
+    let n_r = samples_r.len()
+    if n_l == 0 && n_r == 0 {
+        return AudioStats {}
+    }
+    let sr = if sample_rate == 0 { 44100u32 } else { sample_rate }
+    let has_r = n_r > 0
+    let n = if has_r { std.num.max(n_l, n_r) } else { n_l }
+
+    // ITU-R BS.1770 K-weighting approximation: +4 dB high-shelf at 1681.97 Hz + HPF at 38.14 Hz
+    let k_shelf = BiquadCoeffs.design(BiquadKind.HighShelf, sr, 1681.97, 0.7071, 4.0)
+    let k_hpf = BiquadCoeffs.design(BiquadKind.HighPass, sr, 38.14, 0.5003, 0.0)
+    let st_s_l = BiquadState.new()
+    let st_h_l = BiquadState.new()
+    let st_s_r = BiquadState.new()
+    let st_h_r = BiquadState.new()
+
+    let peak = 0.0
+    let sum_sq = 0.0
+    let sum_dc = 0.0
+    let k_sq_l = 0.0
+    let k_sq_r = 0.0
+    let clipped: u64 = 0
+    let total_samples: u64 = 0
+
+    for i in 0..n {
+        let xl = if i < n_l { samples_l[i].to_f64() } else { 0.0 }
+        let al = std.f64.abs(xl)
+        if al > peak { peak = al }
+        if al >= 0.9999 { clipped = clipped + 1 }
+        sum_sq = sum_sq + xl * xl
+        sum_dc = sum_dc + xl
+        total_samples = total_samples + 1
+
+        let kl1 = st_s_l.process(k_shelf, xl)
+        let kl2 = st_h_l.process(k_hpf, kl1)
+        k_sq_l = k_sq_l + kl2 * kl2
+
+        if has_r {
+            let xr = if i < n_r { samples_r[i].to_f64() } else { 0.0 }
+            let ar = std.f64.abs(xr)
+            if ar > peak { peak = ar }
+            if ar >= 0.9999 { clipped = clipped + 1 }
+            sum_sq = sum_sq + xr * xr
+            sum_dc = sum_dc + xr
+            total_samples = total_samples + 1
+
+            let kr1 = st_s_r.process(k_shelf, xr)
+            let kr2 = st_h_r.process(k_hpf, kr1)
+            k_sq_r = k_sq_r + kr2 * kr2
+        }
+    }
+
+    let denom = if total_samples > 0 { total_samples.to_f64() } else { 1.0 }
+    let rms = std.f64.sqrt(sum_sq / denom)
+    let dc = sum_dc / denom
+
+    let frame_denom = if n > 0 { n.to_f64() } else { 1.0 }
+    let mean_k = if has_r {
+        (k_sq_l + k_sq_r) / frame_denom
+    } else {
+        k_sq_l / frame_denom
+    }
+    let lufs = if mean_k <= 1.0e-12 {
+        DB_FLOOR
+    } else {
+        -0.691 + 10.0 * std.f64.log10(mean_k)
+    }
+
+    AudioStats {
+        peak_db: linear_to_db(peak),
+        rms_db: linear_to_db(rms),
+        dc_offset: dc,
+        lufs_approx: lufs,
+        clipped_samples: clipped,
+        peak_linear: peak,
+        rms_linear: rms,
+        sample_count: n,
+    }
+}
+
+/// Detected contiguous run of clipped samples.
+@derive(Copy)
+pub struct ClipRegion {
+    pub start_sample: u64 = 0
+    pub end_sample: u64 = 0
+    pub count: u64 = 0
+    pub peak_abs: f32 = 0.0f32
+}
+
+/// Finds contiguous runs of samples with `|x| >= threshold` of length at least `min_run`.
+pub fn find_clipping(samples: [f32], threshold: f32, min_run: u64) -> Vec<ClipRegion> {
+    let out = Vec.new<ClipRegion>()
+    let n = samples.len()
+    let req = if min_run == 0 { 1u64 } else { min_run }
+    let thr = std.f64.abs(threshold.to_f64())
+
+    let in_run = false
+    let run_start: u64 = 0
+    let run_peak = 0.0
+
+    for i in 0..n {
+        let a = std.f64.abs(samples[i].to_f64())
+        if a >= thr {
+            if !in_run {
+                in_run = true
+                run_start = i
+                run_peak = a
+            } else if a > run_peak {
+                run_peak = a
+            }
+        } else if in_run {
+            let count = i - run_start
+            if count >= req {
+                out.push(ClipRegion {
+                    start_sample: run_start,
+                    end_sample: i,
+                    count: count,
+                    peak_abs: run_peak.to_f32(),
+                })
+            }
+            in_run = false
+            run_peak = 0.0
+        }
+    }
+
+    if in_run {
+        let count = n - run_start
+        if count >= req {
+            out.push(ClipRegion {
+                start_sample: run_start,
+                end_sample: n,
+                count: count,
+                peak_abs: run_peak.to_f32(),
+            })
+        }
+    }
+
+    out
+}
+
+/// Detected contiguous region of silence below a dBFS threshold.
+@derive(Copy)
+pub struct SilenceRegion {
+    pub start_sample: u64 = 0
+    pub end_sample: u64 = 0
+    pub duration_ms: f64 = 0.0
+}
+
+/// Finds contiguous silent regions where `|x| <= db_to_linear(threshold_db)` for at least `min_duration_ms`.
+pub fn find_silences(
+    samples: [f32],
+    sample_rate: u32,
+    threshold_db: f64,
+    min_duration_ms: f64,
+) -> Vec<SilenceRegion> {
+    let out = Vec.new<SilenceRegion>()
+    let n = samples.len()
+    if n == 0 {
+        return out
+    }
+    let sr = if sample_rate == 0 { 44100u32 } else { sample_rate }
+    let thr = db_to_linear(threshold_db)
+    let min_samples = std.f64.max(
+        std.f64.round(std.f64.max(min_duration_ms, 0.0) * sr.to_f64() / 1000.0),
+        1.0,
+    ).to_u64()
+
+    let in_sil = false
+    let sil_start: u64 = 0
+
+    for i in 0..n {
+        let a = std.f64.abs(samples[i].to_f64())
+        if a <= thr {
+            if !in_sil {
+                in_sil = true
+                sil_start = i
+            }
+        } else if in_sil {
+            let count = i - sil_start
+            if count >= min_samples {
+                out.push(SilenceRegion {
+                    start_sample: sil_start,
+                    end_sample: i,
+                    duration_ms: count.to_f64() * 1000.0 / sr.to_f64(),
+                })
+            }
+            in_sil = false
+        }
+    }
+
+    if in_sil {
+        let count = n - sil_start
+        if count >= min_samples {
+            out.push(SilenceRegion {
+                start_sample: sil_start,
+                end_sample: n,
+                duration_ms: count.to_f64() * 1000.0 / sr.to_f64(),
+            })
+        }
+    }
+
+    out
+}

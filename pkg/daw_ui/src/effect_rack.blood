@@ -1,0 +1,244 @@
+namespace visual_blood_daw_ui
+
+// Atomic Component #5: `TEffectRackPanel`
+// Interactive per-track / master effect chain:
+// toggle enable, reorder up/down, select slot, scrub live parameter sliders, Add Effect & Apply Offline triggers.
+
+priv fn rack_split_x(w: i64) -> i64 {
+    clamp_i64((w * 46) / 100, 148, 220)
+}
+
+/// Render `TEffectRackPanel` at explicit width & height.
+pub fn render_effect_rack_cmds_sized(s: DawState, w: i64, h: i64) -> str {
+    let b = draw_buf_new()
+    let hdr_h: i64 = 28
+    let split_x = rack_split_x(w)
+
+    draw_rect(mut b, 0, 0, w, h, COL_BG)
+    draw_rect(mut b, 0, 0, w, hdr_h, COL_HEADER)
+    draw_line(mut b, 0, 0, w, 0, COL_BORDER, 1)
+    draw_line(mut b, 0, hdr_h - 1, w, hdr_h - 1, COL_BORDER, 1)
+    draw_line(mut b, w - 1, 0, w - 1, h, COL_BORDER, 1)
+    draw_line(mut b, split_x, hdr_h, split_x, h, COL_BORDER, 1)
+
+    let tr_name = if s.selected_track >= 0 && s.selected_track < s.tracks.len().to_i64() {
+        s.tracks[s.selected_track.to_u64()].title.clone()
+    } else {
+        "Master"
+    }
+    draw_text(mut b, 10, 8, "FX RACK · ${tr_name}", COL_TEXT, 10, true)
+
+    // Header buttons: + ADD | APPLY
+    let apply_x = w - 64
+    let add_x = apply_x - 56
+    draw_rrect(mut b, add_x, 5, 50, 18, 3, COL_SURFACE_ALT)
+    draw_rrect_stroke(mut b, add_x, 5, 50, 18, 3, COL_CYAN, 1)
+    draw_text_center(mut b, add_x, 5, 50, 18, "+ FX", COL_CYAN, 9, true)
+
+    draw_rrect(mut b, apply_x, 5, 56, 18, 3, COL_BLUE)
+    draw_text_center(mut b, apply_x, 5, 56, 18, "APPLY", COL_WHITE, 9, true)
+
+    // Left column: Effect slot list with power toggle + up/down reorder arrows
+    let row_h: i64 = 30
+    let si: i64 = 0
+    while si < s.fx_slots.len().to_i64() {
+        let ry = hdr_h + 4 + si * row_h
+        if ry + row_h <= h {
+            let slot = s.fx_slots[si.to_u64()]
+            let is_sel = si == s.selected_fx_idx
+            draw_rrect(mut b, 6, ry, split_x - 12, row_h - 4, 4, if is_sel { COL_SURFACE_ALT } else { COL_SURFACE })
+            if is_sel {
+                draw_rrect_stroke(mut b, 6, ry, split_x - 12, row_h - 4, 4, COL_BLUE, 1)
+            }
+
+            // Enable/bypass power pill
+            draw_rrect(mut b, 10, ry + 5, 16, 16, 3, if slot.enabled { COL_GREEN } else { COL_BG })
+            draw_text_center(mut b, 10, ry + 5, 16, 16, if slot.enabled { "●" } else { "○" }, if slot.enabled { COL_BG } else { COL_DIM }, 9, true)
+
+            draw_text_sans(mut b, 30, ry + 6, slot.name.clone(), if slot.enabled { COL_TEXT } else { COL_DIM }, 10, is_sel)
+
+            // Up / Down reorder buttons on right of slot row
+            let ux = split_x - 42
+            let dx = split_x - 24
+            draw_rrect(mut b, ux, ry + 5, 16, 16, 2, COL_BG)
+            draw_text_center(mut b, ux, ry + 5, 16, 16, "▲", if si > 0 { COL_MUTED } else { COL_SURFACE_ALT }, 8, true)
+            draw_rrect(mut b, dx, ry + 5, 16, 16, 2, COL_BG)
+            draw_text_center(mut b, dx, ry + 5, 16, 16, "▼", if si + 1 < s.fx_slots.len().to_i64() { COL_MUTED } else { COL_SURFACE_ALT }, 8, true)
+        }
+        si = si + 1
+    }
+
+    // Right column: Selected effect parameter sliders
+    let px = split_x + 10
+    let pw = max_i64(110, w - px - 10)
+    if s.selected_fx_idx >= 0 && s.selected_fx_idx < s.fx_slots.len().to_i64() {
+        let slot = s.fx_slots[s.selected_fx_idx.to_u64()]
+        draw_text_sans(mut b, px, hdr_h + 6, slot.name, COL_CYAN, 11, true)
+        draw_text_right(mut b, px, hdr_h + 7, pw, slot.category, COL_DIM, 9, true)
+
+        let py0 = hdr_h + 26
+        let p_row_h: i64 = 32
+        let pi: i64 = 0
+        while pi < slot.params.len().to_i64() {
+            let py = py0 + pi * p_row_h
+            if py + 24 <= h {
+                let (pname, val, lo_v, hi_v, unit) = slot.params[pi.to_u64()]
+                let span = max_i64(1, hi_v - lo_v)
+                let pct = clamp_i64(((val - lo_v) * 100) / span, 0, 100)
+                draw_text(mut b, px, py, pname, COL_MUTED, 9, true)
+                draw_text_right(mut b, px, py, pw, "${val}${unit}", COL_TEXT, 9, true)
+                let bar_y = py + 14
+                draw_rrect(mut b, px, bar_y, pw, 5, 2, COL_SLIDER_BG)
+                let fill_w = (pw * pct) / 100
+                if fill_w > 0 {
+                    draw_rrect(mut b, px, bar_y, fill_w, 5, 2, if slot.enabled { COL_BLUE } else { COL_DIM })
+                }
+                let thumb_x = px + fill_w
+                draw_rrect(mut b, thumb_x - 3, bar_y - 4, 6, 13, 2, COL_WHITE)
+            }
+            pi = pi + 1
+        }
+    } else {
+        draw_text_center(mut b, px, hdr_h, pw, h - hdr_h, "No FX selected", COL_DIM, 11, false)
+    }
+
+    draw_buf_finish(b)
+}
+
+/// Render `TEffectRackPanel` using `compute_daw_layout(s)`.
+pub fn render_effect_rack_cmds(s: DawState) -> str {
+    let lo = compute_daw_layout(s)
+    render_effect_rack_cmds_sized(s, lo.fx_rack_w, lo.bottom_h)
+}
+
+/// Handle mouse down (`phase=0`), drag (`phase=1`), up (`phase=2`) on `TEffectRackPanel`.
+pub fn effect_rack_mouse(mut s: DawState, x: i64, y: i64, phase: i64) {
+    let lo = compute_daw_layout(s)
+    let w = lo.fx_rack_w
+    let hdr_h: i64 = 28
+    let split_x = rack_split_x(w)
+    let px = split_x + 10
+    let pw = max_i64(110, w - px - 10)
+
+    if phase == 2 {
+        if s.drag_mode == 9 {
+            s.drag_mode = 0
+            s.drag_sub_idx = -1
+        }
+        return
+    }
+
+    // Active FX parameter slider scrub
+    if phase == 1 && s.drag_mode == 9 {
+        let fi = s.selected_fx_idx
+        let pi = s.drag_sub_idx
+        if fi >= 0 && fi < s.fx_slots.len().to_i64() && pi >= 0 && pi < s.fx_slots[fi.to_u64()].params.len().to_i64() {
+            let (raw_name, _old, lo_v, hi_v, raw_unit) = s.fx_slots[fi.to_u64()].params[pi.to_u64()]
+            let pname = raw_name.clone()
+            let unit = raw_unit.clone()
+            let pct = clamp_i64(((x - px) * 100) / pw, 0, 100)
+            let nv = clamp_i64(lo_v + ((hi_v - lo_v) * pct) / 100, lo_v, hi_v)
+            s.fx_slots[fi.to_u64()].params[pi.to_u64()] = (pname.clone(), nv, lo_v, hi_v, unit.clone())
+            s.dirty = true
+            s.status_msg = "${s.fx_slots[fi.to_u64()].name} · ${pname} -> ${nv}${unit}"
+        }
+        return
+    }
+
+    if phase != 0 { return }
+
+    // Header actions: + FX / APPLY
+    if y < hdr_h {
+        let apply_x = w - 64
+        let add_x = apply_x - 56
+        if x >= add_x && x < apply_x {
+            let next_id = s.fx_slots.len().to_i64() + 1
+            s.fx_slots.push(DawFxSlotView {
+                id: next_id,
+                name: "Reverb ${next_id}",
+                category: "Space",
+                enabled: true,
+                params: [
+                    ("Room Size", 45, 0, 100, "%"),
+                    ("Damping", 50, 0, 100, "%"),
+                    ("Wet Mix", 22, 0, 100, "%"),
+                ],
+            })
+            s.selected_fx_idx = s.fx_slots.len().to_i64() - 1
+            if s.selected_track >= 0 && s.selected_track < s.tracks.len().to_i64() {
+                s.tracks[s.selected_track.to_u64()].fx_count = s.tracks[s.selected_track.to_u64()].fx_count + 1
+            }
+            push_undo_label(mut s, "Add FX Reverb ${next_id}")
+            s.pending_action = "fx:add"
+            s.status_msg = "Added Reverb ${next_id} to FX chain"
+            return
+        }
+        if x >= apply_x {
+            push_undo_label(mut s, "Apply Offline FX Chain")
+            s.pending_action = "fx:apply_offline"
+            s.status_msg = "Applying active FX rack offline to selection..."
+            return
+        }
+        return
+    }
+
+    // Left slot list click
+    if x < split_x {
+        let row_h: i64 = 30
+        let si = (y - hdr_h - 4) / row_h
+        if si < 0 || si >= s.fx_slots.len().to_i64() { return }
+        let ux = split_x - 42
+        let dx = split_x - 24
+        if x >= 8 && x <= 28 {
+            s.fx_slots[si.to_u64()].enabled = !s.fx_slots[si.to_u64()].enabled
+            s.selected_fx_idx = si
+            s.dirty = true
+            let st = if s.fx_slots[si.to_u64()].enabled { "ON" } else { "BYPASSED" }
+            s.status_msg = "FX '${s.fx_slots[si.to_u64()].name}' ${st}"
+            return
+        }
+        if x >= ux && x < dx && si > 0 {
+            let a = s.fx_slots[(si - 1).to_u64()].clone()
+            let cur = s.fx_slots[si.to_u64()].clone()
+            s.fx_slots[(si - 1).to_u64()] = cur
+            s.fx_slots[si.to_u64()] = a
+            s.selected_fx_idx = si - 1
+            s.dirty = true
+            s.status_msg = "Moved FX up to slot #${si}"
+            return
+        }
+        if x >= dx && x <= split_x - 6 && si + 1 < s.fx_slots.len().to_i64() {
+            let nxt = s.fx_slots[(si + 1).to_u64()].clone()
+            let cur = s.fx_slots[si.to_u64()].clone()
+            s.fx_slots[(si + 1).to_u64()] = cur
+            s.fx_slots[si.to_u64()] = nxt
+            s.selected_fx_idx = si + 1
+            s.dirty = true
+            s.status_msg = "Moved FX down to slot #${si + 2}"
+            return
+        }
+        s.selected_fx_idx = si
+        s.status_msg = "Selected FX '${s.fx_slots[si.to_u64()].name}'"
+        return
+    }
+
+    // Right parameter slider click & start drag
+    let fi = s.selected_fx_idx
+    if fi >= 0 && fi < s.fx_slots.len().to_i64() {
+        let py0 = hdr_h + 26
+        let p_row_h: i64 = 32
+        let pi = (y - py0) / p_row_h
+        if pi >= 0 && pi < s.fx_slots[fi.to_u64()].params.len().to_i64() {
+            let (raw_name, _old, lo_v, hi_v, raw_unit) = s.fx_slots[fi.to_u64()].params[pi.to_u64()]
+            let pname = raw_name.clone()
+            let unit = raw_unit.clone()
+            let pct = clamp_i64(((x - px) * 100) / pw, 0, 100)
+            let nv = clamp_i64(lo_v + ((hi_v - lo_v) * pct) / 100, lo_v, hi_v)
+            s.fx_slots[fi.to_u64()].params[pi.to_u64()] = (pname.clone(), nv, lo_v, hi_v, unit.clone())
+            s.drag_mode = 9
+            s.drag_sub_idx = pi
+            s.dirty = true
+            s.status_msg = "${s.fx_slots[fi.to_u64()].name} · ${pname} -> ${nv}${unit}"
+        }
+    }
+}

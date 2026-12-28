@@ -1,0 +1,115 @@
+namespace visual_blood_daw_ui
+
+// Atomic Component #7: `TUndoHistoryPanel`
+// Interactive Undo/Redo stack list with Undo/Redo header buttons and click-to-jump state selection.
+
+/// Render `TUndoHistoryPanel` at explicit width & height.
+pub fn render_history_cmds_sized(s: DawState, w: i64, h: i64) -> str {
+    let b = draw_buf_new()
+    let hdr_h: i64 = 28
+
+    draw_rect(mut b, 0, 0, w, h, COL_BG)
+    draw_rect(mut b, 0, 0, w, hdr_h, COL_HEADER)
+    draw_line(mut b, 0, 0, w, 0, COL_BORDER, 1)
+    draw_line(mut b, 0, hdr_h - 1, w, hdr_h - 1, COL_BORDER, 1)
+
+    draw_text(mut b, 10, 8, "HISTORY", COL_TEXT, 10, true)
+
+    let can_undo = s.undo_cursor > 0
+    let can_redo = s.undo_cursor + 1 < s.undo_labels.len().to_i64()
+
+    let ux = w - 100
+    let rx = w - 50
+    draw_rrect(mut b, ux, 5, 44, 18, 3, if can_undo { COL_SURFACE_ALT } else { COL_BG })
+    draw_rrect_stroke(mut b, ux, 5, 44, 18, 3, if can_undo { COL_BORDER } else { COL_SURFACE }, 1)
+    draw_text_center(mut b, ux, 5, 44, 18, "↶ UNDO", if can_undo { COL_TEXT } else { COL_DIM }, 8, true)
+
+    draw_rrect(mut b, rx, 5, 44, 18, 3, if can_redo { COL_SURFACE_ALT } else { COL_BG })
+    draw_rrect_stroke(mut b, rx, 5, 44, 18, 3, if can_redo { COL_BORDER } else { COL_SURFACE }, 1)
+    draw_text_center(mut b, rx, 5, 44, 18, "REDO ↷", if can_redo { COL_TEXT } else { COL_DIM }, 8, true)
+
+    let row_h: i64 = 22
+    let max_rows = max_i64(1, (h - hdr_h - 6) / row_h)
+    let total = s.undo_labels.len().to_i64()
+    let start_idx = if total > max_rows { total - max_rows } else { 0 }
+
+    let i = start_idx
+    while i < total {
+        let ry = hdr_h + 3 + (i - start_idx) * row_h
+        let is_cur = i == s.undo_cursor
+        let is_future = i > s.undo_cursor
+        if is_cur {
+            draw_rrect(mut b, 4, ry, w - 8, row_h - 2, 3, COL_BLUE_DARK)
+            draw_rect(mut b, 4, ry + 2, 3, row_h - 6, COL_CYAN)
+        }
+        let idx_col = if is_cur { COL_CYAN } else if is_future { COL_DIM } else { COL_MUTED }
+        let lbl_col = if is_cur { COL_WHITE } else if is_future { COL_DIM } else { COL_TEXT }
+        let marker = if is_cur { "▸" } else if is_future { "○" } else { "●" }
+        draw_text(mut b, 10, ry + 4, "${marker} ${i + 1}", idx_col, 9, true)
+        draw_text_sans(mut b, 38, ry + 4, s.undo_labels[i.to_u64()].clone(), lbl_col, 10, is_cur)
+        i = i + 1
+    }
+
+    draw_buf_finish(b)
+}
+
+/// Render `TUndoHistoryPanel` using `compute_daw_layout(s)`.
+pub fn render_history_cmds(s: DawState) -> str {
+    let lo = compute_daw_layout(s)
+    render_history_cmds_sized(s, lo.history_w, lo.bottom_h)
+}
+
+/// Step Undo cursor backward by one state.
+pub fn daw_undo(mut s: DawState) -> bool {
+    if s.undo_cursor <= 0 {
+        s.status_msg = "Nothing to undo"
+        return false
+    }
+    s.undo_cursor = s.undo_cursor - 1
+    s.pending_action = "history:jump:${s.undo_cursor}"
+    s.status_msg = "Undo -> ${s.undo_labels[s.undo_cursor.to_u64()]}"
+    true
+}
+
+/// Step Undo cursor forward by one state.
+pub fn daw_redo(mut s: DawState) -> bool {
+    if s.undo_cursor + 1 >= s.undo_labels.len().to_i64() {
+        s.status_msg = "Nothing to redo"
+        return false
+    }
+    s.undo_cursor = s.undo_cursor + 1
+    s.pending_action = "history:jump:${s.undo_cursor}"
+    s.status_msg = "Redo -> ${s.undo_labels[s.undo_cursor.to_u64()]}"
+    true
+}
+
+/// Handle mouse click on `TUndoHistoryPanel`.
+pub fn history_mouse(mut s: DawState, x: i64, y: i64, phase: i64) {
+    if phase != 0 { return }
+    let lo = compute_daw_layout(s)
+    let w = lo.history_w
+    let h = lo.bottom_h
+    let hdr_h: i64 = 28
+
+    if y < hdr_h {
+        let ux = w - 100
+        let rx = w - 50
+        if x >= ux && x < rx {
+            let _ = daw_undo(mut s)
+        } else if x >= rx {
+            let _ = daw_redo(mut s)
+        }
+        return
+    }
+
+    let row_h: i64 = 22
+    let max_rows = max_i64(1, (h - hdr_h - 6) / row_h)
+    let total = s.undo_labels.len().to_i64()
+    let start_idx = if total > max_rows { total - max_rows } else { 0 }
+    let clicked = start_idx + (y - hdr_h - 3) / row_h
+    if clicked >= 0 && clicked < total {
+        s.undo_cursor = clicked
+        s.pending_action = "history:jump:${clicked}"
+        s.status_msg = "History state #${clicked + 1}: ${s.undo_labels[clicked.to_u64()]}"
+    }
+}

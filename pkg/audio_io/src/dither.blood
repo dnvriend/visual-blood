@@ -1,0 +1,91 @@
+namespace visual_blood_audio_io
+
+/// Deterministic Triangular Probability Density Function (TPDF) dither generator.
+/// Adds two independent uniform random variates in `[0, 1)` subtracted (`u1 - u2` in `(-1, 1)`)
+/// scaled to 1 LSB of the target integer bit depth, eliminating harmonic quantization distortion.
+@derive(Copy, Eq, Show)
+pub struct TpdfDither {
+    priv state: u64
+}
+
+/// Create a new TPDF dither generator with a deterministic seed.
+pub fn TpdfDither.new(seed: u64) -> TpdfDither {
+    let init = if seed == 0u64 { 0x9e37_79b9_7f4a_7c15u64 } else { seed }
+    TpdfDither { state: init }
+}
+
+/// Advance xorshift64* PRNG with wrapping arithmetic and return the next 64-bit value.
+@overflow(wrap)
+pub fn TpdfDither.next_u64(mut d: TpdfDither) -> u64 {
+    let x = d.state
+    x = x ^ (x >> 12)
+    x = x ^ (x << 25)
+    x = x ^ (x >> 27)
+    d.state = x
+    x * 0x2545_f491_4f6c_dd1du64
+}
+
+/// Uniform random value in `[0.0, 1.0)` with 53 bits of precision.
+pub fn TpdfDither.next_unit(mut d: TpdfDither) -> f64 {
+    let top53 = d.next_u64() >> 11
+    top53.to_f64() * (1.0 / 9007199254740992.0)
+}
+
+/// Triangular PDF noise in `(-1.0, 1.0)` with zero mean and peak-to-peak width 2.0 LSB.
+pub fn TpdfDither.next_tpdf(mut d: TpdfDither) -> f64 {
+    d.next_unit() - d.next_unit()
+}
+
+/// Apply 1-LSB TPDF dither in normalized floating-point space for the target integer `bit_depth`.
+/// For 32-bit float (`bit_depth >= 32` or `bit_depth == 0`), returns the sample unchanged.
+pub fn TpdfDither.dither_sample(mut d: TpdfDither, sample: f32, bit_depth: u8) -> f32 {
+    let lsb: f64 = if bit_depth == 16u8 {
+        1.0 / 32768.0
+    } else if bit_depth == 24u8 {
+        1.0 / 8388608.0
+    } else if bit_depth == 8u8 {
+        1.0 / 128.0
+    } else {
+        return sample
+    }
+    let v = sample.to_f64() + d.next_tpdf() * lsb
+    std.f64.clamp(v, -1.0, 1.0).to_f32()
+}
+
+/// Apply TPDF dither in-place across a buffer of normalized `f32` samples.
+pub fn TpdfDither.dither_buffer(mut d: TpdfDither, mut samples: [f32], bit_depth: u8) {
+    if bit_depth != 8u8 && bit_depth != 16u8 && bit_depth != 24u8 {
+        return
+    }
+    let i: u64 = 0
+    while i < samples.len() {
+        samples[i] = d.dither_sample(samples[i], bit_depth)
+        i = i + 1
+    }
+}
+
+/// Quantize a normalized `f32` sample to signed 16-bit integer with 1-LSB TPDF dither.
+pub fn TpdfDither.quantize_i16(mut d: TpdfDither, sample: f32) -> i16 {
+    let scaled = std.f64.clamp(sample.to_f64(), -1.0, 1.0) * 32767.0 + d.next_tpdf()
+    let clamped = std.f64.clamp(std.f64.round(scaled), -32768.0, 32767.0)
+    clamped.to_i16()
+}
+
+/// Quantize a normalized `f32` sample to signed 24-bit integer (`[-8388608, 8388607]`) with TPDF dither.
+pub fn TpdfDither.quantize_i24(mut d: TpdfDither, sample: f32) -> i32 {
+    let scaled = std.f64.clamp(sample.to_f64(), -1.0, 1.0) * 8388607.0 + d.next_tpdf()
+    let clamped = std.f64.clamp(std.f64.round(scaled), -8388608.0, 8388607.0)
+    clamped.to_i32()
+}
+
+/// Quantize a normalized `f32` sample to signed 16-bit integer without dithering.
+pub fn quantize_i16_plain(sample: f32) -> i16 {
+    let scaled = std.f64.clamp(sample.to_f64(), -1.0, 1.0) * 32767.0
+    std.f64.clamp(std.f64.round(scaled), -32768.0, 32767.0).to_i16()
+}
+
+/// Quantize a normalized `f32` sample to signed 24-bit integer without dithering.
+pub fn quantize_i24_plain(sample: f32) -> i32 {
+    let scaled = std.f64.clamp(sample.to_f64(), -1.0, 1.0) * 8388607.0
+    std.f64.clamp(std.f64.round(scaled), -8388608.0, 8388607.0).to_i32()
+}

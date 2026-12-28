@@ -1,0 +1,521 @@
+namespace visual_blood_audio_dsp
+
+priv fn rms_of(samples: [f32]) -> f64 {
+    if samples.len() == 0 {
+        return 0.0
+    }
+    let acc = 0.0
+    for i in 0..samples.len() {
+        let x = samples[i].to_f64()
+        acc = acc + x * x
+    }
+    std.f64.sqrt(acc / samples.len().to_f64())
+}
+
+priv fn peak_of(samples: [f32]) -> f64 {
+    let p = 0.0
+    for i in 0..samples.len() {
+        let a = std.f64.abs(samples[i].to_f64())
+        if a > p {
+            p = a
+        }
+    }
+    p
+}
+
+test "fft and ifft roundtrip accuracy" {
+    let n: u64 = 256
+    let orig = Vec.with_capacity<Complex>(n)
+    for i in 0..n {
+        let t = i.to_f64() / n.to_f64()
+        let re = std.f64.sin(std.f64.TAU * 5.0 * t) + 0.5 * std.f64.cos(std.f64.TAU * 19.0 * t)
+        let im = 0.25 * std.f64.sin(std.f64.TAU * 11.0 * t)
+        orig.push(Complex.new(re, im))
+    }
+
+    let spec = fft_complex(orig)
+    assert spec.len() == n
+    let recon = ifft_complex(spec)
+    assert recon.len() == n
+
+    let max_err = 0.0
+    for i in 0..n {
+        let err = std.f64.hypot(recon[i].re - orig[i].re, recon[i].im - orig[i].im)
+        if err > max_err {
+            max_err = err
+        }
+    }
+    assert max_err < 1.0e-11
+
+    // Exercise Complex arithmetic helpers
+    let a = Complex.new(3.0, 4.0)
+    let b = Complex.new(1.0, -2.0)
+    assert std.f64.abs(a.mag() - 5.0) < 1.0e-12
+    assert std.f64.abs(a.phase() - std.f64.atan2(4.0, 3.0)) < 1.0e-12
+    let sum = a.add(b)
+    let diff = a.sub(b)
+    let prod = a.mul(b)
+    assert std.f64.abs(sum.re - 4.0) < 1.0e-12 && std.f64.abs(sum.im - 2.0) < 1.0e-12
+    assert std.f64.abs(diff.re - 2.0) < 1.0e-12 && std.f64.abs(diff.im - 6.0) < 1.0e-12
+    assert std.f64.abs(prod.re - 11.0) < 1.0e-12 && std.f64.abs(prod.im - (-2.0)) < 1.0e-12
+}
+
+test "fft real magnitudes detects 1khz sine bin and windows" {
+    let sr: u32 = 44100
+    let n: u64 = 1024
+    // Exact bin 23 -> 23 * 44100 / 1024 = 990.527 Hz
+    let bin: u64 = 23
+    let freq = bin.to_f64() * sr.to_f64() / n.to_f64()
+    let sig = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        sig.push(std.f64.sin(std.f64.TAU * freq * i.to_f64() / sr.to_f64()).to_f32())
+    }
+
+    let mags = fft_real_magnitudes_db(sig, WindowKind.Hann)
+    assert mags.len() == n / 2 + 1
+    assert mags[bin] > -1.0 && mags[bin] < 0.5
+    assert mags[bin] - mags[100] > 60.0
+
+    // Verify all 6 window kinds generate expected sizes & center peak
+    let kinds: [WindowKind; 6] = [
+        WindowKind.Rectangular,
+        WindowKind.Hann,
+        WindowKind.Hamming,
+        WindowKind.Blackman,
+        WindowKind.BlackmanHarris,
+        WindowKind.Gaussian,
+    ]
+    for ki in 0..6u64 {
+        let w = generate_window(kinds[ki], 128)
+        assert w.len() == 128
+        assert w[64] > 0.9
+    }
+}
+
+test "spectrogram dimensions frequency peak and palettes" {
+    let sr: u32 = 16000
+    let tone = generate_tone(WaveformKind.Sine, 2000.0, 0.8, 0.25, sr)
+    let cfg = SpectrogramConfig {
+        fft_size: 512,
+        hop_size: 256,
+        window: WindowKind.Hann,
+        min_freq_hz: 0.0,
+        max_freq_hz: 8000.0,
+        gain_db: 20.0,
+        range_db: 80.0,
+        scale: FrequencyScale.Linear,
+        color_scheme: SpectrogramColorScheme.Roseus,
+        height_bins: 65,
+    }
+    let grid = compute_spectrogram(tone, sr, cfg)
+    assert grid.height_bins == 65
+    assert grid.width_frames == (tone.len() - 512) / 256 + 1
+    assert grid.values_u8.len() == grid.width_frames * grid.height_bins
+
+    // 2000 Hz is 1/4 of 8000 Hz -> row ~16 should be bright, row ~48 (6000 Hz) should be dark
+    let mid_frame = grid.width_frames / 2
+    let v_2k = grid.value_at(mid_frame, 16)
+    let v_6k = grid.value_at(mid_frame, 48)
+    assert v_2k > 200u8
+    assert v_6k < 80u8
+
+    // Check Roseus, Classic, Grayscale palette lookups & RGBA export
+    let r_lo = spectrogram_palette_rgb(SpectrogramColorScheme.Roseus, 0u8)
+    let r_hi = spectrogram_palette_rgb(SpectrogramColorScheme.Roseus, 255u8)
+    assert r_hi.r > r_lo.r
+    let c_mid = spectrogram_palette_rgb(SpectrogramColorScheme.Classic, 128u8)
+    assert c_mid.r > 100u8
+    let g_mid = spectrogram_palette_rgb(SpectrogramColorScheme.Grayscale, 123u8)
+    assert g_mid.r == 123u8 && g_mid.g == 123u8 && g_mid.b == 123u8
+
+    let rgba = grid.to_rgba_bytes()
+    assert rgba.len() == grid.width_frames * grid.height_bins * 4
+    let top_down = grid.to_heatmap_cells_top_down()
+    assert top_down.len() == grid.width_frames * grid.height_bins
+    // Row (height_bins - 1 - 16) in top-down matches bin 16 (2000 Hz)
+    assert top_down[(grid.height_bins - 1 - 16) * grid.width_frames + mid_frame] == v_2k
+
+    // Mel and Log scales also run cleanly
+    let log_cfg = SpectrogramConfig {
+        fft_size: 512,
+        hop_size: 256,
+        scale: FrequencyScale.Log,
+        color_scheme: SpectrogramColorScheme.Classic,
+        height_bins: 32,
+    }
+    let log_grid = compute_spectrogram(tone, sr, log_cfg)
+    assert log_grid.height_bins == 32
+    let mel_cfg = SpectrogramConfig {
+        fft_size: 512,
+        hop_size: 256,
+        scale: FrequencyScale.Mel,
+        color_scheme: SpectrogramColorScheme.Grayscale,
+        height_bins: 32,
+    }
+    let mel_grid = compute_spectrogram(tone, sr, mel_cfg)
+    assert mel_grid.height_bins == 32
+
+    // Default config factory
+    let def_cfg = SpectrogramConfig.default()
+    assert def_cfg.fft_size == 2048
+}
+
+test "analyzers spectrum plot stats clipping and silences" {
+    let sr: u32 = 44100
+    let tone = generate_tone(WaveformKind.Sine, 1000.0, 0.5, 0.2, sr)
+    let spec = compute_spectrum_plot(tone, sr, 1024, WindowKind.Hann)
+    assert spec.len() == 513
+
+    // Peak spectrum bin should be near 1000 Hz
+    let best_f = 0.0
+    let best_db = -300.0
+    for i in 0..spec.len() {
+        if spec[i].magnitude_db > best_db {
+            best_db = spec[i].magnitude_db
+            best_f = spec[i].freq_hz
+        }
+    }
+    assert std.f64.abs(best_f - 1000.0) < 60.0
+
+    // Stats on 0.5 amplitude sine -> peak ~ -6.02 dB, RMS ~ -9.03 dB, DC ~ 0
+    let st = measure_stats(tone, tone, sr)
+    assert std.f64.abs(st.peak_db - (-6.02)) < 0.2
+    assert std.f64.abs(st.rms_db - (-9.03)) < 0.2
+    assert std.f64.abs(st.dc_offset) < 0.01
+    assert st.clipped_samples == 0
+    assert st.lufs_approx > -20.0 && st.lufs_approx < 0.0
+
+    // Clipping detection
+    let clipped = Vec.filled<f32>(200, 0.1f32)
+    for i in 50..60u64 {
+        clipped[i] = 1.0f32
+    }
+    let clips = find_clipping(clipped, 0.99f32, 3)
+    assert clips.len() == 1
+    assert clips[0].start_sample == 50
+    assert clips[0].count == 10
+
+    // Silence detection
+    let seg = Vec.with_capacity<f32>(16000)
+    for _ in 0..4000u64 { seg.push(0.5f32) }
+    for _ in 0..8000u64 { seg.push(0.0f32) }
+    for _ in 0..4000u64 { seg.push(0.5f32) }
+    let sils = find_silences(seg, 16000, -40.0, 200.0)
+    assert sils.len() == 1
+    assert sils[0].start_sample == 4000
+    assert sils[0].end_sample == 12000
+    assert std.f64.abs(sils[0].duration_ms - 500.0) < 1.0
+}
+
+test "biquad lowpass attenuates high frequency while passing low frequency" {
+    let sr: u32 = 44100
+    let low_sig = generate_tone(WaveformKind.Sine, 200.0, 0.8, 0.15, sr)
+    let high_sig = generate_tone(WaveformKind.Sine, 8000.0, 0.8, 0.15, sr)
+    let lpf = BiquadCoeffs.design(BiquadKind.LowPass, sr, 1000.0, 0.7071, 0.0)
+
+    let low_out = apply_biquad(low_sig, lpf)
+    let high_out = apply_biquad(high_sig, lpf)
+
+    let low_gain_db = linear_to_db(rms_of(low_out[500..low_out.len()]) / rms_of(low_sig[500..low_sig.len()]))
+    let high_gain_db = linear_to_db(rms_of(high_out[500..high_out.len()]) / rms_of(high_sig[500..high_sig.len()]))
+    assert std.f64.abs(low_gain_db) < 0.5
+    assert high_gain_db < -30.0
+
+    // HighPass, BandPass, Notch and BiquadState.reset
+    let hpf = BiquadCoeffs.design(BiquadKind.HighPass, sr, 2000.0, 0.7071, 0.0)
+    let hp_low = apply_biquad(low_sig, hpf)
+    assert linear_to_db(rms_of(hp_low[500..hp_low.len()]) / rms_of(low_sig[500..low_sig.len()])) < -30.0
+
+    let notch = BiquadCoeffs.design(BiquadKind.Notch, sr, 200.0, 4.0, 0.0)
+    let notched = apply_biquad(low_sig, notch)
+    assert linear_to_db(rms_of(notched[1500..notched.len()]) / rms_of(low_sig[1500..low_sig.len()])) < -20.0
+
+    let st = BiquadState.new()
+    let _ = st.process(lpf, 1.0)
+    st.reset()
+    assert st.z1 == 0.0 && st.z2 == 0.0
+}
+
+test "bass treble graphic eq and filter curve eq shape spectrum" {
+    let sr: u32 = 44100
+    let sig_1k = generate_tone(WaveformKind.Sine, 1000.0, 0.25, 0.15, sr)
+    let sig_80 = generate_tone(WaveformKind.Sine, 80.0, 0.25, 0.15, sr)
+
+    // Bass boost +6 dB should lift 80 Hz noticeably
+    let boosted_bass = apply_bass_treble(sig_80, 6.0, 0.0, 0.0, sr)
+    let lift_db = linear_to_db(rms_of(boosted_bass[1000..boosted_bass.len()]) / rms_of(sig_80[1000..sig_80.len()]))
+    assert lift_db > 4.0
+
+    // 10-band Graphic EQ boosting 1 kHz band (index 5) by +6 dB
+    let gains: [f64; 10] = [0.0, 0.0, 0.0, 0.0, 0.0, 6.0, 0.0, 0.0, 0.0, 0.0]
+    let eq_out = apply_graphic_eq(sig_1k, gains, sr)
+    let eq_gain = linear_to_db(rms_of(eq_out[1000..eq_out.len()]) / rms_of(sig_1k[1000..sig_1k.len()]))
+    assert eq_gain > 4.5 && eq_gain < 7.5
+
+    // Filter Curve EQ cutting 1 kHz by -12 dB
+    let pts = Vec.new<EqPoint>()
+    pts.push(EqPoint { freq_hz: 200.0, gain_db: 0.0 })
+    pts.push(EqPoint { freq_hz: 1000.0, gain_db: -12.0 })
+    pts.push(EqPoint { freq_hz: 4000.0, gain_db: 0.0 })
+    let curve_eq = FilterCurveEq.new(move pts, 1024)
+    let curve_out = curve_eq.process(sig_1k, sr)
+    let curve_gain = linear_to_db(rms_of(curve_out[1024..curve_out.len() - 1024]) / rms_of(sig_1k[1024..sig_1k.len() - 1024]))
+    assert curve_gain < -10.0 && curve_gain > -14.0
+}
+
+test "normalize peak loudness dc offset fades compressor limiter and gate" {
+    let sr: u32 = 44100
+    // Signal with DC offset and low amplitude
+    let raw = generate_tone(WaveformKind.Sine, 440.0, 0.2, 0.15, sr)
+    let offset = Vec.with_capacity<f32>(raw.len())
+    for i in 0..raw.len() {
+        offset.push((raw[i].to_f64() + 0.3).to_f32())
+    }
+    let clean_dc = remove_dc_offset(offset)
+    let st_dc = measure_stats(clean_dc, Vec.new<f32>(), sr)
+    assert std.f64.abs(st_dc.dc_offset) < 0.01
+
+    // Normalize peak to -3 dBFS
+    let normed = normalize_peak(offset, -3.0, true)
+    let st_norm = measure_stats(normed, Vec.new<f32>(), sr)
+    assert std.f64.abs(st_norm.peak_db - (-3.0)) < 0.05
+
+    // Normalize loudness to -18 LUFS
+    let (nl, nr) = normalize_loudness(raw, raw, sr, -18.0)
+    let st_lufs = measure_stats(nl, nr, sr)
+    assert std.f64.abs(st_lufs.lufs_approx - (-18.0)) < 0.2
+
+    // All 6 fade curves start at 0 and end at 1 for fade-in
+    let fcurves: [FadeCurve; 6] = [
+        FadeCurve.Linear,
+        FadeCurve.Exponential,
+        FadeCurve.Logarithmic,
+        FadeCurve.Sqrt,
+        FadeCurve.EqualPower,
+        FadeCurve.SCurve,
+    ]
+    let ones = Vec.filled<f32>(100, 1.0f32)
+    for fi in 0..6u64 {
+        let fin = apply_fade(ones, fcurves[fi], true)
+        assert std.f64.abs(fin[0].to_f64()) < 1.0e-5
+        assert std.f64.abs(fin[99].to_f64() - 1.0) < 1.0e-5
+    }
+
+    // Compressor reduces level of a loud 0 dBFS sine with -18 dB threshold and 4:1 ratio
+    let loud = generate_tone(WaveformKind.Sine, 440.0, 0.9, 0.25, sr)
+    let comped = apply_compressor(loud, -18.0, 4.0, 2.0, 80.0, 0.0, 0.0, sr)
+    let in_rms = rms_of(loud[2000..loud.len()])
+    let out_rms = rms_of(comped[2000..comped.len()])
+    let gr_db = linear_to_db(out_rms / in_rms)
+    assert gr_db < -6.0
+
+    // Brickwall limiter enforces ceiling
+    let hot = amplify(loud, 6.0, true)
+    let limited = apply_limiter(hot, -3.0, 40.0, 0.0, LimiterMode.Hard, sr)
+    assert peak_of(limited) <= db_to_linear(-3.0) + 1.0e-3
+
+    // Noise gate attenuates quiet signal below threshold
+    let quiet = generate_tone(WaveformKind.Sine, 440.0, 0.005, 0.25, sr)
+    let gated = apply_noise_gate(quiet, -20.0, -30.0, 2.0, 5.0, 20.0, sr)
+    assert rms_of(gated[6000..gated.len()]) < rms_of(quiet[6000..quiet.len()]) * 0.25
+
+    // Reset methods on Compressor, Limiter, NoiseGate
+    let c_rst = Compressor.new(-18.0, 4.0, 5.0, 50.0, 0.0, 4.0)
+    let _ = c_rst.process_sample_stereo(0.9, 0.9, sr)
+    c_rst.reset()
+    let lim_rst = Limiter.new(-1.0, 40.0, 0.0, LimiterMode.Soft)
+    lim_rst.reset()
+    let ng_rst = NoiseGate.new(-40.0, -24.0, 5.0, 10.0, 50.0)
+    ng_rst.reset()
+}
+
+test "two pass noise reduction improves snr and click removal repairs impulse" {
+    let sr: u32 = 16000
+    let noise_only = generate_noise(NoiseKind.White, 0.08, 0.5, sr, 42u64)
+    let tone = generate_tone(WaveformKind.Sine, 800.0, 0.5, 0.5, sr)
+    let noisy_tone = Vec.with_capacity<f32>(tone.len())
+    for i in 0..tone.len() {
+        noisy_tone.push((tone[i].to_f64() + noise_only[i].to_f64()).to_f32())
+    }
+
+    let profile = capture_noise_profile(noise_only, 1024, sr)
+    let denoised_noise = reduce_noise(noise_only, profile, 24.0, 6.0)
+    let denoised_mix = reduce_noise(noisy_tone, profile, 24.0, 6.0)
+
+    let noise_before = rms_of(noise_only[1024..noise_only.len() - 1024])
+    let noise_after = rms_of(denoised_noise[1024..denoised_noise.len() - 1024])
+    let sig_after = rms_of(denoised_mix[1024..denoised_mix.len() - 1024])
+
+    // Noise floor drops substantially while 800 Hz signal remains strong -> SNR increases
+    assert noise_after < noise_before * 0.35
+    assert sig_after > 0.25
+
+    // Click removal removes a 3-sample impulse spike inside a quiet sine wave
+    let clean = generate_tone(WaveformKind.Sine, 400.0, 0.1, 0.05, sr)
+    let with_click = Vec.with_capacity<f32>(clean.len())
+    for i in 0..clean.len() {
+        with_click.push(clean[i])
+    }
+    with_click[400] = 0.95f32
+    with_click[401] = -0.92f32
+    with_click[402] = 0.88f32
+    let repaired = click_removal(with_click, 150.0, 10)
+    assert std.f64.abs(repaired[400].to_f64()) < 0.25
+
+    // Truncate silence shortens long middle gap
+    let seg = Vec.with_capacity<f32>(16000)
+    for _ in 0..2000u64 { seg.push(0.4f32) }
+    for _ in 0..12000u64 { seg.push(0.0f32) }
+    for _ in 0..2000u64 { seg.push(0.4f32) }
+    let trunc = truncate_silence(seg, sr, -40.0, 300.0, 100.0)
+    assert trunc.len() < 7000
+    assert trunc.len() > 4500
+}
+
+test "time fx invert reverse speed wsola tempo echo reverb distortion phaser" {
+    let sr: u32 = 16000
+    let tone = generate_tone(WaveformKind.Sine, 440.0, 0.5, 0.4, sr)
+
+    let inv = invert(tone)
+    assert std.f64.abs(inv[10].to_f64() + tone[10].to_f64()) < 1.0e-5
+
+    let rev = reverse(tone)
+    assert std.f64.abs(rev[0].to_f64() - tone[tone.len() - 1].to_f64()) < 1.0e-5
+
+    // Change speed 2.0x halves length
+    let fast = change_speed(tone, 2.0)
+    assert fast.len() == tone.len() / 2
+
+    // WSOLA tempo 1.5x shortens length to ~67% while preserving ~440 Hz pitch
+    let stretched = change_tempo_wsola(tone, 1.5, sr)
+    let expected_len = std.f64.round(tone.len().to_f64() / 1.5).to_u64()
+    assert stretched.len() == expected_len
+    let sp = compute_spectrum_plot(stretched, sr, 2048, WindowKind.Hann)
+    let peak_hz = 0.0
+    let peak_db = -300.0
+    for i in 0..sp.len() {
+        if sp[i].magnitude_db > peak_db {
+            peak_db = sp[i].magnitude_db
+            peak_hz = sp[i].freq_hz
+        }
+    }
+    assert std.f64.abs(peak_hz - 440.0) < 35.0
+
+    // Echo creates delayed impulse copy
+    let imp = Vec.filled<f32>(4000, 0.0f32)
+    imp[0] = 1.0f32
+    let echoed = apply_echo(imp, 100.0, 0.5, sr)
+    assert std.f64.abs(echoed[1600].to_f64() - 0.5) < 0.02
+
+    // Reverb creates non-zero stereo tail
+    let (rev_l, rev_r) = apply_reverb(imp, imp, 0.7, 0.3, 0.5, 0.5)
+    assert rms_of(rev_l[1000..4000]) > 0.001
+    assert rms_of(rev_r[1000..4000]) > 0.001
+
+    // Distortion limits peak to threshold
+    let dist = apply_distortion(tone, DistortionKind.HardClip, 18.0, 0.3, 0.0, 1.0)
+    assert peak_of(dist) <= 0.301
+
+    // Phaser modifies waveform without NaN/explosions
+    let phased = apply_phaser(tone, 4, 1.0, 0.8, 0.5, 0.5, sr)
+    assert phased.len() == tone.len()
+    assert peak_of(phased) > 0.1 && peak_of(phased) < 2.0
+}
+
+test "generators chirp noise silence dtmf and click track" {
+    let sr: u32 = 16000
+    let ch = generate_chirp(WaveformKind.Sine, 200.0, 2000.0, 0.2, 0.8, 0.2, sr, true)
+    assert ch.len() == 3200
+    assert rms_of(ch[2400..3200]) > rms_of(ch[0..800]) * 2.0
+
+    let wn = generate_noise(NoiseKind.White, 0.5, 0.1, sr, 7u64)
+    let pn = generate_noise(NoiseKind.Pink, 0.5, 0.1, sr, 7u64)
+    let bn = generate_noise(NoiseKind.Brown, 0.5, 0.1, sr, 7u64)
+    assert wn.len() == 1600 && pn.len() == 1600 && bn.len() == 1600
+    assert rms_of(wn) > 0.1 && rms_of(pn) > 0.05 && rms_of(bn) > 0.02
+
+    let sil = generate_silence(0.05, sr)
+    assert sil.len() == 800 && peak_of(sil) == 0.0
+
+    let dtmf = generate_dtmf("123*", sr, 50.0, 20.0)
+    assert dtmf.len() > 3000 && rms_of(dtmf) > 0.1
+
+    let clicks = generate_click_track(120.0, 4, 2, sr)
+    assert clicks.len() == 8 * 8000
+    assert peak_of(clicks[0..256]) > peak_of(clicks[8000..8256])
+}
+
+test "effect rack streaming chain bypass catalog and offline dispatch" {
+    let sr: u32 = 44100
+    let cat = effect_catalog()
+    assert cat.len() >= 25
+
+    let rack = EffectRack.new()
+    let id_gain = rack.add_slot(EffectKind.Amplify)
+    let id_lpf = rack.add_slot(EffectKind.LowPass)
+    let id_lim = rack.add_slot(EffectKind.Limiter)
+    assert rack.set_param(id_gain, "gain_db", 6.0)
+    assert rack.set_param(id_lpf, "freq_hz", 1200.0)
+    assert rack.set_param(id_lim, "threshold_db", -6.0)
+    assert rack.set_param(id_lim, "soft_mode", 0.0)
+
+    let sig = generate_tone(WaveformKind.Sine, 400.0, 0.6, 0.1, sr)
+    let buf_l = Vec.with_capacity<f32>(sig.len())
+    let buf_r = Vec.with_capacity<f32>(sig.len())
+    for i in 0..sig.len() {
+        buf_l.push(sig[i])
+        buf_r.push(sig[i])
+    }
+
+    // Stream in 256-sample blocks
+    let pos: u64 = 0
+    while pos < sig.len() {
+        let end = std.num.min(pos + 256, sig.len())
+        rack.process_stereo_block(
+            mut buf_l.items.slice_mut(pos, end),
+            mut buf_r.items.slice_mut(pos, end),
+            sr,
+        )
+        pos = end
+    }
+
+    // Limiter at -6 dBFS (~0.501) should cap the +6 dB boosted 400 Hz tone
+    assert peak_of(buf_l) <= db_to_linear(-6.0) + 0.01
+    assert peak_of(buf_l) > 0.35
+
+    // Bypass check leaves signal untouched
+    rack.bypass_all = true
+    let byp_l = generate_tone(WaveformKind.Sine, 400.0, 0.4, 0.01, sr)
+    let byp_r = generate_tone(WaveformKind.Sine, 400.0, 0.4, 0.01, sr)
+    let orig_peak = peak_of(byp_l)
+    rack.process_stereo_block(mut byp_l, mut byp_r, sr)
+    assert std.f64.abs(peak_of(byp_l) - orig_peak) < 1.0e-6
+
+    // Offline dispatch test
+    let norm_params = default_params_for(EffectKind.NormalizePeak)
+    let (off_l, off_r) = apply_effect_offline(EffectKind.NormalizePeak, norm_params, sig, sig, sr)
+    assert std.f64.abs(linear_to_db(peak_of(off_l)) - (-1.0)) < 0.05
+    assert off_r.len() == sig.len()
+
+    // Remove slot & set_enabled work cleanly
+    assert rack.set_enabled(id_gain, false)
+    assert !rack.slots[0].enabled
+    assert rack.remove_slot(id_lpf)
+    assert rack.slots.len() == 2
+
+    // Exercise additional real-time slots in a streaming rack
+    let fx_rack = EffectRack.new()
+    let _ = fx_rack.add_slot(EffectKind.BassTreble)
+    let _ = fx_rack.add_slot(EffectKind.GraphicEq)
+    let _ = fx_rack.add_slot(EffectKind.Compressor)
+    let _ = fx_rack.add_slot(EffectKind.NoiseGate)
+    let _ = fx_rack.add_slot(EffectKind.Echo)
+    let _ = fx_rack.add_slot(EffectKind.Reverb)
+    let _ = fx_rack.add_slot(EffectKind.Distortion)
+    let _ = fx_rack.add_slot(EffectKind.Phaser)
+    let _ = fx_rack.add_slot(EffectKind.Invert)
+    let st_l = generate_tone(WaveformKind.Square, 330.0, 0.4, 0.05, sr)
+    let st_r = generate_tone(WaveformKind.Triangle, 330.0, 0.4, 0.05, sr)
+    fx_rack.process_stereo_block(mut st_l, mut st_r, sr)
+    assert rms_of(st_l) > 0.01 && rms_of(st_r) > 0.01
+}

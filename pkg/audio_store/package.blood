@@ -1,0 +1,17 @@
+// Standalone Audacity-inspired Non-Linear Audio Editor (NLE) domain model,
+// immutable sample-block & 2-level mipmap peak store, CoW undo/redo history,
+// and SQLite (.aup3-style) project persistence.
+//
+// Pure domain, block, mipmap, NLE edit, and history APIs require zero capabilities.
+// Only `SqliteProjectStore` requires `std.sys.Fs` (via pure-Blood `bsqlite`, whose
+// manifest ceiling includes `.Clock` and `.Stdio` for its CLI helpers).
+Package {
+    name: "visual_blood_audio_store"
+    version: "0.1.0"
+    src: "src"
+    caps: [.Fs, .Clock, .Stdio]
+    test_caps: [.Fs, .Clock, .Stdio, .Env]
+    deps: [
+        Dep { name: "bsqlite", source: .Blood, caps: [.Fs, .Clock, .Stdio] }
+    ]
+}

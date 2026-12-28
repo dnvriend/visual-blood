@@ -1,0 +1,614 @@
+namespace visual_blood_audio_store
+
+priv fn approx_eq(a: f64, b: f64, eps: f64) -> bool {
+    std.f64.abs(a - b) <= eps
+}
+
+priv fn make_sine_mono(frames: i64, freq_hz: f64, sample_rate: i64, amp: f64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(frames.to_u64())
+    let sr = sample_rate.to_f64()
+    let i: i64 = 0
+    while i < frames {
+        let phase = std.f64.TAU * freq_hz * i.to_f64() / sr
+        out.push((amp * std.f64.sin(phase)).to_f32())
+        i += 1
+    }
+    out
+}
+
+priv fn make_stereo_lr(frames: i64, left_val: f32, right_val: f32) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity((frames * 2).to_u64())
+    let i: i64 = 0
+    while i < frames {
+        out.push(left_val)
+        out.push(right_val)
+        i += 1
+    }
+    out
+}
+
+test "all 6 Audacity fade curves satisfy endpoints, monotonicity, and curve laws" {
+    let kinds: Vec<FadeType> = [
+        FadeType.Linear,
+        FadeType.Exponential,
+        FadeType.Logarithmic,
+        FadeType.SquareRoot,
+        FadeType.EqualPower,
+        FadeType.SCurve,
+    ]
+    let ki: u64 = 0
+    while ki < kinds.len() {
+        let k = kinds[ki]
+        // Fade-in endpoints
+        assert approx_eq(FadeCurve.eval(k, 0.0, false), 0.0, 1.0e-6)
+        assert approx_eq(FadeCurve.eval(k, 1.0, false), 1.0, 1.0e-6)
+        // Clamping outside [0, 1]
+        assert approx_eq(FadeCurve.eval(k, -0.5, false), 0.0, 1.0e-6)
+        assert approx_eq(FadeCurve.eval(k, 1.5, false), 1.0, 1.0e-6)
+        // Fade-out endpoints
+        assert approx_eq(FadeCurve.eval(k, 0.0, true), 1.0, 1.0e-6)
+        assert approx_eq(FadeCurve.eval(k, 1.0, true), 0.0, 1.0e-6)
+        // Strict monotonicity across 10 steps
+        let prev_in = -1.0
+        let prev_out = 2.0
+        let s: i64 = 0
+        while s <= 10 {
+            let t = s.to_f64() / 10.0
+            let gi = FadeCurve.eval(k, t, false)
+            let go = FadeCurve.eval(k, t, true)
+            assert gi > prev_in
+            assert go < prev_out
+            prev_in = gi
+            prev_out = go
+            s += 1
+        }
+        ki += 1
+    }
+
+    // Specific mathematical invariants at t = 0.5
+    assert approx_eq(FadeCurve.eval(FadeType.Linear, 0.5, false), 0.5, 1.0e-9)
+    assert approx_eq(FadeCurve.eval(FadeType.SCurve, 0.5, false), 0.5, 1.0e-9)
+    assert approx_eq(FadeCurve.eval(FadeType.SquareRoot, 0.25, false), 0.5, 1.0e-9)
+    // Equal-power crossfade preserves constant power: sin^2(pi/4) + cos^2(pi/4) = 1.0
+    let ep_in = FadeCurve.eval(FadeType.EqualPower, 0.5, false)
+    let ep_out = FadeCurve.eval(FadeType.EqualPower, 0.5, true)
+    assert approx_eq(ep_in * ep_in + ep_out * ep_out, 1.0, 1.0e-9)
+    // Exponential is concave up (< 0.5 at midpoint); Logarithmic is concave down (> 0.5 at midpoint)
+    assert FadeCurve.eval(FadeType.Exponential, 0.5, false) < 0.2
+    assert FadeCurve.eval(FadeType.Logarithmic, 0.5, false) > 0.8
+    // Inverse relationship between Exponential and Logarithmic
+    let _curve_marker = FadeCurve {}
+    let e_val = FadeCurve.eval(FadeType.Exponential, 0.37, false)
+    let l_inv = FadeCurve.eval(FadeType.Logarithmic, e_val, false)
+    assert approx_eq(l_inv, 0.37, 1.0e-6)
+}
+
+test "envelope piecewise-linear evaluation, editing, and slicing" {
+    let env = Envelope.new()
+    assert approx_eq(env.eval_gain(0), 1.0, 1.0e-9)
+    assert approx_eq(env.eval_gain(5000), 1.0, 1.0e-9)
+
+    // Out-of-order insertion keeps ascending sort
+    env.insert_point(1000, 0.5)
+    env.insert_point(0, 0.0)
+    env.insert_point(2000, 1.0)
+    assert env.points.len() == 3
+    assert env.points[0].sample_pos == 0
+    assert env.points[1].sample_pos == 1000
+    assert env.points[2].sample_pos == 2000
+
+    // Clamp outside span & interpolate inside
+    assert approx_eq(env.eval_gain(-50), 0.0, 1.0e-9)
+    assert approx_eq(env.eval_gain(500), 0.25, 1.0e-9)
+    assert approx_eq(env.eval_gain(1500), 0.75, 1.0e-9)
+    assert approx_eq(env.eval_gain(9999), 1.0, 1.0e-9)
+
+    // Replace existing point at same sample_pos
+    env.insert_point(1000, 0.8)
+    assert env.points.len() == 3
+    assert approx_eq(env.eval_gain(1000), 0.8, 1.0e-9)
+
+    // Move point to re-ordered position
+    assert env.move_point(1, 2500, 0.2)
+    assert env.points[2].sample_pos == 2500
+    assert approx_eq(env.eval_gain(2250), 0.6, 1.0e-9)
+
+    // Slice sub-range [500, 2000)
+    let sliced = env.slice_range(500, 2000)
+    assert approx_eq(sliced.eval_gain(0), env.eval_gain(500), 1.0e-9)
+    assert approx_eq(sliced.eval_gain(1500), env.eval_gain(2000), 1.0e-9)
+
+    // Remove point & out-of-bounds guard
+    assert env.remove_point(0)
+    assert !env.remove_point(99)
+    assert env.points.len() == 2
+
+    // Clip effective_gain_at combines dB gain, fade, and envelope
+    let clip = Clip.new(1, "Tone", 0, 1000, [])
+    clip.gain_db = -6.020599913279624
+    clip.fade_in_samples = 200
+    clip.fade_in_type = FadeType.Linear
+    clip.envelope.insert_point(0, 0.5)
+    assert approx_eq(clip.effective_gain_at(100), 0.5 * 0.5 * 0.5, 1.0e-4)
+    assert approx_eq(linear_to_db(db_to_linear(-12.0)), -12.0, 1.0e-6)
+}
+
+test "SampleBlock mipmaps and multi-resolution query_clip_peaks" {
+    let store = InMemoryBlockStore.new()
+    // Build 2.25 blocks of mono audio (> 2 * 65536 samples) with distinct amplitudes per region
+    let total_frames: i64 = BLOCK_SAMPLES * 2 + 1024
+    let pcm: Vec<f32> = Vec.with_capacity(total_frames.to_u64())
+    let i: i64 = 0
+    while i < total_frames {
+        let v: f32 = if i < BLOCK_SAMPLES {
+            // Block 1: alternating +0.25 / -0.25
+            if i % 2 == 0 { 0.25f32 } else { -0.25f32 }
+        } else if i < BLOCK_SAMPLES * 2 {
+            // Block 2: alternating +0.8 / -0.6
+            if i % 2 == 0 { 0.8f32 } else { -0.6f32 }
+        } else {
+            // Block 3: +0.5 constant
+            0.5f32
+        }
+        pcm.push(v)
+        i += 1
+    }
+
+    let block_ids = store.store_pcm(1, pcm.view_of())
+    assert block_ids.len() == 3
+    assert store.block_count() == 3
+
+    // Verify block 1 summaries (summary256 has 256 buckets, summary65536 matches)
+    let b1_ok = match store.get_block_view(block_ids[0]) {
+        .Some(b1) => {
+            b1.sample_count == BLOCK_SAMPLES
+                && b1.summary256.len() == 256
+                && approx_eq(b1.summary65536.min_val.to_f64(), -0.25, 1.0e-5)
+                && approx_eq(b1.summary65536.max_val.to_f64(), 0.25, 1.0e-5)
+                && approx_eq(b1.summary65536.rms_val.to_f64(), 0.25, 1.0e-5)
+        }
+        .None => false,
+    }
+    assert b1_ok
+
+    let clip = Clip.new(1, "MultiBlock", 0, total_frames, move block_ids)
+
+    // 1) Zoomed FAR out (>= 65536 samples/col) -> exercises summary65536 path
+    let far_cols = query_clip_peaks(store, clip, 0, BLOCK_SAMPLES * 2, 2)
+    assert far_cols.len() == 2
+    assert approx_eq(far_cols[0].max_val.to_f64(), 0.25, 1.0e-5)
+    assert approx_eq(far_cols[0].min_val.to_f64(), -0.25, 1.0e-5)
+    assert approx_eq(far_cols[1].max_val.to_f64(), 0.8, 1.0e-5)
+    assert approx_eq(far_cols[1].min_val.to_f64(), -0.6, 1.0e-5)
+
+    // 2) Medium zoom (512 samples/col) -> exercises summary256 path
+    let med_cols = query_clip_peaks(store, clip, 0, 4096, 8)
+    assert med_cols.len() == 8
+    assert approx_eq(med_cols[0].max_val.to_f64(), 0.25, 1.0e-5)
+    assert approx_eq(med_cols[7].rms_val.to_f64(), 0.25, 1.0e-5)
+
+    // 3) Zoomed IN (4 samples/col < 256) -> exercises raw sample path across block 1 -> block 2 seam
+    let near_cols = query_clip_peaks(store, clip, BLOCK_SAMPLES - 8, BLOCK_SAMPLES + 8, 4)
+    assert near_cols.len() == 4
+    assert approx_eq(near_cols[0].max_val.to_f64(), 0.25, 1.0e-5)
+    assert approx_eq(near_cols[3].max_val.to_f64(), 0.8, 1.0e-5)
+    assert approx_eq(near_cols[3].min_val.to_f64(), -0.6, 1.0e-5)
+
+    // Binary encode/decode roundtrip for f32 PCM and PeakSummary
+    let sample_vec: Vec<f32> = [-1.0f32, -0.125f32, 0.0f32, 0.375f32, 1.0f32]
+    let raw_bytes = encode_f32_le(sample_vec.view_of())
+    let decoded = decode_f32_le(raw_bytes.view_of())?
+    assert decoded == sample_vec
+}
+
+test "NLE operations: track, clip, move, trim, split, join, duplicate" {
+    let proj = Project.new("NLE Test", 48000)
+    let store = InMemoryBlockStore.new()
+
+    let t1 = add_track(mut proj, "Lead", TrackType.Mono, SampleFormat.Float32)
+    let t2 = add_track(mut proj, "Temp", TrackType.Mono, SampleFormat.Int16)
+    assert proj.tracks.len() == 2
+    assert remove_track(mut proj, t2)
+    assert !remove_track(mut proj, 999)
+    assert proj.tracks.len() == 1
+
+    let pcm = make_sine_mono(2000, 440.0, 48000, 0.5)
+    let bids = store.store_pcm(1, pcm.view_of())
+    let cid = add_clip(mut proj, t1, Clip.new(0, "Take 1", 1000, 2000, move bids))?
+    assert proj.tracks[0].clips.len() == 1
+    assert proj.tracks[0].clips[0].start_sample == 1000
+
+    // Move clip
+    move_clip(mut proj, t1, cid, 500)?
+    assert proj.tracks[0].clips[0].start_sample == 500
+
+    // Trim left inward then partially untrim outward
+    trim_clip_left(mut proj, t1, cid, 200)?
+    assert proj.tracks[0].clips[0].start_sample == 700
+    assert proj.tracks[0].clips[0].trim_left == 200
+    assert proj.tracks[0].clips[0].length_samples == 1800
+    trim_clip_left(mut proj, t1, cid, -100)?
+    assert proj.tracks[0].clips[0].start_sample == 600
+    assert proj.tracks[0].clips[0].trim_left == 100
+    assert proj.tracks[0].clips[0].length_samples == 1900
+
+    // Trim right inward then restore
+    trim_clip_right(mut proj, t1, cid, 300)?
+    assert proj.tracks[0].clips[0].trim_right == 300
+    assert proj.tracks[0].clips[0].length_samples == 1600
+    trim_clip_right(mut proj, t1, cid, -100)?
+    assert proj.tracks[0].clips[0].trim_right == 200
+    assert proj.tracks[0].clips[0].length_samples == 1700
+
+    // Split clip non-destructively (both halves share immutable block_ids)
+    let (left_id, right_id) = split_clip(mut proj, t1, cid, 1400)?
+    assert proj.tracks[0].clips.len() == 2
+    assert proj.tracks[0].clips[0].id == left_id
+    assert proj.tracks[0].clips[0].length_samples == 800
+    assert proj.tracks[0].clips[1].id == right_id
+    assert proj.tracks[0].clips[1].start_sample == 1400
+    assert proj.tracks[0].clips[1].length_samples == 900
+    assert proj.tracks[0].clips[0].block_ids == proj.tracks[0].clips[1].block_ids
+
+    // Move right half to leave a 200-sample silence gap, then join_clips
+    move_clip(mut proj, t1, right_id, 1600)?
+    let joined_id = join_clips(mut proj, mut store, t1, left_id, right_id)?
+    assert proj.tracks[0].clips.len() == 1
+    assert proj.tracks[0].clips[0].id == joined_id
+    assert proj.tracks[0].clips[0].start_sample == 600
+    assert proj.tracks[0].clips[0].length_samples == 1900
+    // Verify silence gap at [1400, 1600)
+    let gap_pcm = read_clip_pcm(store, proj.tracks[0].clips[0], 1, 1450, 1550)
+    assert approx_eq(gap_pcm[0].to_f64(), 0.0, 1.0e-7)
+    assert approx_eq(gap_pcm[99].to_f64(), 0.0, 1.0e-7)
+
+    // Duplicate clip
+    let dup_id = duplicate_clip(mut proj, t1, joined_id)?
+    assert proj.tracks[0].clips.len() == 2
+    assert proj.tracks[0].clips[1].id == dup_id
+    assert proj.tracks[0].clips[1].start_sample == 2500
+    assert proj.tracks[0].clips[1].block_ids == proj.tracks[0].clips[0].block_ids
+}
+
+test "NLE range edits: delete, ripple delete, silence, trim outside, copy, cut, paste" {
+    let proj = Project.new("Range Edits", 48000)
+    let store = InMemoryBlockStore.new()
+    let t1 = add_track(mut proj, "Voice", TrackType.Mono, SampleFormat.Float32)
+
+    let ones: Vec<f32> = Vec.filled(4000, 0.75f32)
+    let bids = store.store_pcm(1, ones.view_of())
+    let _ = add_clip(mut proj, t1, Clip.new(0, "Speech", 0, 4000, move bids))?
+    proj.tracks[0].labels.push(Label.new(proj.alloc_label_id(), "Marker", 3000, 3500))
+
+    // Split-delete [1000, 2000): leaves two clips [0, 1000) and [2000, 4000)
+    delete_range(mut proj, t1, 1000, 2000)?
+    assert proj.tracks[0].clips.len() == 2
+    assert proj.tracks[0].clips[0].start_sample == 0
+    assert proj.tracks[0].clips[0].length_samples == 1000
+    assert proj.tracks[0].clips[1].start_sample == 2000
+    assert proj.tracks[0].clips[1].length_samples == 2000
+
+    // Ripple-delete [1000, 2000): shifts second clip and label left by 1000
+    ripple_delete_range(mut proj, t1, 1000, 2000)?
+    assert proj.tracks[0].clips.len() == 2
+    assert proj.tracks[0].clips[1].start_sample == 1000
+    assert proj.tracks[0].labels[0].start_sample == 2000
+    assert proj.tracks[0].labels[0].end_sample == 2500
+
+    // Silence range [1200, 1600): splits second clip and inserts silent block clip
+    silence_range(mut proj, mut store, t1, 1200, 1600)?
+    assert proj.tracks[0].clips.len() == 4
+    let silent_c = proj.tracks[0].clips[2]
+    assert silent_c.start_sample == 1200
+    assert silent_c.length_samples == 400
+    let silent_pcm = read_clip_pcm(store, silent_c, 1, 1200, 1600)
+    assert approx_eq(silent_pcm[200].to_f64(), 0.0, 1.0e-7)
+
+    // Copy [0, 1000) and paste at 5000 on a second track
+    let t2 = add_track(mut proj, "CopyDest", TrackType.Mono, SampleFormat.Float32)
+    let src_ids: Vec<i64> = [t1]
+    let cb = copy_selection(proj, src_ids.view_of(), 0, 1000)
+    assert !cb.is_empty()
+    let dst_ids: Vec<i64> = [t2]
+    let pasted_ids = paste_at(mut proj, cb, dst_ids.view_of(), 5000)?
+    assert pasted_ids.len() == 1
+    assert proj.tracks[1].clips.len() == 1
+    assert proj.tracks[1].clips[0].start_sample == 5000
+    assert proj.tracks[1].clips[0].length_samples == 1000
+
+    // Cut selection with ripple on t2 [5200, 5600)
+    let cut_cb = cut_selection(mut proj, dst_ids.view_of(), 5200, 5600, true)?
+    assert cut_cb.range_length == 400
+    assert proj.tracks[1].clips.len() == 2
+    assert proj.tracks[1].clips[0].start_sample == 5000
+    assert proj.tracks[1].clips[0].length_samples == 200
+    assert proj.tracks[1].clips[1].start_sample == 5200
+    assert proj.tracks[1].clips[1].length_samples == 400
+
+    // Trim outside selection [5100, 5400) on t2
+    trim_outside_selection(mut proj, t2, 5100, 5400)?
+    assert proj.tracks[1].clips.len() == 2
+    assert proj.tracks[1].clips[0].start_sample == 5100
+    assert proj.tracks[1].clips[0].length_samples == 100
+    assert proj.tracks[1].clips[1].start_sample == 5200
+    assert proj.tracks[1].clips[1].length_samples == 200
+}
+
+test "split_stereo_to_mono, snap_to_grid, and snap_to_zero_crossing" {
+    let proj = Project.new("Stereo & Snap", 48000)
+    let store = InMemoryBlockStore.new()
+
+    let st_id = add_track(mut proj, "Synth", TrackType.Stereo, SampleFormat.Float32)
+    let st_pcm = make_stereo_lr(512, 0.25f32, -0.75f32)
+    let st_bids = store.store_pcm(2, st_pcm.view_of())
+    let _ = add_clip(mut proj, st_id, Clip.new(0, "Pad", 0, 512, move st_bids))?
+
+    let (l_tid, r_tid) = split_stereo_to_mono(mut proj, mut store, st_id)?
+    assert proj.tracks.len() == 2
+    assert proj.tracks[0].id == l_tid
+    assert proj.tracks[1].id == r_tid
+    assert proj.tracks[0].track_type == TrackType.Mono
+    assert proj.tracks[1].track_type == TrackType.Mono
+    assert approx_eq(proj.tracks[0].pan, -1.0, 1.0e-9)
+    assert approx_eq(proj.tracks[1].pan, 1.0, 1.0e-9)
+
+    let l_pcm = read_clip_pcm(store, proj.tracks[0].clips[0], 1, 0, 4)
+    let r_pcm = read_clip_pcm(store, proj.tracks[1].clips[0], 1, 0, 4)
+    assert approx_eq(l_pcm[0].to_f64(), 0.25, 1.0e-6)
+    assert approx_eq(r_pcm[0].to_f64(), -0.75, 1.0e-6)
+
+    // Attempting to split a Mono track fails with EditError.NotStereoTrack
+    let err_ok = match (try split_stereo_to_mono(mut proj, mut store, l_tid)) {
+        .Err(EditError.NotStereoTrack) => true,
+        _ => false,
+    }
+    assert err_ok
+
+    // snap_to_grid at 48 kHz, 120 BPM (1 beat = 24000 samples, 16th = 6000 samples)
+    assert snap_to_grid(23400, 48000, 120.0, 1.0) == 24000
+    assert snap_to_grid(6200, 48000, 120.0, 0.25) == 6000
+    assert snap_to_grid(95000, 48000, 120.0, 4.0) == 96000
+
+    // snap_to_zero_crossing finds exact rising zero crossing of a 1000 Hz sine at 48 kHz (period = 48 samples)
+    let zt = add_track(mut proj, "Sine", TrackType.Mono, SampleFormat.Float32)
+    let sine = make_sine_mono(512, 1000.0, 48000, 0.9)
+    let sbids = store.store_pcm(1, sine.view_of())
+    let _ = add_clip(mut proj, zt, Clip.new(0, "Sine1k", 0, 512, move sbids))?
+    let z_idx = proj.find_track_index(zt)
+    let snapped = match z_idx {
+        .Some(idx) => snap_to_zero_crossing(store, proj.tracks[idx], 45, 10),
+        .None => -1,
+    }
+    // Rising crossing occurs at sample 48 (sin(2*pi) = 0, previous sample < 0)
+    assert snapped == 48
+}
+
+test "label Audacity .txt and SubRip .srt export/import roundtrip" {
+    let l1 = Label.new(1, "Intro", 0, 48000)
+    let l2 = Label.new(2, "Chorus", 96000, 192000)
+    l2.low_freq_hz = 250.0
+    l2.high_freq_hz = 4000.0
+    let labels: Vec<Label> = [move l1, move l2]
+
+    // Audacity .txt roundtrip including spectral frequency line
+    let txt = export_labels_txt(labels.view_of(), 48000)
+    assert txt.contains("0.000000\t1.000000\tIntro")
+    assert txt.contains("\\\t250.000000\t4000.000000")
+    let parsed_txt = import_labels_txt(txt, 48000, 10)?
+    assert parsed_txt.len() == 2
+    assert parsed_txt[0].id == 10
+    assert parsed_txt[0].title == "Intro"
+    assert parsed_txt[0].start_sample == 0
+    assert parsed_txt[0].end_sample == 48000
+    assert parsed_txt[1].title == "Chorus"
+    assert parsed_txt[1].start_sample == 96000
+    assert parsed_txt[1].end_sample == 192000
+    assert approx_eq(parsed_txt[1].low_freq_hz, 250.0, 1.0e-3)
+    assert approx_eq(parsed_txt[1].high_freq_hz, 4000.0, 1.0e-3)
+
+    // SubRip .srt roundtrip
+    let srt = export_labels_srt(labels.view_of(), 48000)
+    assert srt.contains("00:00:00,000 --> 00:00:01,000")
+    assert srt.contains("00:00:02,000 --> 00:00:04,000")
+    let parsed_srt = import_labels_srt(srt, 48000, 100)?
+    assert parsed_srt.len() == 2
+    assert parsed_srt[0].title == "Intro"
+    assert parsed_srt[0].start_sample == 0
+    assert parsed_srt[0].end_sample == 48000
+    assert parsed_srt[1].title == "Chorus"
+    assert parsed_srt[1].start_sample == 96000
+    assert parsed_srt[1].end_sample == 192000
+}
+
+test "Copy-on-Write HistoryStack undo, redo, branching, and bounded depth" {
+    let p0 = Project.new("V0", 48000)
+    let h = HistoryStack.new(p0, 3)
+    assert !h.can_undo()
+    assert !h.can_redo()
+    assert h.depth() == 1
+
+    let p1 = p0.clone()
+    let t1 = add_track(mut p1, "Drums", TrackType.Stereo, SampleFormat.Float32)
+    h.push("Add Drums", p1)
+    assert h.can_undo()
+    assert !h.can_redo()
+    assert h.depth() == 2
+
+    let p2 = p1.clone()
+    let _ = add_clip(mut p2, t1, Clip.new(0, "Loop", 0, 48000, [1]))?
+    h.push("Add Loop Clip", p2)
+    assert h.depth() == 3
+
+    // Undo back to p1
+    let u1 = match h.undo() { .Some(p) => move p, .None => Project.new("bad", 48000) }
+    assert u1.tracks.len() == 1
+    assert u1.tracks[0].clips.is_empty()
+    assert h.can_redo()
+
+    // Redo back to p2
+    let r1 = match h.redo() { .Some(p) => move p, .None => Project.new("bad", 48000) }
+    assert r1.tracks[0].clips.len() == 1
+    assert !h.can_redo()
+
+    // Undo and branch with a new push (truncates redo branch)
+    let _ = h.undo()
+    let p_branch = p1.clone()
+    p_branch.title = "Branched"
+    h.push("Rename Project", p_branch)
+    assert !h.can_redo()
+    let labels = h.history_labels()
+    assert labels.len() == 3
+    assert labels[2] == "Rename Project"
+
+    // Push past max_depth (3) evicts oldest snapshot
+    let p3 = p_branch.clone()
+    p3.bpm = 135.0
+    h.push("Set BPM 135", p3)
+    assert h.depth() == 3
+    let labels2 = h.history_labels()
+    assert labels2[0] == "Add Drums"
+    assert labels2[2] == "Set BPM 135"
+    assert h.cursor_index() == 2
+
+    // Jump directly to index 0 and verify current() matches
+    let jumped = match h.jump_to(0) { .Some(p) => move p, .None => Project.new("bad", 48000) }
+    assert jumped.title == "V0"
+    assert jumped.tracks.len() == 1
+    let cur = match h.current() { .Some(p) => move p, .None => Project.new("bad", 48000) }
+    assert cur == jumped
+}
+
+test "SqliteProjectStore file persistence, reload, history, and crash-recovery journal" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vb_audio_store_")?
+        defer {
+            let _ = try std.r#test.TempDir.close(move dir)
+        }
+        let db_path = std.path.join(dir.path(), "session.aup3")
+
+        // 1) Create project, audio blocks, and history, then persist atomically to SQLite
+        let proj = Project.new("Podcast Ep 1", 48000)
+        proj.bpm = 128.0
+        proj.loop_start = 48000
+        proj.loop_end = 96000
+        proj.loop_active = true
+        let store_mem = InMemoryBlockStore.new()
+        let tid = add_track(mut proj, "Host Mic", TrackType.Mono, SampleFormat.Float32)
+        let pcm = make_sine_mono(1024, 440.0, 48000, 0.6)
+        let bids = store_mem.store_pcm(1, pcm.view_of())
+        let cid = add_clip(mut proj, tid, Clip.new(0, "Opening", 0, 1024, move bids))?
+        proj.tracks[0].clips[0].fade_in_samples = 128
+        proj.tracks[0].clips[0].fade_in_type = FadeType.EqualPower
+        proj.tracks[0].clips[0].envelope.insert_point(0, 0.5)
+        proj.tracks[0].clips[0].envelope.insert_point(1024, 1.0)
+        proj.tracks[0].labels.push(Label.new(proj.alloc_label_id(), "Cold Open", 0, 512))
+
+        let hist = HistoryStack.new(Project.new("Podcast Ep 1", 48000), 16)
+        hist.push("Record Opening", proj)
+
+        {
+            let db = SqliteProjectStore.open(db_path)?
+            defer SqliteProjectStore.close(move db)
+            db.save_full(proj, store_mem, hist)?
+            assert db.block_count()? == 1
+
+            // Simulate a crash mid-edit: write uncommitted journal entry without committing
+            let crashed_proj = proj.clone()
+            crashed_proj.title = "Podcast Ep 1 (Recovered)"
+            let _ = duplicate_clip(mut crashed_proj, tid, cid)?
+            let jseq = db.begin_journal_entry("Duplicate Opening", crashed_proj)?
+            assert jseq == 1
+            assert db.has_uncommitted_journal()?
+        }
+
+        // 2) Reopen from disk and verify exact block + DOM + history reload
+        let db2 = SqliteProjectStore.open(db_path)?
+        defer SqliteProjectStore.close(move db2)
+        let loaded = db2.load_full()?
+        assert loaded.project.title == "Podcast Ep 1"
+        assert approx_eq(loaded.project.bpm, 128.0, 1.0e-9)
+        assert loaded.project.loop_active
+        assert loaded.project.tracks.len() == 1
+        assert loaded.project.tracks[0].clips.len() == 1
+        assert loaded.project.tracks[0].clips[0].fade_in_type == FadeType.EqualPower
+        assert loaded.project.tracks[0].labels.len() == 1
+        assert loaded.blocks.block_count() == 1
+        assert loaded.history.depth() == 2
+        assert loaded.history.can_undo()
+
+        // Verify exact sample & mipmap fidelity after SQLite reload
+        let reloaded_pcm = read_clip_pcm(loaded.blocks, loaded.project.tracks[0].clips[0], 1, 0, 1024)
+        assert reloaded_pcm.len() == 1024
+        assert approx_eq(reloaded_pcm[10].to_f64(), pcm[10].to_f64(), 1.0e-6)
+        assert approx_eq(reloaded_pcm[500].to_f64(), pcm[500].to_f64(), 1.0e-6)
+
+        // 3) Crash recovery from uncommitted journal
+        assert db2.has_uncommitted_journal()?
+        let recovered = match db2.recover_from_journal()? {
+            .Some(p) => move p,
+            .None => Project.new("missing", 48000),
+        }
+        assert recovered.title == "Podcast Ep 1 (Recovered)"
+        assert recovered.tracks[0].clips.len() == 2
+        assert !db2.has_uncommitted_journal()?
+
+        // Clean committed journal & verify committed entry workflow
+        let j2 = db2.begin_journal_entry("Normal Save", recovered)?
+        db2.commit_journal_entry(j2)?
+        assert !db2.has_uncommitted_journal()?
+        db2.clear_committed_journal()?
+
+        // Verify persisted recovered project is now authoritative in project_meta
+        let auth = db2.load_project()?
+        assert auth.title == "Podcast Ep 1 (Recovered)"
+        assert auth.tracks[0].clips.len() == 2
+    }
+}
+
+test "SqliteProjectStore in-memory block CRUD, SelectionRange, and Project helpers" {
+    provide { std.sys.Host } {
+        let db = SqliteProjectStore.open_memory()?
+        defer SqliteProjectStore.close(move db)
+
+        let blk = SampleBlock.from_pcm(7, 2, [0.1f32, -0.2f32, 0.3f32, -0.4f32])
+        db.save_block(blk)?
+        assert db.block_count()? == 1
+
+        let loaded_ok = match db.load_block(7)? {
+            .Some(b) => b.id == 7 && b.channels == 2 && b.sample_count == 2 && b.samples.len() == 4,
+            .None => false,
+        }
+        assert loaded_ok
+        assert db.load_block(999)?.is_none()
+
+        db.delete_block(7)?
+        assert db.block_count()? == 0
+        assert db.load_block(7)?.is_none()
+    }
+
+    // Pure InMemoryBlockStore + SelectionRange + Project duration helpers (caps: [])
+    let mem = InMemoryBlockStore.new()
+    let sids = mem.store_silence(1, 512)
+    assert sids.len() == 1
+    assert mem.has_block(sids[0])
+    assert mem.remove_block(sids[0])
+    assert !mem.has_block(sids[0])
+
+    let proj = Project.new("Sel", 48000)
+    assert proj.selection.is_empty()
+    assert proj.selection.length_samples() == 0
+    proj.selection = SelectionRange {
+        start_sample: 100,
+        end_sample: 600,
+        track_ids: [1],
+        low_freq_hz: 100.0,
+        high_freq_hz: 8000.0,
+    }
+    assert !proj.selection.is_empty()
+    assert proj.selection.length_samples() == 500
+    let t = add_track(mut proj, "T", TrackType.Mono, SampleFormat.Int24)
+    let _ = add_clip(mut proj, t, Clip.new(0, "C", 200, 800, []))?
+    assert proj.duration_samples() == 1000
+    assert proj.tracks[0].clips[0].source_length() == 800
+}
+

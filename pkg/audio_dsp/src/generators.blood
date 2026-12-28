@@ -1,0 +1,266 @@
+namespace visual_blood_audio_dsp
+
+/// Standard oscillator waveforms for tone and chirp generators.
+@derive(Copy, Eq)
+pub enum WaveformKind {
+    Sine,
+    Square,
+    Saw,
+    Triangle,
+}
+
+priv fn eval_waveform(wave: WaveformKind, phase: f64) -> f64 {
+    let p = phase - std.f64.floor(phase)
+    match wave {
+        WaveformKind.Sine => std.f64.sin(std.f64.TAU * p),
+        WaveformKind.Square => if p < 0.5 { 1.0 } else { -1.0 },
+        WaveformKind.Saw => 2.0 * p - 1.0,
+        WaveformKind.Triangle => 1.0 - 4.0 * std.f64.abs(p - 0.5),
+    }
+}
+
+/// Generates a mono tone of the given waveform, frequency, amplitude, and duration.
+pub fn generate_tone(
+    wave: WaveformKind,
+    freq_hz: f64,
+    amplitude: f64,
+    duration_sec: f64,
+    sample_rate: u32,
+) -> Vec<f32> {
+    let sr = if sample_rate == 0 { 44100u32 } else { sample_rate }
+    let count = std.f64.round(std.f64.max(duration_sec, 0.0) * sr.to_f64()).to_u64()
+    let out = Vec.with_capacity<f32>(count)
+    let amp = std.f64.clamp(amplitude, 0.0, 1.0)
+    let inc = std.f64.max(freq_hz, 0.0) / sr.to_f64()
+    let phase = 0.0
+    for _ in 0..count {
+        out.push((eval_waveform(wave, phase) * amp).to_f32())
+        phase = phase + inc
+        if phase >= 1.0 {
+            phase = phase - std.f64.floor(phase)
+        }
+    }
+    out
+}
+
+/// Generates a frequency/amplitude sweep (chirp) from `(start_freq_hz, start_amp)` to `(end_freq_hz, end_amp)`.
+pub fn generate_chirp(
+    wave: WaveformKind,
+    start_freq_hz: f64,
+    end_freq_hz: f64,
+    start_amp: f64,
+    end_amp: f64,
+    duration_sec: f64,
+    sample_rate: u32,
+    log_sweep: bool,
+) -> Vec<f32> {
+    let sr = if sample_rate == 0 { 44100u32 } else { sample_rate }
+    let count = std.f64.round(std.f64.max(duration_sec, 0.0) * sr.to_f64()).to_u64()
+    let out = Vec.with_capacity<f32>(count)
+    if count == 0 {
+        return out
+    }
+    let f0 = std.f64.max(start_freq_hz, 1.0)
+    let f1 = std.f64.max(end_freq_hz, 1.0)
+    let a0 = std.f64.clamp(start_amp, 0.0, 1.0)
+    let a1 = std.f64.clamp(end_amp, 0.0, 1.0)
+    let denom = if count > 1 { (count - 1).to_f64() } else { 1.0 }
+    let inv_sr = 1.0 / sr.to_f64()
+    let phase = 0.0
+
+    for i in 0..count {
+        let t = i.to_f64() / denom
+        let freq = if log_sweep {
+            f0 * std.f64.pow(f1 / f0, t)
+        } else {
+            f0 + (f1 - f0) * t
+        }
+        let amp = a0 + (a1 - a0) * t
+        out.push((eval_waveform(wave, phase) * amp).to_f32())
+        phase = phase + freq * inv_sr
+        if phase >= 1.0 {
+            phase = phase - std.f64.floor(phase)
+        }
+    }
+    out
+}
+
+/// Noise spectral color profiles.
+@derive(Copy, Eq)
+pub enum NoiseKind {
+    White,
+    Pink,
+    Brown,
+}
+
+@overflow(wrap)
+priv fn next_prng(mut state: u64) -> f64 {
+    let x = if state == 0 { 0x9e3779b97f4a7c15u64 } else { state }
+    x = x ^ (x >> 12)
+    x = x ^ (x << 25)
+    x = x ^ (x >> 27)
+    state = x
+    let mixed = x * 0x2545f4914f6cdd1du64
+    let mant = (mixed >> 11).to_f64() / 9007199254740992.0
+    mant * 2.0 - 1.0
+}
+
+/// Generates deterministic White, Pink (Paul Kellet filter), or Brown noise.
+pub fn generate_noise(
+    kind: NoiseKind,
+    amplitude: f64,
+    duration_sec: f64,
+    sample_rate: u32,
+    seed: u64,
+) -> Vec<f32> {
+    let sr = if sample_rate == 0 { 44100u32 } else { sample_rate }
+    let count = std.f64.round(std.f64.max(duration_sec, 0.0) * sr.to_f64()).to_u64()
+    let out = Vec.with_capacity<f32>(count)
+    let amp = std.f64.clamp(amplitude, 0.0, 1.0)
+    let rng = if seed == 0 { 0x123456789abcdef0u64 } else { seed }
+
+    // Pink noise filter state (Paul Kellet)
+    let b0 = 0.0
+    let b1 = 0.0
+    let b2 = 0.0
+    let b3 = 0.0
+    let b4 = 0.0
+    let b5 = 0.0
+    let b6 = 0.0
+    // Brown noise integrator state
+    let brown = 0.0
+
+    for _ in 0..count {
+        let white = next_prng(mut rng)
+        let s = match kind {
+            NoiseKind.White => white,
+            NoiseKind.Pink => {
+                b0 = 0.99886 * b0 + white * 0.0555179
+                b1 = 0.99332 * b1 + white * 0.0750759
+                b2 = 0.96900 * b2 + white * 0.1538520
+                b3 = 0.86650 * b3 + white * 0.3104856
+                b4 = 0.55000 * b4 + white * 0.5329522
+                b5 = -0.7616 * b5 - white * 0.0168980
+                let pink = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11
+                b6 = white * 0.115926
+                std.f64.clamp(pink, -1.0, 1.0)
+            },
+            NoiseKind.Brown => {
+                brown = (brown + 0.02 * white) / 1.02
+                std.f64.clamp(brown * 3.5, -1.0, 1.0)
+            },
+        }
+        out.push((s * amp).to_f32())
+    }
+    out
+}
+
+/// Generates a buffer of digital silence (`0.0f32`).
+pub fn generate_silence(duration_sec: f64, sample_rate: u32) -> Vec<f32> {
+    let sr = if sample_rate == 0 { 44100u32 } else { sample_rate }
+    let count = std.f64.round(std.f64.max(duration_sec, 0.0) * sr.to_f64()).to_u64()
+    Vec.filled<f32>(count, 0.0f32)
+}
+
+priv fn dtmf_freqs(ch: u8) -> (f64, f64) {
+    // ITU-T Q.23 dual-tone frequencies (row, col)
+    match ch {
+        49u8 => (697.0, 1209.0),  // '1'
+        50u8 => (697.0, 1336.0),  // '2'
+        51u8 => (697.0, 1477.0),  // '3'
+        65u8 => (697.0, 1633.0),  // 'A'
+        97u8 => (697.0, 1633.0),  // 'a'
+        52u8 => (770.0, 1209.0),  // '4'
+        53u8 => (770.0, 1336.0),  // '5'
+        54u8 => (770.0, 1477.0),  // '6'
+        66u8 => (770.0, 1633.0),  // 'B'
+        98u8 => (770.0, 1633.0),  // 'b'
+        55u8 => (852.0, 1209.0),  // '7'
+        56u8 => (852.0, 1336.0),  // '8'
+        57u8 => (852.0, 1477.0),  // '9'
+        67u8 => (852.0, 1633.0),  // 'C'
+        99u8 => (852.0, 1633.0),  // 'c'
+        42u8 => (941.0, 1209.0),  // '*'
+        48u8 => (941.0, 1336.0),  // '0'
+        35u8 => (941.0, 1477.0),  // '#'
+        68u8 => (941.0, 1633.0),  // 'D'
+        100u8 => (941.0, 1633.0), // 'd'
+        _ => (0.0, 0.0),
+    }
+}
+
+/// Generates ITU-T DTMF keypad tones (`0-9`, `A-D`, `*`, `#`) with anti-click edge tapers and silent gaps.
+pub fn generate_dtmf(digits: str, sample_rate: u32, tone_ms: f64, gap_ms: f64) -> Vec<f32> {
+    let sr = if sample_rate == 0 { 44100u32 } else { sample_rate }
+    let tone_n = std.f64.max(std.f64.round(std.f64.max(tone_ms, 1.0) * sr.to_f64() / 1000.0), 1.0).to_u64()
+    let gap_n = std.f64.round(std.f64.max(gap_ms, 0.0) * sr.to_f64() / 1000.0).to_u64()
+    let fade_n = std.num.min(
+        std.f64.round(0.004 * sr.to_f64()).to_u64(),
+        tone_n / 4,
+    )
+
+    let dlen = digits.len()
+    let out = Vec.with_capacity<f32>(dlen * (tone_n + gap_n))
+    let inv_sr = 1.0 / sr.to_f64()
+
+    for idx in 0..dlen {
+        let ch = digits.byte(idx)
+        let (f_low, f_high) = dtmf_freqs(ch)
+        if f_low > 0.0 && f_high > 0.0 {
+            for i in 0..tone_n {
+                let t = i.to_f64() * inv_sr
+                let env = if fade_n > 0 && i < fade_n {
+                    i.to_f64() / fade_n.to_f64()
+                } else if fade_n > 0 && i + fade_n >= tone_n {
+                    (tone_n - 1 - i).to_f64() / fade_n.to_f64()
+                } else {
+                    1.0
+                }
+                let s = 0.4 * (std.f64.sin(std.f64.TAU * f_low * t) + std.f64.sin(std.f64.TAU * f_high * t)) * env
+                out.push(s.to_f32())
+            }
+            if idx + 1 < dlen {
+                for _ in 0..gap_n {
+                    out.push(0.0f32)
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Generates a metronome click track (`bpm`, `beats_per_bar`, `bars`) with accented beat-1 clicks.
+pub fn generate_click_track(bpm: f64, beats_per_bar: u32, bars: u32, sample_rate: u32) -> Vec<f32> {
+    let sr = if sample_rate == 0 { 44100u32 } else { sample_rate }
+    let safe_bpm = std.f64.clamp(bpm, 20.0, 300.0)
+    let bpb = if beats_per_bar == 0 { 4u32 } else { beats_per_bar }
+    let total_beats = bpb.to_u64() * bars.to_u64()
+    if total_beats == 0 {
+        return Vec.new<f32>()
+    }
+
+    let beat_samples = std.f64.max(std.f64.round(sr.to_f64() * 60.0 / safe_bpm), 1.0).to_u64()
+    let click_len = std.num.min(
+        std.f64.max(std.f64.round(sr.to_f64() * 0.015), 16.0).to_u64(),
+        beat_samples,
+    )
+    let out = Vec.with_capacity<f32>(total_beats * beat_samples)
+    let inv_sr = 1.0 / sr.to_f64()
+
+    for beat in 0..total_beats {
+        let accented = (beat % bpb.to_u64()) == 0
+        let freq = if accented { 1760.0 } else { 1046.5 }
+        let amp = if accented { 0.85 } else { 0.55 }
+        for i in 0..beat_samples {
+            if i < click_len {
+                let t = i.to_f64() * inv_sr
+                let decay = std.f64.exp(-i.to_f64() / (click_len.to_f64() * 0.25))
+                let s = std.f64.sin(std.f64.TAU * freq * t) * decay * amp
+                out.push(s.to_f32())
+            } else {
+                out.push(0.0f32)
+            }
+        }
+    }
+    out
+}

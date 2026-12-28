@@ -1,0 +1,290 @@
+namespace visual_blood_daw_ui
+
+// Atomic Component #2: `TTrackHeaderRail`
+// Per-track Audacity control panel: Track Title, Mono/Stereo/Label pill, Mute/Solo/Arm buttons,
+// draggable Gain (-36..+12 dB) & Pan (L100..R100) mini-sliders, Wave/Spec/Split mode toggle,
+// FX count badge, and vertical dB/Hz scale ruler along the right edge.
+
+priv fn draw_mini_slider(
+    mut b: DrawBuf,
+    x: i64,
+    y: i64,
+    w: i64,
+    label: str,
+    val_str: str,
+    pct: i64,
+    bipolar: bool,
+    accent: str,
+) {
+    draw_text(mut b, x, y, label, COL_DIM, 9, true)
+    draw_text_right(mut b, x + 24, y, w - 24, val_str, COL_MUTED, 9, true)
+    let sy = y + 13
+    draw_rrect(mut b, x, sy, w, 4, 2, COL_SLIDER_BG)
+    let p = clamp_i64(pct, 0, 100)
+    let tx = x + (w * p) / 100
+    if bipolar {
+        let mid = x + w / 2
+        let fx = min_i64(tx, mid)
+        let fw = abs_i64(tx - mid)
+        if fw > 0 { draw_rrect(mut b, fx, sy, fw, 4, 2, accent) }
+        draw_line(mut b, mid, sy - 2, mid, sy + 6, COL_DIM, 1)
+    } else {
+        let fw = tx - x
+        if fw > 0 { draw_rrect(mut b, x, sy, fw, 4, 2, accent) }
+    }
+    draw_circle(mut b, tx, sy + 2, 4, COL_WHITE)
+}
+
+priv fn draw_vertical_scale_ruler(mut b: DrawBuf, rx: i64, ry: i64, rw: i64, rh: i64, mode: TrackDisplayMode, is_label: bool) {
+    draw_rect(mut b, rx, ry, rw, rh - 1, COL_BG)
+    draw_line(mut b, rx, ry, rx, ry + rh, COL_BORDER, 1)
+    if is_label {
+        draw_text_center(mut b, rx, ry, rw, rh, "LBL", COL_DIM, 8, true)
+        return
+    }
+    match mode {
+        .Waveform => {
+            draw_text_right(mut b, rx, ry + 4, rw - 3, "+1.0", COL_DIM, 8, false)
+            draw_line(mut b, rx + rw - 5, ry + rh / 2, rx + rw, ry + rh / 2, COL_MUTED, 1)
+            draw_text_right(mut b, rx, ry + rh / 2 - 5, rw - 3, "0.0", COL_MUTED, 8, false)
+            draw_text_right(mut b, rx, ry + rh - 14, rw - 3, "-1.0", COL_DIM, 8, false)
+        },
+        .Spectrogram => {
+            draw_text_right(mut b, rx, ry + 4, rw - 3, "20k", COL_AMBER, 8, false)
+            draw_text_right(mut b, rx, ry + rh / 2 - 5, rw - 3, "4k", COL_MUTED, 8, false)
+            draw_text_right(mut b, rx, ry + rh - 14, rw - 3, "80", COL_DIM, 8, false)
+        },
+        .Split => {
+            let half = rh / 2
+            draw_text_right(mut b, rx, ry + 3, rw - 3, "0dB", COL_DIM, 8, false)
+            draw_line(mut b, rx, ry + half, rx + rw, ry + half, COL_BORDER, 1)
+            draw_text_right(mut b, rx, ry + half + 3, rw - 3, "20k", COL_AMBER, 8, false)
+            draw_text_right(mut b, rx, ry + rh - 12, rw - 3, "Hz", COL_DIM, 8, false)
+        },
+    }
+}
+
+/// Render `TTrackHeaderRail` at explicit width & height.
+pub fn render_track_header_cmds_sized(s: DawState, w: i64, h: i64) -> str {
+    let b = draw_buf_new()
+    let lo = compute_daw_layout(s)
+    let rh = lo.ruler_h
+    let ruler_strip_w: i64 = 30
+    let ctrl_w = max_i64(140, w - ruler_strip_w)
+
+    draw_rect(mut b, 0, 0, w, h, COL_BG)
+    // Header top corner aligned with timeline ruler
+    draw_rect(mut b, 0, 0, w, rh, COL_HEADER)
+    draw_line(mut b, 0, rh - 1, w, rh - 1, COL_BORDER, 1)
+    draw_line(mut b, w - 1, 0, w - 1, h, COL_BORDER, 1)
+    draw_text(mut b, 10, (rh - 11) / 2, "TRACKS (${s.tracks.len()})", COL_MUTED, 10, true)
+    draw_rrect(mut b, ctrl_w - 44, 5, 38, rh - 10, 3, COL_SURFACE_ALT)
+    draw_text_center(mut b, ctrl_w - 44, 5, 38, rh - 10, "+ ADD", COL_CYAN, 9, true)
+
+    let cur_y = rh
+    let ti: i64 = 0
+    while ti < s.tracks.len().to_i64() {
+        let tr = s.tracks[ti.to_u64()]
+        let th = clamp_i64(tr.height_px, 44, 240)
+        let selected = ti == s.selected_track
+
+        // Track card background
+        draw_rect(mut b, 0, cur_y, ctrl_w, th - 1, if selected { COL_SURFACE_ALT } else { COL_SURFACE })
+        if selected {
+            draw_rect(mut b, 0, cur_y + 1, 3, th - 3, COL_BLUE)
+        }
+        draw_line(mut b, 0, cur_y + th - 1, w, cur_y + th - 1, COL_BORDER, 1)
+
+        // Row 1: Title + Channel/Label badge
+        let badge_txt = if tr.is_label { "LBL" } else if tr.is_stereo { "ST" } else { "MN" }
+        let badge_col = if tr.is_label { COL_AMBER } else if tr.is_stereo { COL_CYAN } else { COL_BLUE }
+        draw_text_sans(mut b, 10, cur_y + 6, tr.title.clone(), if tr.mute { COL_DIM } else { COL_TEXT }, 12, true)
+        draw_rrect(mut b, ctrl_w - 30, cur_y + 5, 24, 15, 3, COL_BG)
+        draw_text_center(mut b, ctrl_w - 30, cur_y + 5, 24, 15, badge_txt, badge_col, 8, true)
+
+        if !tr.is_label {
+            // Row 2: M / S / R / View Mode / FX badge
+            let by = cur_y + 26
+            draw_rrect(mut b, 10, by, 22, 18, 3, if tr.mute { COL_RED } else { COL_BG })
+            draw_text_center(mut b, 10, by, 22, 18, "M", if tr.mute { COL_WHITE } else { COL_MUTED }, 10, true)
+
+            draw_rrect(mut b, 35, by, 22, 18, 3, if tr.solo { COL_AMBER } else { COL_BG })
+            draw_text_center(mut b, 35, by, 22, 18, "S", if tr.solo { COL_BG } else { COL_MUTED }, 10, true)
+
+            draw_rrect(mut b, 60, by, 22, 18, 3, if tr.armed { COL_RED } else { COL_BG })
+            draw_text_center(mut b, 60, by, 22, 18, "R", if tr.armed { COL_WHITE } else { COL_DIM }, 10, true)
+
+            // View Mode toggle pill (WAVE / SPEC / SPLIT)
+            let vm_x: i64 = 86
+            let vm_w: i64 = 42
+            let vm_col = match tr.view_mode {
+                .Waveform => COL_BLUE,
+                .Spectrogram => COL_PURPLE,
+                .Split => COL_TEAL,
+            }
+            draw_rrect(mut b, vm_x, by, vm_w, 18, 3, COL_BG)
+            draw_rrect_stroke(mut b, vm_x, by, vm_w, 18, 3, vm_col, 1)
+            draw_text_center(mut b, vm_x, by, vm_w, 18, track_display_mode_name(tr.view_mode), vm_col, 8, true)
+
+            // FX badge
+            let fx_x = vm_x + vm_w + 4
+            let fx_w = clamp_i64(ctrl_w - fx_x - 6, 30, 48)
+            let has_fx = tr.fx_count > 0
+            draw_rrect(mut b, fx_x, by, fx_w, 18, 3, if has_fx { COL_BLUE_DARK } else { COL_BG })
+            draw_text_center(mut b, fx_x, by, fx_w, 18, "FX ${tr.fx_count}", if has_fx { COL_CYAN } else { COL_DIM }, 8, true)
+
+            // Row 3 & 4: Gain & Pan mini-sliders (if track height allows)
+            if th >= 84 {
+                let sl_w = ctrl_w - 20
+                let gain_pct = ((clamp_i64(tr.gain_db_x10, -360, 120) + 360) * 100) / 480
+                draw_mini_slider(mut b, 10, cur_y + 50, sl_w, "GAIN", fmt_db_x10(tr.gain_db_x10), gain_pct, false, COL_GREEN)
+                let pan_pct = ((clamp_i64(tr.pan, -100, 100) + 100) * 100) / 200
+                draw_mini_slider(mut b, 10, cur_y + 74, sl_w, "PAN", fmt_pan(tr.pan), pan_pct, true, COL_CYAN)
+            }
+        } else {
+            draw_text(mut b, 10, cur_y + 26, "${tr.labels.len()} markers · press B to add", COL_DIM, 9, false)
+        }
+
+        // Right-hand vertical dB / Hz scale ruler
+        draw_vertical_scale_ruler(mut b, ctrl_w, cur_y, ruler_strip_w, th, tr.view_mode, tr.is_label)
+
+        cur_y = cur_y + th
+        ti = ti + 1
+    }
+
+    draw_buf_finish(b)
+}
+
+/// Render `TTrackHeaderRail` using `compute_daw_layout(s)`.
+pub fn render_track_header_cmds(s: DawState) -> str {
+    let lo = compute_daw_layout(s)
+    render_track_header_cmds_sized(s, lo.header_rail_w, lo.timeline_h)
+}
+
+/// Handle mouse down (`phase=0`), drag (`phase=1`), up (`phase=2`) on `TTrackHeaderRail`.
+pub fn track_header_mouse(mut s: DawState, x: i64, y: i64, phase: i64) {
+    let lo = compute_daw_layout(s)
+    let ctrl_w = max_i64(140, lo.header_rail_w - 30)
+
+    if phase == 2 {
+        if s.drag_mode == 7 || s.drag_mode == 8 {
+            s.drag_mode = 0
+            s.drag_track_idx = -1
+        }
+        return
+    }
+
+    // Active Gain/Pan slider drag
+    if phase == 1 && (s.drag_mode == 7 || s.drag_mode == 8) {
+        let ti = s.drag_track_idx
+        if ti >= 0 && ti < s.tracks.len().to_i64() {
+            let sl_w = max_i64(40, ctrl_w - 20)
+            let pct = clamp_i64(((x - 10) * 100) / sl_w, 0, 100)
+            if s.drag_mode == 7 {
+                let db_x10 = -360 + (pct * 480) / 100
+                s.tracks[ti.to_u64()].gain_db_x10 = db_x10
+                s.dirty = true
+                s.status_msg = "${s.tracks[ti.to_u64()].title} gain -> ${fmt_db_x10(db_x10)}"
+            } else {
+                let pan = -100 + pct * 2
+                s.tracks[ti.to_u64()].pan = clamp_i64(pan, -100, 100)
+                s.dirty = true
+                s.status_msg = "${s.tracks[ti.to_u64()].title} pan -> ${fmt_pan(s.tracks[ti.to_u64()].pan)}"
+            }
+        }
+        return
+    }
+
+    if phase != 0 { return }
+
+    // Ruler header "+ ADD" button
+    if y < lo.ruler_h {
+        if x >= ctrl_w - 48 && x <= ctrl_w {
+            let next_id = s.tracks.len().to_i64() + 1
+            s.tracks.push(DawTrackView {
+                id: next_id,
+                title: "Audio ${next_id}",
+                is_stereo: true,
+                height_px: 104,
+            })
+            s.selected_track = s.tracks.len().to_i64() - 1
+            push_undo_label(mut s, "Add Track Audio ${next_id}")
+            s.pending_action = "track:add"
+            s.status_msg = "Added Audio ${next_id}"
+        }
+        return
+    }
+
+    let ti = track_at_y(s, y)
+    if ti < 0 { return }
+    s.selected_track = ti
+    let ty = track_y_offset(s, ti)
+    let ly = y - ty
+    let tr = s.tracks[ti.to_u64()]
+
+    if tr.is_label {
+        s.status_msg = "Selected label track '${tr.title}'"
+        return
+    }
+
+    // Row 2 buttons: M (10..32), S (35..57), R (60..82), ViewMode (86..128), FX (132..ctrl_w)
+    if ly >= 24 && ly <= 46 {
+        if x >= 10 && x <= 32 {
+            s.tracks[ti.to_u64()].mute = !s.tracks[ti.to_u64()].mute
+            s.dirty = true
+            s.status_msg = "${s.tracks[ti.to_u64()].title} ${if s.tracks[ti.to_u64()].mute { "MUTED" } else { "UNMUTED" }}"
+            return
+        }
+        if x >= 35 && x <= 57 {
+            s.tracks[ti.to_u64()].solo = !s.tracks[ti.to_u64()].solo
+            s.dirty = true
+            s.status_msg = "${s.tracks[ti.to_u64()].title} ${if s.tracks[ti.to_u64()].solo { "SOLO" } else { "UNSOLO" }}"
+            return
+        }
+        if x >= 60 && x <= 82 {
+            s.tracks[ti.to_u64()].armed = !s.tracks[ti.to_u64()].armed
+            s.dirty = true
+            s.status_msg = "${s.tracks[ti.to_u64()].title} record arm ${if s.tracks[ti.to_u64()].armed { "ON" } else { "OFF" }}"
+            return
+        }
+        if x >= 86 && x <= 128 {
+            let next_m = track_display_mode_next(s.tracks[ti.to_u64()].view_mode)
+            s.tracks[ti.to_u64()].view_mode = next_m
+            s.status_msg = "${s.tracks[ti.to_u64()].title} view -> ${track_display_mode_name(next_m)}"
+            return
+        }
+        if x >= 132 && x < ctrl_w {
+            s.pending_action = "track:open_fx:${tr.id}"
+            s.status_msg = "Focused FX chain for ${tr.title} (${tr.fx_count} active)"
+            return
+        }
+    }
+
+    // Row 3: Gain mini-slider (ly 50..72)
+    if tr.height_px >= 84 && ly >= 50 && ly < 73 && x >= 8 && x <= ctrl_w - 8 {
+        let sl_w = max_i64(40, ctrl_w - 20)
+        let pct = clamp_i64(((x - 10) * 100) / sl_w, 0, 100)
+        let db_x10 = -360 + (pct * 480) / 100
+        s.tracks[ti.to_u64()].gain_db_x10 = db_x10
+        s.drag_mode = 7
+        s.drag_track_idx = ti
+        s.dirty = true
+        s.status_msg = "${s.tracks[ti.to_u64()].title} gain -> ${fmt_db_x10(db_x10)}"
+        return
+    }
+
+    // Row 4: Pan mini-slider (ly 73..98)
+    if tr.height_px >= 84 && ly >= 73 && ly <= 98 && x >= 8 && x <= ctrl_w - 8 {
+        let sl_w = max_i64(40, ctrl_w - 20)
+        let pct = clamp_i64(((x - 10) * 100) / sl_w, 0, 100)
+        let pan = clamp_i64(-100 + pct * 2, -100, 100)
+        s.tracks[ti.to_u64()].pan = pan
+        s.drag_mode = 8
+        s.drag_track_idx = ti
+        s.dirty = true
+        s.status_msg = "${s.tracks[ti.to_u64()].title} pan -> ${fmt_pan(pan)}"
+        return
+    }
+
+    s.status_msg = "Selected track '${tr.title}'"
+}

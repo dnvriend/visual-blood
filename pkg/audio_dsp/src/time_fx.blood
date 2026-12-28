@@ -1,0 +1,561 @@
+namespace visual_blood_audio_dsp
+
+/// Inverts the polarity of every sample (`-x`).
+pub fn invert(samples: [f32]) -> Vec<f32> {
+    let n = samples.len()
+    let out = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        out.push((-samples[i].to_f64()).to_f32())
+    }
+    out
+}
+
+/// Reverses the audio buffer in time.
+pub fn reverse(samples: [f32]) -> Vec<f32> {
+    let n = samples.len()
+    let out = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        out.push(samples[n - 1 - i])
+    }
+    out
+}
+
+priv fn cubic_hermite(y0: f64, y1: f64, y2: f64, y3: f64, t: f64) -> f64 {
+    let c0 = y1
+    let c1 = 0.5 * (y2 - y0)
+    let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3
+    let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2)
+    ((c3 * t + c2) * t + c1) * t + c0
+}
+
+priv fn sample_clamped(samples: [f32], idx: i64) -> f64 {
+    let n = samples.len()
+    if n == 0 {
+        return 0.0
+    }
+    let clamped = if idx < 0 {
+        0u64
+    } else if idx.to_u64() >= n {
+        n - 1
+    } else {
+        idx.to_u64()
+    }
+    samples[clamped].to_f64()
+}
+
+/// Changes both playback speed and pitch by `speed_ratio` using 4-point cubic Hermite resampling.
+/// `speed_ratio = 2.0` doubles speed (half duration, +1 octave); `0.5` halves speed (double duration).
+pub fn change_speed(samples: [f32], speed_ratio: f64) -> Vec<f32> {
+    let n = samples.len()
+    if n == 0 {
+        return Vec.new<f32>()
+    }
+    let ratio = std.f64.clamp(speed_ratio, 0.05, 20.0)
+    let out_len = std.f64.max(std.f64.round(n.to_f64() / ratio), 1.0).to_u64()
+    let out = Vec.with_capacity<f32>(out_len)
+
+    for i in 0..out_len {
+        let src_pos = i.to_f64() * ratio
+        let base_i = std.f64.floor(src_pos).to_i64()
+        let frac = src_pos - base_i.to_f64()
+        let y0 = sample_clamped(samples, base_i - 1)
+        let y1 = sample_clamped(samples, base_i)
+        let y2 = sample_clamped(samples, base_i + 1)
+        let y3 = sample_clamped(samples, base_i + 2)
+        out.push(cubic_hermite(y0, y1, y2, y3, frac).to_f32())
+    }
+    out
+}
+
+/// Changes tempo without altering pitch using WSOLA (Waveform Similarity Overlap-Add).
+/// `tempo_ratio = 1.5` plays 1.5x faster (~67% original length); `0.75` plays slower (~133% length).
+pub fn change_tempo_wsola(samples: [f32], tempo_ratio: f64, sample_rate: u32) -> Vec<f32> {
+    let n = samples.len()
+    if n == 0 {
+        return Vec.new<f32>()
+    }
+    let sr = if sample_rate == 0 { 44100u32 } else { sample_rate }
+    let ratio = std.f64.clamp(tempo_ratio, 0.25, 4.0)
+    if std.f64.abs(ratio - 1.0) < 1.0e-5 {
+        let copy = Vec.with_capacity<f32>(n)
+        for i in 0..n {
+            copy.push(samples[i])
+        }
+        return copy
+    }
+
+    let out_len = std.f64.max(std.f64.round(n.to_f64() / ratio), 1.0).to_u64()
+    // Choose a ~32 ms Hann window (even length, clamped to available audio)
+    let target_win = std.f64.round(sr.to_f64() * 0.032).to_u64()
+    let raw_win = std.num.clamp(target_win, 128u64, 4096u64)
+    let win_len = if raw_win > n { (n / 2) * 2 } else { (raw_win / 2) * 2 }
+    if win_len < 16 {
+        return change_speed(samples, ratio)
+    }
+
+    let hs = win_len / 2
+    let tol = std.num.max(hs / 2, 8u64)
+    let win = generate_window(WindowKind.Hann, win_len)
+
+    let out_acc = Vec.filled<f64>(out_len, 0.0)
+    let out_norm = Vec.filled<f64>(out_len, 0.0)
+
+    // Place initial frame at 0
+    for i in 0..win_len {
+        if i < out_len && i < n {
+            let w = win[i]
+            out_acc[i] = out_acc[i] + samples[i].to_f64() * w
+            out_norm[i] = out_norm[i] + w
+        }
+    }
+
+    let prev_src_pos: u64 = 0
+    let out_pos: u64 = hs
+
+    while out_pos < out_len {
+        let nominal_f = out_pos.to_f64() * ratio
+        let nominal = std.f64.round(nominal_f).to_u64()
+        let max_start = if n > win_len { n - win_len } else { 0u64 }
+        let clamped_nom = std.num.min(nominal, max_start)
+
+        // Natural continuation template from previous splice
+        let nat_pos = std.num.min(prev_src_pos + hs, max_start)
+        let search_lo = if clamped_nom > tol { clamped_nom - tol } else { 0u64 }
+        let search_hi = std.num.min(clamped_nom + tol, max_start)
+
+        let best_pos = clamped_nom
+        let best_score = -1.0e30
+        let cmp_len = std.num.min(hs, n - nat_pos)
+
+        // Stride-2 coarse search when window is large for snappy performance
+        let stride = if cmp_len > 256 { 2u64 } else { 1u64 }
+        let cand = search_lo
+        while cand <= search_hi {
+            let dot = 0.0
+            let e_ref = 0.0
+            let e_cand = 0.0
+            let k: u64 = 0
+            while k < cmp_len && cand + k < n && nat_pos + k < n {
+                let a = samples[nat_pos + k].to_f64()
+                let b = samples[cand + k].to_f64()
+                dot = dot + a * b
+                e_ref = e_ref + a * a
+                e_cand = e_cand + b * b
+                k = k + stride
+            }
+            let denom = std.f64.sqrt(e_ref * e_cand) + 1.0e-12
+            let corr = dot / denom
+            if corr > best_score {
+                best_score = corr
+                best_pos = cand
+            }
+            cand = cand + 1
+        }
+
+        for i in 0..win_len {
+            let dst = out_pos + i
+            let src = best_pos + i
+            if dst < out_len && src < n {
+                let w = win[i]
+                out_acc[dst] = out_acc[dst] + samples[src].to_f64() * w
+                out_norm[dst] = out_norm[dst] + w
+            }
+        }
+
+        prev_src_pos = best_pos
+        out_pos = out_pos + hs
+    }
+
+    let out = Vec.with_capacity<f32>(out_len)
+    for i in 0..out_len {
+        let denom = if out_norm[i] > 1.0e-9 { out_norm[i] } else { 1.0 }
+        out.push((out_acc[i] / denom).to_f32())
+    }
+    out
+}
+
+/// Stereo feedback Echo processor (Audacity Echo compatible).
+pub struct Echo {
+    pub delay_ms: f64 = 250.0
+    pub decay: f64 = 0.45
+    priv buf_l: Vec<f32>
+    priv buf_r: Vec<f32>
+    priv pos: u64 = 0
+    priv delay_samples: u64 = 11025
+    priv sample_rate: u32 = 44100
+}
+
+pub fn Echo.new(delay_ms: f64, decay: f64, sample_rate: u32) -> Echo {
+    let sr = if sample_rate == 0 { 44100u32 } else { sample_rate }
+    let d_ms = std.f64.clamp(delay_ms, 1.0, 2000.0)
+    let dec = std.f64.clamp(decay, 0.0, 0.95)
+    let d_samp = std.f64.max(std.f64.round(d_ms * sr.to_f64() / 1000.0), 1.0).to_u64()
+    Echo {
+        delay_ms: d_ms,
+        decay: dec,
+        buf_l: Vec.filled<f32>(d_samp, 0.0f32),
+        buf_r: Vec.filled<f32>(d_samp, 0.0f32),
+        pos: 0,
+        delay_samples: d_samp,
+        sample_rate: sr,
+    }
+}
+
+pub fn Echo.process_stereo(mut e: Echo, mut left: [f32], mut right: [f32]) {
+    let n = std.num.min(left.len(), right.len())
+    let dlen = e.buf_l.len()
+    if dlen == 0 {
+        return
+    }
+    for i in 0..n {
+        let xl = left[i].to_f64()
+        let xr = right[i].to_f64()
+        let dl = e.buf_l[e.pos].to_f64()
+        let dr = e.buf_r[e.pos].to_f64()
+        let yl = xl + dl * e.decay
+        let yr = xr + dr * e.decay
+        e.buf_l[e.pos] = yl.to_f32()
+        e.buf_r[e.pos] = yr.to_f32()
+        e.pos = e.pos + 1
+        if e.pos >= dlen {
+            e.pos = 0
+        }
+        left[i] = yl.to_f32()
+        right[i] = yr.to_f32()
+    }
+}
+
+/// Applies Echo offline to a mono `f32` buffer.
+pub fn apply_echo(samples: [f32], delay_ms: f64, decay: f64, sample_rate: u32) -> Vec<f32> {
+    let e = Echo.new(delay_ms, decay, sample_rate)
+    let n = samples.len()
+    let left = Vec.with_capacity<f32>(n)
+    let right = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        left.push(samples[i])
+        right.push(samples[i])
+    }
+    e.process_stereo(mut left, mut right)
+    left
+}
+
+// Freeverb / Schroeder stereo reverb tap lengths (classic Jezar Freeverb prime-ish tuning)
+priv const REV_COMB_LENS: [u64; 8] = [1116, 1188, 1277, 1356, 1139, 1211, 1300, 1379]
+priv const REV_COMB_OFFS: [u64; 8] = [0, 1116, 2304, 3581, 4937, 6076, 7287, 8587]
+priv const REV_COMB_TOTAL: u64 = 9966
+
+priv const REV_AP_LENS: [u64; 4] = [556, 441, 579, 464]
+priv const REV_AP_OFFS: [u64; 4] = [0, 556, 997, 1576]
+priv const REV_AP_TOTAL: u64 = 2040
+
+/// Stereo Schroeder/Freeverb room reverb (4 damped comb filters + 2 allpass filters per channel).
+pub struct Reverb {
+    pub room_size: f64 = 0.65
+    pub damping: f64 = 0.35
+    pub wet_mix: f64 = 0.35
+    pub dry_mix: f64 = 0.85
+    pub width: f64 = 1.0
+    priv comb_buf: Vec<f32>
+    priv comb_pos: [u64; 8] = [0; 8]
+    priv comb_lp: [f64; 8] = [0.0; 8]
+    priv ap_buf: Vec<f32>
+    priv ap_pos: [u64; 4] = [0; 4]
+}
+
+pub fn Reverb.new(room_size: f64, damping: f64, wet_mix: f64, dry_mix: f64) -> Reverb {
+    Reverb {
+        room_size: std.f64.clamp(room_size, 0.0, 1.0),
+        damping: std.f64.clamp(damping, 0.0, 1.0),
+        wet_mix: std.f64.clamp(wet_mix, 0.0, 1.0),
+        dry_mix: std.f64.clamp(dry_mix, 0.0, 1.0),
+        width: 1.0,
+        comb_buf: Vec.filled<f32>(REV_COMB_TOTAL, 0.0f32),
+        ap_buf: Vec.filled<f32>(REV_AP_TOTAL, 0.0f32),
+    }
+}
+
+pub fn Reverb.process_stereo(mut rv: Reverb, mut left: [f32], mut right: [f32]) {
+    let n = std.num.min(left.len(), right.len())
+    let fb = 0.68 + rv.room_size * 0.28
+    let damp1 = rv.damping * 0.55
+    let damp2 = 1.0 - damp1
+    let wet1 = rv.wet_mix * (rv.width * 0.5 + 0.5)
+    let wet2 = rv.wet_mix * ((1.0 - rv.width) * 0.5)
+
+    for i in 0..n {
+        let xl = left[i].to_f64()
+        let xr = right[i].to_f64()
+        let inp_l = (xl * 0.75 + xr * 0.25) * 0.15
+        let inp_r = (xr * 0.75 + xl * 0.25) * 0.15
+
+        let acc_l = 0.0
+        for ci in 0..4u64 {
+            let idx = REV_COMB_OFFS[ci] + rv.comb_pos[ci]
+            let y = rv.comb_buf[idx].to_f64()
+            let lp = y * damp2 + rv.comb_lp[ci] * damp1
+            rv.comb_lp[ci] = lp
+            rv.comb_buf[idx] = (inp_l + lp * fb).to_f32()
+            let np = rv.comb_pos[ci] + 1
+            rv.comb_pos[ci] = if np >= REV_COMB_LENS[ci] { 0 } else { np }
+            acc_l = acc_l + y
+        }
+
+        let acc_r = 0.0
+        for ci in 4..8u64 {
+            let idx = REV_COMB_OFFS[ci] + rv.comb_pos[ci]
+            let y = rv.comb_buf[idx].to_f64()
+            let lp = y * damp2 + rv.comb_lp[ci] * damp1
+            rv.comb_lp[ci] = lp
+            rv.comb_buf[idx] = (inp_r + lp * fb).to_f32()
+            let np = rv.comb_pos[ci] + 1
+            rv.comb_pos[ci] = if np >= REV_COMB_LENS[ci] { 0 } else { np }
+            acc_r = acc_r + y
+        }
+
+        let out_l = acc_l
+        for ai in 0..2u64 {
+            let idx = REV_AP_OFFS[ai] + rv.ap_pos[ai]
+            let by = rv.ap_buf[idx].to_f64()
+            let y = by - out_l * 0.5
+            rv.ap_buf[idx] = (out_l + by * 0.5).to_f32()
+            let np = rv.ap_pos[ai] + 1
+            rv.ap_pos[ai] = if np >= REV_AP_LENS[ai] { 0 } else { np }
+            out_l = y
+        }
+
+        let out_r = acc_r
+        for ai in 2..4u64 {
+            let idx = REV_AP_OFFS[ai] + rv.ap_pos[ai]
+            let by = rv.ap_buf[idx].to_f64()
+            let y = by - out_r * 0.5
+            rv.ap_buf[idx] = (out_r + by * 0.5).to_f32()
+            let np = rv.ap_pos[ai] + 1
+            rv.ap_pos[ai] = if np >= REV_AP_LENS[ai] { 0 } else { np }
+            out_r = y
+        }
+
+        left[i] = (xl * rv.dry_mix + out_l * wet1 + out_r * wet2).to_f32()
+        right[i] = (xr * rv.dry_mix + out_r * wet1 + out_l * wet2).to_f32()
+    }
+}
+
+/// Applies stereo Schroeder/Freeverb reverb offline to a stereo pair.
+pub fn apply_reverb(
+    samples_l: [f32],
+    samples_r: [f32],
+    room_size: f64,
+    damping: f64,
+    wet_mix: f64,
+    dry_mix: f64,
+) -> (Vec<f32>, Vec<f32>) {
+    let rv = Reverb.new(room_size, damping, wet_mix, dry_mix)
+    let n = std.num.min(samples_l.len(), samples_r.len())
+    let left = Vec.with_capacity<f32>(n)
+    let right = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        left.push(samples_l[i])
+        right.push(samples_r[i])
+    }
+    rv.process_stereo(mut left, mut right)
+    (left, right)
+}
+
+/// Nonlinear waveshaper curves matching Audacity's Distortion effect.
+@derive(Copy, Eq)
+pub enum DistortionKind {
+    SoftClip,
+    HardClip,
+    Tanh,
+    Overdrive,
+}
+
+/// Waveshaping distortion processor.
+@derive(Copy)
+pub struct Distortion {
+    pub kind: DistortionKind = DistortionKind.SoftClip
+    pub drive_db: f64 = 12.0
+    pub threshold: f64 = 0.5
+    pub output_gain_db: f64 = 0.0
+    pub mix: f64 = 1.0
+}
+
+pub fn Distortion.new(
+    kind: DistortionKind,
+    drive_db: f64,
+    threshold: f64,
+    output_gain_db: f64,
+    mix: f64,
+) -> Distortion {
+    Distortion {
+        kind: kind,
+        drive_db: std.f64.clamp(drive_db, 0.0, 48.0),
+        threshold: std.f64.clamp(threshold, 0.05, 1.0),
+        output_gain_db: std.f64.clamp(output_gain_db, -24.0, 24.0),
+        mix: std.f64.clamp(mix, 0.0, 1.0),
+    }
+}
+
+pub fn Distortion.process_sample(d: Distortion, x: f64) -> f64 {
+    let drive = db_to_linear(d.drive_db)
+    let driven = x * drive
+    let thr = d.threshold
+    let shaped = match d.kind {
+        DistortionKind.SoftClip => {
+            // Cubic soft-clipper saturating smoothly at `thr`
+            let ax = std.f64.abs(driven)
+            let sgn = if driven < 0.0 { -1.0 } else { 1.0 }
+            if ax >= thr {
+                sgn * thr
+            } else {
+                let u = driven / thr
+                thr * (1.5 * u - 0.5 * u * u * u)
+            }
+        },
+        DistortionKind.HardClip => std.f64.clamp(driven, -thr, thr),
+        DistortionKind.Tanh => thr * std.f64.tanh(driven / thr),
+        DistortionKind.Overdrive => {
+            // Asymmetric tube-like overdrive
+            let u = driven / thr
+            let y = if u >= 0.0 {
+                1.0 - std.f64.exp(-u)
+            } else {
+                -(1.0 - std.f64.exp(u * 0.85))
+            }
+            y * thr
+        },
+    }
+    let wet = shaped * db_to_linear(d.output_gain_db)
+    x * (1.0 - d.mix) + wet * d.mix
+}
+
+pub fn Distortion.process_stereo(d: Distortion, mut left: [f32], mut right: [f32]) {
+    let n = std.num.min(left.len(), right.len())
+    for i in 0..n {
+        left[i] = d.process_sample(left[i].to_f64()).to_f32()
+        right[i] = d.process_sample(right[i].to_f64()).to_f32()
+    }
+}
+
+/// Applies distortion offline to a mono `f32` buffer.
+pub fn apply_distortion(
+    samples: [f32],
+    kind: DistortionKind,
+    drive_db: f64,
+    threshold: f64,
+    output_gain_db: f64,
+    mix: f64,
+) -> Vec<f32> {
+    let d = Distortion.new(kind, drive_db, threshold, output_gain_db, mix)
+    let n = samples.len()
+    let out = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        out.push(d.process_sample(samples[i].to_f64()).to_f32())
+    }
+    out
+}
+
+/// Audacity-style multi-stage allpass Phaser with LFO modulation and feedback.
+pub struct Phaser {
+    pub stages: u64 = 4
+    pub lfo_freq_hz: f64 = 0.5
+    pub depth: f64 = 0.7
+    pub feedback: f64 = 0.4
+    pub dry_wet: f64 = 0.5
+    priv lfo_phase: f64 = 0.0
+    priv ap_l: [f64; 12] = [0.0; 12]
+    priv ap_r: [f64; 12] = [0.0; 12]
+    priv fb_l: f64 = 0.0
+    priv fb_r: f64 = 0.0
+}
+
+pub fn Phaser.new(
+    stages: u64,
+    lfo_freq_hz: f64,
+    depth: f64,
+    feedback: f64,
+    dry_wet: f64,
+) -> Phaser {
+    let st = std.num.clamp(stages, 2u64, 12u64)
+    Phaser {
+        stages: st,
+        lfo_freq_hz: std.f64.clamp(lfo_freq_hz, 0.05, 10.0),
+        depth: std.f64.clamp(depth, 0.0, 1.0),
+        feedback: std.f64.clamp(feedback, -0.95, 0.95),
+        dry_wet: std.f64.clamp(dry_wet, 0.0, 1.0),
+    }
+}
+
+pub fn Phaser.process_stereo(
+    mut p: Phaser,
+    mut left: [f32],
+    mut right: [f32],
+    sample_rate: u32,
+) {
+    let n = std.num.min(left.len(), right.len())
+    let sr = if sample_rate == 0 { 44100.0 } else { sample_rate.to_f64() }
+    let phase_inc = std.f64.TAU * p.lfo_freq_hz / sr
+    let stages = std.num.clamp(p.stages, 2u64, 12u64)
+
+    for i in 0..n {
+        let lfo_l = 0.5 * (1.0 + std.f64.sin(p.lfo_phase))
+        let lfo_r = 0.5 * (1.0 + std.f64.sin(p.lfo_phase + std.f64.HALF_PI))
+        p.lfo_phase = p.lfo_phase + phase_inc
+        if p.lfo_phase >= std.f64.TAU {
+            p.lfo_phase = p.lfo_phase - std.f64.TAU
+        }
+
+        // Sweep allpass break frequency between 220 Hz and 2800 Hz
+        let fc_l = 220.0 + lfo_l * p.depth * 2580.0
+        let fc_r = 220.0 + lfo_r * p.depth * 2580.0
+        let t_l = std.f64.tan(std.f64.PI * fc_l / sr)
+        let t_r = std.f64.tan(std.f64.PI * fc_r / sr)
+        let a_l = (t_l - 1.0) / (t_l + 1.0)
+        let a_r = (t_r - 1.0) / (t_r + 1.0)
+
+        let xl = left[i].to_f64()
+        let xr = right[i].to_f64()
+
+        let yl = xl + p.fb_l * p.feedback
+        for s in 0..stages {
+            let prev = p.ap_l[s]
+            let y_next = a_l * yl + prev
+            p.ap_l[s] = yl - a_l * y_next
+            yl = y_next
+        }
+        p.fb_l = yl
+
+        let yr = xr + p.fb_r * p.feedback
+        for s in 0..stages {
+            let prev = p.ap_r[s]
+            let y_next = a_r * yr + prev
+            p.ap_r[s] = yr - a_r * y_next
+            yr = y_next
+        }
+        p.fb_r = yr
+
+        left[i] = (xl * (1.0 - p.dry_wet) + yl * p.dry_wet).to_f32()
+        right[i] = (xr * (1.0 - p.dry_wet) + yr * p.dry_wet).to_f32()
+    }
+}
+
+/// Applies the phaser offline to a mono `f32` buffer.
+pub fn apply_phaser(
+    samples: [f32],
+    stages: u64,
+    lfo_freq_hz: f64,
+    depth: f64,
+    feedback: f64,
+    dry_wet: f64,
+    sample_rate: u32,
+) -> Vec<f32> {
+    let p = Phaser.new(stages, lfo_freq_hz, depth, feedback, dry_wet)
+    let n = samples.len()
+    let left = Vec.with_capacity<f32>(n)
+    let right = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        left.push(samples[i])
+        right.push(samples[i])
+    }
+    p.process_stereo(mut left, mut right, sample_rate)
+    left
+}

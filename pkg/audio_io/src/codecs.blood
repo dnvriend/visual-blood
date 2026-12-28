@@ -1,0 +1,539 @@
+namespace visual_blood_audio_io
+
+/// Maximum decoded PCM buffer size for pure-Blood FLAC decoding (~256 MB).
+pub const MAX_FLAC_DECODE_BYTES: u64 = 256_000_000u64
+
+/// Supported audio container & sample encoding formats for `AudioWriter`.
+@derive(Copy, Eq, Show)
+pub enum AudioFormat {
+    Wav16,
+    Wav24,
+    Wav32f,
+    Aiff16,
+    Aiff24,
+    Caf16,
+    Caf24,
+    Caf32f,
+    M4aAac,
+    Flac16,
+    Flac24,
+}
+
+/// Bit depth of a format (`0` for lossy compressed formats such as M4A/AAC).
+pub fn AudioFormat.bit_depth(f: AudioFormat) -> u8 {
+    match f {
+        .Wav16 => 16u8,
+        .Wav24 => 24u8,
+        .Wav32f => 32u8,
+        .Aiff16 => 16u8,
+        .Aiff24 => 24u8,
+        .Caf16 => 16u8,
+        .Caf24 => 24u8,
+        .Caf32f => 32u8,
+        .M4aAac => 0u8,
+        .Flac16 => 16u8,
+        .Flac24 => 24u8,
+    }
+}
+
+/// True when the format writes integer PCM where TPDF dithering is beneficial by default.
+pub fn AudioFormat.is_integer_pcm(f: AudioFormat) -> bool {
+    let bd = f.bit_depth()
+    bd == 16u8 || bd == 24u8
+}
+
+/// Stream metadata reported by `AudioReader`.
+@derive(Copy, Eq, Show)
+pub struct AudioInfo {
+    pub sample_rate: u32
+    pub channels: u8
+    pub total_frames: u64
+}
+
+priv fn has_flac_extension(path: str) -> bool {
+    path.ends_with(".flac") || path.ends_with(".FLAC") || path.ends_with(".Flac")
+}
+
+priv fn decode_i16_le(b: [u8], off: u64) -> f32 {
+    let lo = b[off].to_u16()
+    let hi = b[off + 1u64].to_u16()
+    let raw = (lo | (hi << 8)).to_i16()
+    (raw.to_f64() / 32768.0).to_f32()
+}
+
+priv fn decode_i24_le(b: [u8], off: u64) -> f32 {
+    let b0 = b[off].to_u32()
+    let b1 = b[off + 1u64].to_u32()
+    let b2 = b[off + 2u64].to_u32()
+    let u = b0 | (b1 << 8) | (b2 << 16)
+    let signed = ((u << 8).to_i32()) >> 8
+    (signed.to_f64() / 8388608.0).to_f32()
+}
+
+priv fn push_i24_le(mut out: Vec<u8>, sample: i32) {
+    let u = sample.to_u32()
+    out.push((u & 0xffu32).to_u8())
+    out.push(((u >> 8) & 0xffu32).to_u8())
+    out.push(((u >> 16) & 0xffu32).to_u8())
+}
+
+priv fn push_i16_le(mut out: Vec<u8>, sample: i16) {
+    let u = sample.to_u16()
+    out.push((u & 0xffu16).to_u8())
+    out.push(((u >> 8) & 0xffu16).to_u8())
+}
+
+priv enum ReaderBackend {
+    ExtFile { handle: i64 },
+    PureFlac { samples: Vec<f32>, pos_frames: u64 },
+    Closed,
+}
+
+/// Chunked streaming multi-format audio file reader.
+/// Uses Apple `ExtAudioFile` natively for WAV, AIFF, CAF, MP3, M4A/AAC, ALAC, and resampled files,
+/// and pure-Blood `flac` decoding for native `.flac` streams.
+pub struct AudioReader {
+    priv info: AudioInfo
+    priv backend: ReaderBackend
+}
+
+/// Open an audio file for chunked streaming reads.
+/// Passing `target_sr = 0` or `target_ch = 0` preserves the file's native sample rate / channels.
+/// Native `.flac` files with `target_sr == 0 && target_ch == 0` decode via pure-Blood `flac`;
+/// all other formats and resampled reads stream via Apple `ExtAudioFile`.
+pub fn AudioReader.open(
+    path: str,
+    target_sr: u32,
+    target_ch: u8,
+) -> AudioReader needs { MacosAudioIo, std.sys.Fs } fails { AudioIoError } {
+    if has_flac_extension(path) && target_sr == 0u32 && target_ch == 0u8 {
+        return AudioReader.open_flac(path)?
+    }
+    AudioReader.open_ext(path, target_sr, target_ch)?
+}
+
+/// Open any Apple `ExtAudioFile`-supported file (WAV, AIFF, CAF, MP3, M4A/AAC, ALAC, FLAC)
+/// with optional on-the-fly resampling and channel conversion.
+pub fn AudioReader.open_ext(
+    path: str,
+    target_sr: u32,
+    target_ch: u8,
+) -> AudioReader needs { MacosAudioIo } fails { AudioIoError } {
+    let handle = ffi_file_open_read(path, target_sr, target_ch)?
+    errdefer ffi_file_close(handle)
+    let (sr, ch, total) = ffi_file_info(handle)?
+    AudioReader {
+        info: AudioInfo {
+            sample_rate: sr,
+            channels: ch,
+            total_frames: total,
+        },
+        backend: ReaderBackend.ExtFile { handle },
+    }
+}
+
+/// Open a `.flac` file using the pure-Blood `flac` decoder (16- or 24-bit, 1..8 channels).
+pub fn AudioReader.open_flac(path: str) -> AudioReader needs { std.sys.Fs } fails { AudioIoError } {
+    let raw = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        err => fail AudioIoError { msg: "failed to read FLAC file '$path': $err", code: -1 }
+    }
+    let decoded = try {
+        flac.decode(raw.view_of(), MAX_FLAC_DECODE_BYTES)?
+    } catch {
+        err => fail AudioIoError { msg: "FLAC decode failed for '$path': $err", code: -2 }
+    }
+    let fmt = decoded.format
+    let ch = fmt.channels
+    let bps = fmt.bits_per_sample
+    if ch == 0u8 || ch > 8u8 || (bps != 16u8 && bps != 24u8) {
+        fail AudioIoError {
+            msg: "unsupported FLAC layout (${ch}ch, ${bps}-bit) in '$path'",
+            code: -3,
+        }
+    }
+    let bytes_per_sample = (bps / 8u8).to_u64()
+    let stride = ch.to_u64() * bytes_per_sample
+    let pcm = decoded.pcm_le.view_of()
+    let total_frames = pcm.len() / stride
+    let total_samples = total_frames * ch.to_u64()
+    let samples = Vec.with_capacity<f32>(total_samples)
+
+    let si: u64 = 0
+    if bps == 16u8 {
+        while si < total_samples {
+            samples.push(decode_i16_le(pcm, si * 2u64))
+            si = si + 1u64
+        }
+    } else {
+        while si < total_samples {
+            samples.push(decode_i24_le(pcm, si * 3u64))
+            si = si + 1u64
+        }
+    }
+
+    AudioReader {
+        info: AudioInfo {
+            sample_rate: fmt.sample_rate,
+            channels: ch,
+            total_frames,
+        },
+        backend: ReaderBackend.PureFlac { samples, pos_frames: 0u64 },
+    }
+}
+
+/// Return stream sample rate, channel count, and estimated total frame count.
+pub fn AudioReader.info(r: AudioReader) -> AudioInfo {
+    r.info
+}
+
+/// Read up to `out_interleaved.len() / channels` interleaved `f32` frames.
+/// Returns the actual number of frames read (`0` indicates EOF).
+pub fn AudioReader.read_frames(
+    mut r: AudioReader,
+    mut out_interleaved: [f32],
+) -> u64 needs { MacosAudioIo } fails { AudioIoError } {
+    let ch = r.info.channels
+    if ch == 0u8 {
+        return 0u64
+    }
+    let ch_u64 = ch.to_u64()
+    let max_frames = out_interleaved.len() / ch_u64
+    if max_frames == 0u64 {
+        return 0u64
+    }
+    match r.backend {
+        .ExtFile { handle } => ffi_file_read(handle, mut out_interleaved, ch)?,
+        .PureFlac { samples, pos_frames } => {
+            let total_frames = samples.len() / ch_u64
+            if pos_frames >= total_frames {
+                return 0u64
+            }
+            let rem = total_frames - pos_frames
+            let take = if max_frames < rem { max_frames } else { rem }
+            let base = pos_frames * ch_u64
+            let n = take * ch_u64
+            let i: u64 = 0
+            while i < n {
+                out_interleaved[i] = samples[base + i]
+                i = i + 1u64
+            }
+            let next_pos = pos_frames + take
+            if r.backend is .PureFlac { samples: _, pos_frames: _ } {
+                let old = std.mem.replace(mut r.backend, ReaderBackend.Closed)
+                if move old is .PureFlac { samples: moved_s, pos_frames: _ } {
+                    r.backend = ReaderBackend.PureFlac { samples: move moved_s, pos_frames: next_pos }
+                }
+            }
+            take
+        },
+        .Closed => 0u64,
+    }
+}
+
+/// Read all remaining interleaved `f32` samples from the stream in 4096-frame chunks.
+pub fn AudioReader.read_all(mut r: AudioReader) -> Vec<f32> needs { MacosAudioIo } fails { AudioIoError } {
+    let ch = r.info.channels.to_u64()
+    if ch == 0u64 {
+        return []
+    }
+    let chunk_frames = 4096u64
+    let buf = Vec.filled<f32>(chunk_frames * ch, 0.0f32)
+    let out = Vec.with_capacity<f32>(r.info.total_frames * ch)
+    while true {
+        let got = r.read_frames(mut buf.slice_mut(0u64, chunk_frames * ch))?
+        if got == 0u64 {
+            break
+        }
+        let n = got * ch
+        let i: u64 = 0
+        while i < n {
+            out.push(buf[i])
+            i = i + 1u64
+        }
+    }
+    out
+}
+
+/// Close the underlying reader handle (idempotent).
+pub fn AudioReader.close(mut r: AudioReader) needs { MacosAudioIo } {
+    let old = std.mem.replace(mut r.backend, ReaderBackend.Closed)
+    if move old is .ExtFile { handle } {
+        ffi_file_close(handle)
+    }
+}
+
+priv enum WriterBackend {
+    ExtFile { handle: i64, scratch: Vec<f32> },
+    PureFlac {
+        path: str,
+        encoder: flac.Encoder,
+        packets: Vec<Vec<u8>>,
+        pending_pcm: Vec<u8>,
+    },
+    Closed,
+}
+
+/// Chunked streaming multi-format audio file writer supporting WAV (16/24/32f),
+/// AIFF (16/24), CAF (16/24/32f), M4A/AAC (via Apple `ExtAudioFile`), and lossless
+/// FLAC (16/24-bit via pure-Blood `flac`), with built-in TPDF triangular dithering.
+pub struct AudioWriter {
+    priv format: AudioFormat
+    priv sample_rate: u32
+    priv channels: u8
+    priv frames_written: u64 = 0
+    priv dither: Option<TpdfDither>
+    priv backend: WriterBackend
+}
+
+priv fn ext_format_params(fmt: AudioFormat) -> (u32, u8) {
+    match fmt {
+        .Wav16 => (0u32, 16u8),
+        .Wav24 => (0u32, 24u8),
+        .Wav32f => (0u32, 32u8),
+        .Aiff16 => (1u32, 16u8),
+        .Aiff24 => (1u32, 24u8),
+        .Caf16 => (2u32, 16u8),
+        .Caf24 => (2u32, 24u8),
+        .Caf32f => (2u32, 32u8),
+        .M4aAac => (3u32, 0u8),
+        .Flac16 => (99u32, 16u8),
+        .Flac24 => (99u32, 24u8),
+    }
+}
+
+/// Open an audio file for streaming writes with default TPDF dithering enabled for 16/24-bit PCM.
+pub fn AudioWriter.open(
+    path: str,
+    format: AudioFormat,
+    sample_rate: u32,
+    channels: u8,
+) -> AudioWriter needs { MacosAudioIo } fails { AudioIoError } {
+    AudioWriter.open_with_dither(
+        path,
+        format,
+        sample_rate,
+        channels,
+        format.is_integer_pcm(),
+        0x517c_c1b7_2722_0a95u64,
+    )?
+}
+
+/// Open an audio file for streaming writes with explicit TPDF dithering control and seed.
+pub fn AudioWriter.open_with_dither(
+    path: str,
+    format: AudioFormat,
+    sample_rate: u32,
+    channels: u8,
+    enable_dither: bool,
+    dither_seed: u64,
+) -> AudioWriter needs { MacosAudioIo } fails { AudioIoError } {
+    if sample_rate == 0u32 || channels == 0u8 || channels > 8u8 {
+        fail AudioIoError {
+            msg: "invalid writer audio parameters (${sample_rate} Hz, ${channels} ch)",
+            code: -1,
+        }
+    }
+    let dither: Option<TpdfDither> = if enable_dither && format.is_integer_pcm() {
+        .Some(TpdfDither.new(dither_seed))
+    } else {
+        .None
+    }
+
+    match format {
+        .Flac16 | .Flac24 => {
+            let bps = format.bit_depth()
+            let flac_fmt = flac.Format {
+                sample_rate,
+                channels,
+                bits_per_sample: bps,
+            }
+            let encoder = try {
+                flac.Encoder.new(flac_fmt)?
+            } catch {
+                err => fail AudioIoError { msg: "failed to init FLAC encoder: $err", code: -2 }
+            }
+            AudioWriter {
+                format,
+                sample_rate,
+                channels,
+                frames_written: 0u64,
+                dither,
+                backend: WriterBackend.PureFlac {
+                    path: path.clone(),
+                    encoder,
+                    packets: [],
+                    pending_pcm: [],
+                },
+            }
+        },
+        _ => {
+            let (fmt_id, bit_depth) = ext_format_params(format)
+            let handle = ffi_file_open_write(path, fmt_id, sample_rate, channels, bit_depth)?
+            AudioWriter {
+                format,
+                sample_rate,
+                channels,
+                frames_written: 0u64,
+                dither,
+                backend: WriterBackend.ExtFile { handle, scratch: [] },
+            }
+        },
+    }
+}
+
+/// Total number of audio frames written to this writer so far.
+pub fn AudioWriter.frames_written(w: AudioWriter) -> u64 {
+    w.frames_written
+}
+
+/// Write a chunk of interleaved normalized `f32` frames to the audio stream.
+/// Returns the number of frames written.
+pub fn AudioWriter.write_frames(
+    mut w: AudioWriter,
+    interleaved: [f32],
+) -> u64 needs { MacosAudioIo } fails { AudioIoError } {
+    let ch = w.channels.to_u64()
+    if ch == 0u64 {
+        return 0u64
+    }
+    let frames = interleaved.len() / ch
+    if frames == 0u64 {
+        return 0u64
+    }
+    let sample_count = frames * ch
+    let bd = w.format.bit_depth()
+
+    let backend = std.mem.replace(mut w.backend, WriterBackend.Closed)
+    match move backend {
+        .ExtFile { handle, scratch } => {
+            errdefer {
+                w.backend = WriterBackend.ExtFile { handle, scratch: [] }
+            }
+            if w.dither is .Some(d) {
+                let d_mut = d
+                scratch.clear()
+                let i: u64 = 0
+                while i < sample_count {
+                    scratch.push(d_mut.dither_sample(interleaved[i], bd))
+                    i = i + 1u64
+                }
+                w.dither = .Some(d_mut)
+                let wrote = ffi_file_write(handle, scratch.view_of(), w.channels)?
+                w.frames_written = w.frames_written + wrote
+                w.backend = WriterBackend.ExtFile { handle, scratch: move scratch }
+                wrote
+            } else {
+                let wrote = ffi_file_write(handle, interleaved[0..sample_count], w.channels)?
+                w.frames_written = w.frames_written + wrote
+                w.backend = WriterBackend.ExtFile { handle, scratch: move scratch }
+                wrote
+            }
+        },
+        .PureFlac { path, encoder, packets, pending_pcm } => {
+            let bps = w.format.bit_depth()
+            let i: u64 = 0
+            if bps == 16u8 {
+                if w.dither is .Some(d) {
+                    let d_mut = d
+                    while i < sample_count {
+                        let q = d_mut.quantize_i16(interleaved[i])
+                        push_i16_le(mut pending_pcm, q)
+                        i = i + 1u64
+                    }
+                    w.dither = .Some(d_mut)
+                } else {
+                    while i < sample_count {
+                        push_i16_le(mut pending_pcm, quantize_i16_plain(interleaved[i]))
+                        i = i + 1u64
+                    }
+                }
+            } else {
+                if w.dither is .Some(d) {
+                    let d_mut = d
+                    while i < sample_count {
+                        let q = d_mut.quantize_i24(interleaved[i])
+                        push_i24_le(mut pending_pcm, q)
+                        i = i + 1u64
+                    }
+                    w.dither = .Some(d_mut)
+                } else {
+                    while i < sample_count {
+                        push_i24_le(mut pending_pcm, quantize_i24_plain(interleaved[i]))
+                        i = i + 1u64
+                    }
+                }
+            }
+
+            let stride = ch * (bps / 8u8).to_u64()
+            let block_bytes = encoder.block_size() * stride
+            let consumed: u64 = 0
+            while pending_pcm.len() - consumed >= block_bytes {
+                let pkt = try {
+                    encoder.encode_frame(pending_pcm.view_of()[consumed..consumed + block_bytes])?
+                } catch {
+                    err => fail AudioIoError { msg: "FLAC frame encode failed: $err", code: -4 }
+                }
+                packets.push(move pkt)
+                consumed = consumed + block_bytes
+            }
+            if consumed > 0u64 {
+                let rem = pending_pcm.len() - consumed
+                let next_pending = Vec.with_capacity<u8>(rem)
+                let k: u64 = 0
+                while k < rem {
+                    next_pending.push(pending_pcm[consumed + k])
+                    k = k + 1u64
+                }
+                pending_pcm = move next_pending
+            }
+
+            w.frames_written = w.frames_written + frames
+            w.backend = WriterBackend.PureFlac {
+                path: move path,
+                encoder: move encoder,
+                packets: move packets,
+                pending_pcm: move pending_pcm,
+            }
+            frames
+        },
+        .Closed => fail AudioIoError { msg: "AudioWriter is already closed", code: -5 },
+    }
+}
+
+/// Finalize headers/checksums, flush buffered packets, and close the audio file (idempotent).
+pub fn AudioWriter.close(mut w: AudioWriter) needs { MacosAudioIo, std.sys.Fs } fails { AudioIoError } {
+    let backend = std.mem.replace(mut w.backend, WriterBackend.Closed)
+    match move backend {
+        .ExtFile { handle, scratch: _ } => {
+            ffi_file_close_write(handle)?
+        },
+        .PureFlac { path, encoder, packets, pending_pcm } => {
+            if !pending_pcm.is_empty() {
+                let pkt = try {
+                    encoder.encode_frame(pending_pcm.view_of())?
+                } catch {
+                    err => fail AudioIoError { msg: "FLAC final frame encode failed: $err", code: -6 }
+                }
+                packets.push(move pkt)
+            }
+            let header = encoder.stream_header()
+            let total_size: u64 = 42u64
+            for pkt in packets {
+                total_size = total_size + pkt.len()
+            }
+            let file_bytes = std.bytes.Bytes.with_capacity(total_size)
+            file_bytes.push_bytes(header)
+            for pkt in move packets {
+                file_bytes.push_bytes(pkt.view_of())
+            }
+            try {
+                std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move file_bytes))?
+            } catch {
+                err => fail AudioIoError { msg: "failed to write FLAC file '$path': $err", code: -7 }
+            }
+        },
+        .Closed => (),
+    }
+}

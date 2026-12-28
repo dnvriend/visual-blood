@@ -1316,3 +1316,280 @@ test "Nested TFrame composition (hstack/vstack groups of 13 atomic Audio compone
     assert src.contains("blood_swift_kit.save_file_dialog(\"Save Takt Project (.toml)\", def_name)")
     assert src.contains("blood_swift_kit.open_file_dialog(\"Load Audio / Music File\", \"flac,wav,mp3,m4a,aiff,aif,caf,aac\")")
 }
+
+test "3D & Director components (TViewport3D, TMetalSurface, TBgpuViewport, TDirectorTimeline) register cleanly with zero-overhead opt-in codegen" {
+    for kind in ["TViewport3D", "TMetalSurface", "TBgpuViewport", "TDirectorTimeline"] {
+        let item = visual_blood_core.palette_find(kind)
+        assert item.kind == kind
+        assert item.category == "3D & Director"
+        assert !item.is_non_visual
+    }
+    assert visual_blood_core.registry_find("TScene3DDirector").is_some()
+
+    // 1. Plain project WITHOUT 3D controls emits zero 3D/Metal runtime overhead
+    let plain_p = visual_blood_core.Project {
+        name: "PlainApp",
+        main_form: "Form1",
+        active_form: "Form1",
+        forms: [
+            visual_blood_core.Form {
+                id: "Form1",
+                title: "Plain",
+                components: [visual_blood_core.Component { id: "btn1", kind: "TButton", label: "OK" }],
+            },
+        ],
+    }
+    let plain_src = emit_project_main("plain_unit", plain_p, "dark")
+    assert !plain_src.contains("viewport3d_init")
+    assert !plain_src.contains("metal_surface_attach_info")
+    assert !plain_src.contains("director_timeline_draw_json")
+    assert !plain_src.contains("pub struct TViewport3D")
+
+    // 2. Director project WITH all 3D & Timeline controls emits metal_viewport, metal_surface, and AE timeline draw_view
+    let dir_p = visual_blood_core.Project {
+        name: "DirectorApp",
+        main_form: "DirectorForm",
+        active_form: "DirectorForm",
+        forms: [
+            visual_blood_core.Form {
+                id: "DirectorForm",
+                title: "Director",
+                components: [
+                    visual_blood_core.Component { id: "vp_main", kind: "TViewport3D", label: "3D Viewport", text: "main" },
+                    visual_blood_core.Component { id: "surf_bgpu", kind: "TBgpuViewport", label: "BGPU Surface", text: "bgpu_main" },
+                    visual_blood_core.Component { id: "tl_main", kind: "TDirectorTimeline", label: "Timeline", text: "Camera Cuts | Ship 1 | Look-At" },
+                ],
+                non_visuals: [
+                    visual_blood_core.NonVisual { id: "dir_eng", kind: "TScene3DDirector", target: "main" },
+                ],
+            },
+        ],
+    }
+    let dir_src = emit_project_main("director_unit", dir_p, "dark")
+    assert dir_src.contains("pub struct TViewport3D")
+    assert dir_src.contains("pub struct TMetalSurface")
+    assert dir_src.contains("pub struct TDirectorTimeline")
+    assert dir_src.contains("blood_swift_kit.metal_viewport(form.vp_main.viewport_id.clone(),")
+    assert dir_src.contains("blood_swift_kit.metal_surface(form.surf_bgpu.surface_id.clone(),")
+    assert dir_src.contains("rad_director_timeline_node(form.tl_main,")
+    assert dir_src.contains("pub fn viewport3d_init(")
+    assert dir_src.contains("pub fn metal_surface_attach_info(")
+    assert dir_src.contains("pub fn director_timeline_draw_json(")
+}
+
+test "Audacity DAW components: live IDE previews, zero-overhead opt-in deps, TFrame composition, and full store/DSP/IO codegen" {
+    // 1. Live Form Designer preview renders all 8 DAW visual components with interactive cursors & new draw ops
+    let preview_kinds = [
+        "TAudacityTransport",
+        "TTrackHeaderRail",
+        "TWaveformTimeline",
+        "TDualLevelMeters",
+        "TEffectRackPanel",
+        "TSpectrumPlotter",
+        "TUndoHistoryPanel",
+        "TAudacityWorkbench",
+    ]
+    for kind in preview_kinds {
+        let node = preview_daw_ui_node(visual_blood_core.Component { id: "daw_p", kind: kind.clone(), label: kind.clone() })
+        let json = std.json.encode(node)
+        assert json.contains("draw_view")
+        assert kind_symbol(kind.clone()) != "square.stack.3d.up"
+    }
+    let tl_json = std.json.encode(preview_daw_ui_node(visual_blood_core.Component { id: "tl", kind: "TWaveformTimeline", label: "Timeline" }))
+    assert tl_json.contains("minmax_wave")
+    assert tl_json.contains("heatmap")
+    assert tl_json.contains("\"cursor\":\"ibeam\"")
+    let sp_json = std.json.encode(preview_daw_ui_node(visual_blood_core.Component { id: "sp", kind: "TSpectrumPlotter", label: "Spectrum" }))
+    assert sp_json.contains("polygon")
+    assert sp_json.contains("\"cursor\":\"crosshair\"")
+    assert sp_json.contains("\"flag\":true")
+
+    // 2. Zero-overhead opt-in dependency emission: emits ONLY what is actually placed on a form
+    assert emit_daw_pkg_deps(visual_blood_core.default_starter_project()).is_empty()
+
+    let ui_only = visual_blood_core.Project {
+        name: "WaveViewer",
+        main_form: "Form1",
+        active_form: "Form1",
+        forms: [visual_blood_core.Form {
+            id: "Form1",
+            title: "Viewer",
+            components: [visual_blood_core.Component { id: "tl1", kind: "TWaveformTimeline", label: "Timeline" }],
+        }],
+    }
+    let deps_ui = emit_daw_pkg_deps(ui_only)
+    assert deps_ui.contains("visual_blood_daw_ui")
+    assert !deps_ui.contains("visual_blood_audio_store")
+    assert !deps_ui.contains("visual_blood_audio_dsp")
+    assert !deps_ui.contains("visual_blood_audio_io")
+
+    let dsp_only = visual_blood_core.Project {
+        name: "DspTool",
+        main_form: "Form1",
+        active_form: "Form1",
+        forms: [visual_blood_core.Form {
+            id: "Form1",
+            title: "DSP",
+            non_visuals: [visual_blood_core.NonVisual { id: "dsp1", kind: "TAudioDspRack" }],
+        }],
+    }
+    let deps_dsp = emit_daw_pkg_deps(dsp_only)
+    assert deps_dsp.contains("visual_blood_audio_dsp")
+    assert !deps_dsp.contains("visual_blood_daw_ui")
+    assert !deps_dsp.contains("visual_blood_audio_store")
+    assert !deps_dsp.contains("visual_blood_audio_io")
+
+    let rec_only = visual_blood_core.Project {
+        name: "VoiceMemo",
+        main_form: "Form1",
+        active_form: "Form1",
+        forms: [visual_blood_core.Form {
+            id: "Form1",
+            title: "Recorder",
+            non_visuals: [visual_blood_core.NonVisual { id: "rec1", kind: "TAudioRecorder" }],
+        }],
+    }
+    let deps_rec = emit_daw_pkg_deps(rec_only)
+    assert deps_rec.contains("visual_blood_audio_io")
+    assert !deps_rec.contains("visual_blood_audio_store")
+    assert !deps_rec.contains("visual_blood_audio_dsp")
+
+    // 3. Modular TFrame Audacity Studio with all 4 reusable packages + TMainMenu + fullscreen resize
+    let tr_frame = visual_blood_core.Form {
+        id: "DawTransportFrame",
+        title: "Transport & Meters",
+        layout: "vstack",
+        is_frame: true,
+        components: [
+            visual_blood_core.Component { id: "daw_transport", kind: "TAudacityTransport", label: "Transport" },
+            visual_blood_core.Component { id: "daw_meters", kind: "TDualLevelMeters", label: "Meters" },
+        ],
+    }
+    let tl_frame = visual_blood_core.Form {
+        id: "DawTimelineFrame",
+        title: "Tracks & Timeline",
+        layout: "hstack",
+        is_frame: true,
+        components: [
+            visual_blood_core.Component { id: "daw_rail", kind: "TTrackHeaderRail", label: "Rail" },
+            visual_blood_core.Component { id: "daw_wave", kind: "TWaveformTimeline", label: "Timeline" },
+        ],
+    }
+    let insp_frame = visual_blood_core.Form {
+        id: "DawInspectorFrame",
+        title: "FX, Spectrum & History",
+        layout: "hstack",
+        is_frame: true,
+        components: [
+            visual_blood_core.Component { id: "daw_fx", kind: "TEffectRackPanel", label: "Effect Rack" },
+            visual_blood_core.Component { id: "daw_spec", kind: "TSpectrumPlotter", label: "Spectrum" },
+            visual_blood_core.Component { id: "daw_hist", kind: "TUndoHistoryPanel", label: "History" },
+        ],
+    }
+    let root_frame = visual_blood_core.Form {
+        id: "DawRootFrame",
+        title: "Audacity Studio Root",
+        layout: "vstack",
+        is_frame: true,
+        components: [
+            visual_blood_core.Component { id: "grp_tr", kind: "TFrame", label: "Transport", text: "DawTransportFrame" },
+            visual_blood_core.Component { id: "grp_tl", kind: "TFrame", label: "Timeline", text: "DawTimelineFrame" },
+            visual_blood_core.Component { id: "grp_in", kind: "TFrame", label: "Inspector", text: "DawInspectorFrame" },
+        ],
+    }
+    let main_f = visual_blood_core.Form {
+        id: "AudacityForm",
+        title: "Audacity Studio",
+        width: 1280,
+        height: 800,
+        components: [
+            visual_blood_core.Component { id: "daw_root", kind: "TFrame", label: "DawRootFrame", text: "DawRootFrame" },
+        ],
+        non_visuals: [
+            visual_blood_core.NonVisual { id: "daw_proj", kind: "TAudioProject", target: "studio.vba" },
+            visual_blood_core.NonVisual { id: "daw_dsp", kind: "TAudioDspRack" },
+            visual_blood_core.NonVisual { id: "daw_io", kind: "TAudioIoEngine" },
+            visual_blood_core.NonVisual { id: "daw_rec", kind: "TAudioRecorder" },
+            visual_blood_core.NonVisual { id: "menu_file", kind: "TMainMenu", target: "File", query: "Open Project… | Save Project | Import Audio… | Export WAV… | Export FLAC…" },
+        ],
+    }
+    let full_p = visual_blood_core.Project {
+        name: "AudacityStudio",
+        main_form: "AudacityForm",
+        active_form: "AudacityForm",
+        forms: [main_f, root_frame, tr_frame, tl_frame, insp_frame],
+    }
+
+    let deps_full = emit_daw_pkg_deps(full_p)
+    assert deps_full.contains("visual_blood_daw_ui")
+    assert deps_full.contains("visual_blood_audio_store")
+    assert deps_full.contains("visual_blood_audio_dsp")
+    assert deps_full.contains("visual_blood_audio_io")
+
+    let src = emit_project_main("audacity_studio_unit", full_p, "dark")
+    assert src.contains("pub struct TDawControl")
+    assert src.contains("pub daw_state: visual_blood_daw_ui.DawState")
+    assert src.contains("pub daw_project: visual_blood_audio_store.Project")
+    assert src.contains("pub daw_blocks: visual_blood_audio_store.InMemoryBlockStore")
+    assert src.contains("pub daw_history: visual_blood_audio_store.HistoryStack")
+    assert src.contains("pub daw_rack: visual_blood_audio_dsp.EffectRack")
+    assert src.contains("pub daw_mixer: visual_blood_audio_io.TransportMixer")
+    assert src.contains("rad_daw_transport_node(form.daw_state,")
+    assert src.contains("rad_daw_meters_node(form.daw_state,")
+    assert src.contains("rad_daw_header_node(form.daw_state,")
+    assert src.contains("rad_daw_timeline_node(form.daw_state,")
+    assert src.contains("rad_daw_fx_node(form.daw_state,")
+    assert src.contains("rad_daw_spectrum_node(form.daw_state,")
+    assert src.contains("rad_daw_history_node(form.daw_state,")
+    assert src.contains("pub fn rad_daw_open_vba(")
+    assert src.contains("pub fn rad_daw_save_vba(")
+    assert src.contains("pub fn rad_daw_import_audio(")
+    assert src.contains("pub fn rad_daw_export_audio(")
+    assert src.contains("pub fn rad_daw_apply_dsp_effect(")
+    assert src.contains("pub fn rad_daw_update_spectrum(")
+    assert src.contains("pub fn rad_daw_compute_spec_cols(")
+    assert src.contains("visual_blood_daw_ui.set_daw_viewport(mut app.audacityform.daw_state, rw, rh)")
+    assert src.contains("visual_blood_daw_ui.dispatch_daw_key(mut app.audacityform.daw_state,")
+    assert src.contains("std.tasks.PoolTasks")
+    assert src.contains("rad_daw_seed_demo_audio(")
+    assert src.contains("visual_blood_audio_io.run_daw_audio_worker(")
+    assert src.contains("rad_daw_pull_live_telemetry(")
+    assert src.contains("rad_daw_handle_menu_item(mut app.audacityform.daw_state, e.value.clone())")
+    assert src.contains("visual_blood_audio_io.MacosAudioIo, visual_blood_audio_io.PlaybackDevice.Live, visual_blood_audio_io.CaptureDevice.Live")
+    assert src.contains("capture_keys: true")
+
+    // UI-only DAW project (without TAudioIoEngine) still uses UI-only tick_daw preview clock
+    let src_ui_only = emit_project_main("wave_viewer_unit", ui_only, "dark")
+    assert src_ui_only.contains("visual_blood_daw_ui.tick_daw(mut app.form1.daw_state, 33)")
+    assert !src_ui_only.contains("run_daw_audio_worker")
+
+    // Verify IDE renders full preview and exposes DAW autocomplete symbols
+    let s = new_state_in_memory()
+    s.project = full_p
+    let win_json = std.json.encode(build_window(s))
+    assert win_json.contains("PLOT SPECTRUM")
+    assert win_json.contains("FX RACK")
+    let comps_json = std.json.encode(blood_completions_for(s))
+    assert comps_json.contains("visual_blood_daw_ui.DawState")
+    assert comps_json.contains("visual_blood_audio_store.SqliteProjectStore.open")
+    assert comps_json.contains("visual_blood_audio_dsp.apply_effect_offline")
+    assert comps_json.contains("visual_blood_audio_io.AudioReader.open")
+
+    // Verify stage_daw_workspace writes ONLY opted-in packages to disk
+    provide { std.sys.Host } {
+        let stage_dir = "/tmp/vb-daw-stage-check"
+        std.sys.Fs.make_dir_all("${stage_dir}/src")?
+        let ok_src = stage_project_sources(s, "audacity_studio_unit", "${stage_dir}/src")
+        assert ok_src
+        let ok_ws = stage_daw_workspace(s.project, stage_dir)
+        assert ok_ws
+        let ws_txt = std.sys.Fs.read_text("${stage_dir}/workspace.blood")?
+        assert ws_txt.contains("\"daw_ui\"")
+        assert ws_txt.contains("\"audio_store\"")
+        assert ws_txt.contains("\"audio_dsp\"")
+        assert ws_txt.contains("\"audio_io\"")
+        assert !ws_txt.contains("\"audio_ui\"")
+        let pkg_manifest = "Package {\n    name: \"audacity_studio_unit\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"audacity_studio_unit.main\"\n    caps: [.Fs, .Clock, .Stdio, .Env, .Process, .Scheduler]\n    deps: [\n${emit_daw_pkg_deps(s.project)}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.10.0\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+        std.sys.write_text("${stage_dir}/package.blood", pkg_manifest)?
+    }
+}

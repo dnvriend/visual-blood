@@ -1,0 +1,1512 @@
+namespace visual_blood_gui
+
+// Audacity-class Modular DAW Custom Components (7 atomic + 1 composite workbench)
+// + Zero-overhead opt-in staging & codegen for the 4 standalone reusable packages:
+//   - `visual_blood_daw_ui`      (caps: [])
+//   - `visual_blood_audio_store` (TAudioProject · SQLite .vba/.aup3 + 2-level mipmaps + CoW undo)
+//   - `visual_blood_audio_dsp`   (TAudioDspRack · caps: [] · FFT/STFT + 27 effects + generators)
+//   - `visual_blood_audio_io`    (TAudioIoEngine / TAudioRecorder · CoreAudio + ExtAudioFile + FLAC)
+
+pub fn is_daw_ui_kind(kind: str) -> bool {
+    kind == "TAudacityTransport"
+        || kind == "TTrackHeaderRail"
+        || kind == "TWaveformTimeline"
+        || kind == "TDualLevelMeters"
+        || kind == "TEffectRackPanel"
+        || kind == "TSpectrumPlotter"
+        || kind == "TUndoHistoryPanel"
+        || kind == "TAudacityWorkbench"
+}
+
+pub fn is_daw_nv_kind(kind: str) -> bool {
+    kind == "TAudioProject"
+        || kind == "TAudioDspRack"
+        || kind == "TAudioIoEngine"
+        || kind == "TAudioRecorder"
+}
+
+pub fn form_has_daw_ui(form: visual_blood_core.Form) -> bool {
+    for c in form.components {
+        if is_daw_ui_kind(c.kind) { return true }
+    }
+    for nv in form.non_visuals {
+        if is_daw_nv_kind(nv.kind) { return true }
+    }
+    false
+}
+
+pub fn project_has_daw_ui(project: visual_blood_core.Project) -> bool {
+    for f in project.forms {
+        for c in f.components {
+            if is_daw_ui_kind(c.kind) { return true }
+        }
+    }
+    false
+}
+
+pub fn project_has_daw_store(project: visual_blood_core.Project) -> bool {
+    for f in project.forms {
+        for nv in f.non_visuals {
+            if nv.kind == "TAudioProject" { return true }
+        }
+    }
+    false
+}
+
+pub fn project_has_daw_dsp(project: visual_blood_core.Project) -> bool {
+    for f in project.forms {
+        for nv in f.non_visuals {
+            if nv.kind == "TAudioDspRack" { return true }
+        }
+    }
+    false
+}
+
+pub fn project_has_daw_io(project: visual_blood_core.Project) -> bool {
+    for f in project.forms {
+        for nv in f.non_visuals {
+            if nv.kind == "TAudioIoEngine" || nv.kind == "TAudioRecorder" { return true }
+        }
+    }
+    false
+}
+
+pub fn project_has_any_daw(project: visual_blood_core.Project) -> bool {
+    project_has_daw_ui(project)
+        || project_has_daw_store(project)
+        || project_has_daw_dsp(project)
+        || project_has_daw_io(project)
+}
+
+/// Bundle of opt-in DAW feature flags for codegen helpers.
+@derive(Copy)
+pub struct DawCaps {
+    pub has_store: bool
+    pub has_dsp: bool
+    pub has_io: bool
+}
+
+pub fn daw_caps_of(project: visual_blood_core.Project) -> DawCaps {
+    DawCaps {
+        has_store: project_has_daw_store(project),
+        has_dsp: project_has_daw_dsp(project),
+        has_io: project_has_daw_io(project),
+    }
+}
+
+/// Find the primary form field name that hosts DAW UI/IO components (main form preferred).
+pub fn primary_daw_form_name(project: visual_blood_core.Project) -> str {
+    let main_id = visual_blood_core.main_form_id(project)
+    for f in project.forms {
+        if f.id == main_id && form_has_daw_ui(f) {
+            return form_field_name(f.id)
+        }
+    }
+    for f in project.forms {
+        if !f.is_frame && form_has_daw_ui(f) {
+            return form_field_name(f.id)
+        }
+    }
+    ""
+}
+
+priv fn preview_daw_subnode(kind: str, s: visual_blood_daw_ui.DawState) -> blood_swift_kit.Node {
+    let lo = visual_blood_daw_ui.compute_daw_layout(s)
+    match kind {
+        "TAudacityTransport" => blood_swift_kit.draw_view(
+            visual_blood_daw_ui.render_transport_cmds(s),
+            lo.total_w.to_f64(),
+            lo.transport_h.to_f64(),
+            ""
+        ),
+        "TDualLevelMeters" => blood_swift_kit.draw_view(
+            visual_blood_daw_ui.render_meters_cmds(s),
+            lo.total_w.to_f64(),
+            lo.meter_h.to_f64(),
+            ""
+        ),
+        "TTrackHeaderRail" => blood_swift_kit.draw_view(
+            visual_blood_daw_ui.render_track_header_cmds(s),
+            lo.header_rail_w.to_f64(),
+            lo.timeline_h.to_f64(),
+            ""
+        ),
+        "TWaveformTimeline" => blood_swift_kit.draw_view_interactive(
+            visual_blood_daw_ui.render_timeline_cmds(s),
+            lo.timeline_w.to_f64(),
+            lo.timeline_h.to_f64(),
+            "",
+            visual_blood_daw_ui.cursor_for_tool(s.tool),
+            false
+        ),
+        "TEffectRackPanel" => blood_swift_kit.draw_view(
+            visual_blood_daw_ui.render_effect_rack_cmds(s),
+            lo.fx_rack_w.to_f64(),
+            lo.bottom_h.to_f64(),
+            ""
+        ),
+        "TSpectrumPlotter" => blood_swift_kit.draw_view_interactive(
+            visual_blood_daw_ui.render_spectrum_cmds(s),
+            lo.spectrum_w.to_f64(),
+            lo.bottom_h.to_f64(),
+            "",
+            "crosshair",
+            true
+        ),
+        "TUndoHistoryPanel" => blood_swift_kit.draw_view(
+            visual_blood_daw_ui.render_history_cmds(s),
+            lo.history_w.to_f64(),
+            lo.bottom_h.to_f64(),
+            ""
+        ),
+        _ => blood_swift_kit.draw_view(
+            visual_blood_daw_ui.render_status_bar_cmds(s),
+            lo.total_w.to_f64(),
+            lo.status_h.to_f64(),
+            ""
+        ),
+    }
+}
+
+/// Render live Form Designer preview of any of the 8 reusable Audacity DAW visual components.
+pub fn preview_daw_ui_node(c: visual_blood_core.Component) -> blood_swift_kit.Node {
+    let s = visual_blood_daw_ui.default_daw_state()
+    if c.kind == "TWaveformTimeline" && !s.tracks.is_empty() {
+        let mode = c.text.trim().upper()
+        if mode == "SPEC" {
+            s.tracks[0].view_mode = visual_blood_daw_ui.TrackDisplayMode.Spectrogram
+        } else if mode == "SPLIT" {
+            s.tracks[0].view_mode = visual_blood_daw_ui.TrackDisplayMode.Split
+        }
+    }
+    if c.kind == "TAudacityWorkbench" {
+        let lo = visual_blood_daw_ui.compute_daw_layout(s)
+        return blood_swift_kit.with_chrome(
+            blood_swift_kit.vstack(0.0, 0.0, [
+                preview_daw_subnode("TAudacityTransport", s),
+                preview_daw_subnode("TDualLevelMeters", s),
+                blood_swift_kit.hstack(0.0, 0.0, [
+                    preview_daw_subnode("TTrackHeaderRail", s),
+                    preview_daw_subnode("TWaveformTimeline", s),
+                ]),
+                blood_swift_kit.hstack(0.0, 0.0, [
+                    preview_daw_subnode("TEffectRackPanel", s),
+                    preview_daw_subnode("TSpectrumPlotter", s),
+                    preview_daw_subnode("TUndoHistoryPanel", s),
+                ]),
+                blood_swift_kit.draw_view(
+                    visual_blood_daw_ui.render_status_bar_cmds(s),
+                    lo.total_w.to_f64(),
+                    lo.status_h.to_f64(),
+                    ""
+                ),
+            ]),
+            "#0F131A",
+            "primary",
+            "#263042",
+            6.0
+        )
+    }
+    preview_daw_subnode(c.kind, s)
+}
+
+/// Emit zero-overhead opt-in workspace dependencies ONLY for the DAW packages actually placed on forms.
+pub fn emit_daw_pkg_deps(project: visual_blood_core.Project) -> str {
+    let out = ""
+    if project_has_daw_ui(project) {
+        out = "${out}        Dep {\n            name: \"visual_blood_daw_ui\"\n            caps: []\n        }\n"
+    }
+    if project_has_daw_store(project) {
+        out = "${out}        Dep {\n            name: \"visual_blood_audio_store\"\n            caps: [.Fs, .Clock, .Stdio]\n        }\n"
+    }
+    if project_has_daw_dsp(project) {
+        out = "${out}        Dep {\n            name: \"visual_blood_audio_dsp\"\n            caps: []\n        }\n"
+    }
+    if project_has_daw_io(project) {
+        out = "${out}        Dep {\n            name: \"visual_blood_audio_io\"\n            caps: [.Fs, .Env, .Scheduler]\n            allow_ffi: true\n        }\n"
+    }
+    out
+}
+
+priv fn copy_pkg_files(src_root: str, dst_root: str, files: Vec<str>) -> Result<(), str> needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all("${dst_root}/src")?
+        std.sys.write_text("${dst_root}/package.blood", std.sys.Fs.read_text("${src_root}/package.blood")?)?
+        for f in files {
+            std.sys.write_text("${dst_root}/src/${f}", std.sys.Fs.read_text("${src_root}/src/${f}")?)?
+        }
+        .Ok(())
+    } catch {
+        _ => .Err("stage ${dst_root}"),
+    }
+}
+
+/// Stage ONLY the DAW packages actually referenced by `project` into `${root}` and update `${root}/workspace.blood`.
+/// Leaves `workspace.blood` untouched when no DAW components are used.
+pub fn stage_daw_workspace(project: visual_blood_core.Project, root: str) -> bool needs { std.sys.Fs } {
+    if !project_has_any_daw(project) {
+        return true
+    }
+    let members: Vec<str> = ["."]
+    if project_has_audio_ui(project) || project_has_audio_engine(project) {
+        members.push("audio_ui")
+    }
+    if project_has_audio_engine(project) {
+        members.push("audio_engine")
+    }
+
+    let base_pkg = "/Users/dennisvriend/projects/visual-blood/pkg"
+    if project_has_daw_ui(project) {
+        let ui_files: Vec<str> = [
+            "draw.blood",
+            "model.blood",
+            "transport.blood",
+            "track_header.blood",
+            "waveform_timeline.blood",
+            "meters.blood",
+            "effect_rack.blood",
+            "spectrum.blood",
+            "history_panel.blood",
+            "workbench.blood",
+        ]
+        match copy_pkg_files("${base_pkg}/daw_ui", "${root}/daw_ui", ui_files) {
+            .Ok(()) => members.push("daw_ui"),
+            .Err(_) => return false,
+        }
+    }
+    if project_has_daw_store(project) {
+        let store_files: Vec<str> = [
+            "dom.blood",
+            "blocks.blood",
+            "history.blood",
+            "edit.blood",
+            "sqlite_store.blood",
+        ]
+        match copy_pkg_files("${base_pkg}/audio_store", "${root}/audio_store", store_files) {
+            .Ok(()) => members.push("audio_store"),
+            .Err(_) => return false,
+        }
+    }
+    if project_has_daw_dsp(project) {
+        let dsp_files: Vec<str> = [
+            "fft.blood",
+            "spectrogram.blood",
+            "analyze.blood",
+            "filters.blood",
+            "dynamics.blood",
+            "restoration.blood",
+            "time_fx.blood",
+            "generators.blood",
+            "rack.blood",
+        ]
+        match copy_pkg_files("${base_pkg}/audio_dsp", "${root}/audio_dsp", dsp_files) {
+            .Ok(()) => members.push("audio_dsp"),
+            .Err(_) => return false,
+        }
+    }
+    if project_has_daw_io(project) {
+        let io_src = "${base_pkg}/audio_io"
+        let io_dst = "${root}/audio_io"
+        let io_files: Vec<str> = [
+            "devices.blood",
+            "stream.blood",
+            "dither.blood",
+            "codecs.blood",
+            "mixer.blood",
+            "worker.blood",
+        ]
+        match copy_pkg_files(io_src, io_dst, io_files) {
+            .Ok(()) => (),
+            .Err(_) => return false,
+        }
+        let extra_res: Result<(), str> = try {
+            std.sys.Fs.make_dir_all("${io_dst}/src/ffi")?
+            std.sys.Fs.make_dir_all("${io_dst}/c")?
+            std.sys.write_text("${io_dst}/src/ffi/bridge.blood", std.sys.Fs.read_text("${io_src}/src/ffi/bridge.blood")?)?
+            std.sys.write_text("${io_dst}/c/audio_io_macos.c", std.sys.Fs.read_text("${io_src}/c/audio_io_macos.c")?)?
+            .Ok(())
+        } catch {
+            _ => .Err("stage audio_io native"),
+        }
+        match extra_res {
+            .Ok(()) => members.push("audio_io"),
+            .Err(_) => return false,
+        }
+    }
+
+    let list_str = ""
+    let i: u64 = 0
+    while i < members.len() {
+        if i > 0 { list_str = "${list_str}, " }
+        list_str = "${list_str}\"${members[i]}\""
+        i = i + 1
+    }
+    let ws = "Workspace {\n    toolchain: \"0.0.25\"\n    members: [${list_str}]\n}\n"
+    let ws_res: Result<(), str> = try {
+        std.sys.write_text("${root}/workspace.blood", ws)?
+        .Ok(())
+    } catch {
+        err => .Err("write workspace.blood: ${std.text.show(err)}"),
+    }
+    match ws_res {
+        .Ok(()) => true,
+        .Err(_) => false,
+    }
+}
+
+/// Emit form struct fields for any form that hosts DAW UI or DAW non-visual services.
+pub fn emit_daw_form_fields(form: visual_blood_core.Form, caps: DawCaps) -> (str, str) {
+    if !form_has_daw_ui(form) {
+        return ("", "")
+    }
+    let fields = "    pub daw_state: visual_blood_daw_ui.DawState\n"
+    let inits = "                daw_state: visual_blood_daw_ui.default_daw_state(),\n"
+    if caps.has_store {
+        let def_path = "studio.vba"
+        for nv in form.non_visuals {
+            if nv.kind == "TAudioProject" && !nv.target.trim().is_empty() {
+                def_path = escape_blood_str(nv.target.trim())
+            }
+        }
+        fields = "${fields}    pub daw_project: visual_blood_audio_store.Project\n"
+        fields = "${fields}    pub daw_blocks: visual_blood_audio_store.InMemoryBlockStore\n"
+        fields = "${fields}    pub daw_history: visual_blood_audio_store.HistoryStack\n"
+        fields = "${fields}    pub daw_project_path: str\n"
+        inits = "${inits}                daw_project: visual_blood_audio_store.Project.new(\"Audacity Studio\", 48000),\n"
+        inits = "${inits}                daw_blocks: visual_blood_audio_store.InMemoryBlockStore.new(),\n"
+        inits = "${inits}                daw_history: visual_blood_audio_store.HistoryStack.new(visual_blood_audio_store.Project.new(\"Audacity Studio\", 48000), 64u64),\n"
+        inits = "${inits}                daw_project_path: \"${def_path}\",\n"
+    }
+    if caps.has_dsp {
+        fields = "${fields}    pub daw_rack: visual_blood_audio_dsp.EffectRack\n"
+        inits = "${inits}                daw_rack: visual_blood_audio_dsp.EffectRack.new(),\n"
+    }
+    if caps.has_io {
+        fields = "${fields}    pub daw_mixer: visual_blood_audio_io.TransportMixer\n"
+        fields = "${fields}    pub daw_audio_pcm: Vec<f32>\n"
+        fields = "${fields}    pub daw_sample_rate: u32\n"
+        fields = "${fields}    pub daw_audio_tracks: Vec<visual_blood_audio_io.DawAudioTrack>\n"
+        fields = "${fields}    pub daw_seek_gen: u64\n"
+        fields = "${fields}    pub daw_spec_seq: u64\n"
+        inits = "${inits}                daw_mixer: visual_blood_audio_io.TransportMixer.new(48000u32),\n"
+        inits = "${inits}                daw_audio_pcm: [],\n"
+        inits = "${inits}                daw_sample_rate: 48000u32,\n"
+        inits = "${inits}                daw_audio_tracks: [],\n"
+        inits = "${inits}                daw_seek_gen: 0u64,\n"
+        inits = "${inits}                daw_spec_seq: 0u64,\n"
+    }
+    (fields, inits)
+}
+
+priv fn emit_daw_widget_renderers() -> str {
+    let out = "// --- Audacity-class DAW UI Component Renderers (Responsive Fullscreen) ---\n"
+    out = "${out}pub struct TDawControl {\n    pub caption: str\n    pub visible: bool = true\n}\n\n"
+
+    out = "${out}fn rad_daw_transport_node(s: visual_blood_daw_ui.DawState, act: str) -> blood_swift_kit.Node {\n"
+    out = "${out}    let lo = visual_blood_daw_ui.compute_daw_layout(s)\n"
+    out = "${out}    blood_swift_kit.draw_view(visual_blood_daw_ui.render_transport_cmds(s), lo.total_w.to_f64(), lo.transport_h.to_f64(), act)\n"
+    out = "${out}}\n\n"
+
+    out = "${out}fn rad_daw_meters_node(s: visual_blood_daw_ui.DawState, act: str) -> blood_swift_kit.Node {\n"
+    out = "${out}    let lo = visual_blood_daw_ui.compute_daw_layout(s)\n"
+    out = "${out}    blood_swift_kit.draw_view(visual_blood_daw_ui.render_meters_cmds(s), lo.total_w.to_f64(), lo.meter_h.to_f64(), act)\n"
+    out = "${out}}\n\n"
+
+    out = "${out}fn rad_daw_header_node(s: visual_blood_daw_ui.DawState, act: str) -> blood_swift_kit.Node {\n"
+    out = "${out}    let lo = visual_blood_daw_ui.compute_daw_layout(s)\n"
+    out = "${out}    blood_swift_kit.draw_view(visual_blood_daw_ui.render_track_header_cmds(s), lo.header_rail_w.to_f64(), lo.timeline_h.to_f64(), act)\n"
+    out = "${out}}\n\n"
+
+    out = "${out}fn rad_daw_timeline_node(s: visual_blood_daw_ui.DawState, act: str) -> blood_swift_kit.Node {\n"
+    out = "${out}    let lo = visual_blood_daw_ui.compute_daw_layout(s)\n"
+    out = "${out}    blood_swift_kit.draw_view_interactive(visual_blood_daw_ui.render_timeline_cmds(s), lo.timeline_w.to_f64(), lo.timeline_h.to_f64(), act, visual_blood_daw_ui.cursor_for_tool(s.tool), false)\n"
+    out = "${out}}\n\n"
+
+    out = "${out}fn rad_daw_fx_node(s: visual_blood_daw_ui.DawState, act: str) -> blood_swift_kit.Node {\n"
+    out = "${out}    let lo = visual_blood_daw_ui.compute_daw_layout(s)\n"
+    out = "${out}    blood_swift_kit.draw_view(visual_blood_daw_ui.render_effect_rack_cmds(s), lo.fx_rack_w.to_f64(), lo.bottom_h.to_f64(), act)\n"
+    out = "${out}}\n\n"
+
+    out = "${out}fn rad_daw_spectrum_node(s: visual_blood_daw_ui.DawState, act: str) -> blood_swift_kit.Node {\n"
+    out = "${out}    let lo = visual_blood_daw_ui.compute_daw_layout(s)\n"
+    out = "${out}    blood_swift_kit.draw_view_interactive(visual_blood_daw_ui.render_spectrum_cmds(s), lo.spectrum_w.to_f64(), lo.bottom_h.to_f64(), act, \"crosshair\", true)\n"
+    out = "${out}}\n\n"
+
+    out = "${out}fn rad_daw_history_node(s: visual_blood_daw_ui.DawState, act: str) -> blood_swift_kit.Node {\n"
+    out = "${out}    let lo = visual_blood_daw_ui.compute_daw_layout(s)\n"
+    out = "${out}    blood_swift_kit.draw_view(visual_blood_daw_ui.render_history_cmds(s), lo.history_w.to_f64(), lo.bottom_h.to_f64(), act)\n"
+    out = "${out}}\n\n"
+
+    out = "${out}fn rad_daw_workbench_node(s: visual_blood_daw_ui.DawState, prefix: str) -> blood_swift_kit.Node {\n"
+    out = "${out}    let lo = visual_blood_daw_ui.compute_daw_layout(s)\n"
+    out = "${out}    blood_swift_kit.with_chrome(\n"
+    out = "${out}        blood_swift_kit.vstack(0.0, 0.0, [\n"
+    out = "${out}            rad_daw_transport_node(s, \"$${prefix}:transport\"),\n"
+    out = "${out}            rad_daw_meters_node(s, \"$${prefix}:meters\"),\n"
+    out = "${out}            blood_swift_kit.hstack(0.0, 0.0, [\n"
+    out = "${out}                rad_daw_header_node(s, \"$${prefix}:header\"),\n"
+    out = "${out}                rad_daw_timeline_node(s, \"$${prefix}:timeline\"),\n"
+    out = "${out}            ]),\n"
+    out = "${out}            blood_swift_kit.hstack(0.0, 0.0, [\n"
+    out = "${out}                rad_daw_fx_node(s, \"$${prefix}:fx\"),\n"
+    out = "${out}                rad_daw_spectrum_node(s, \"$${prefix}:spectrum\"),\n"
+    out = "${out}                rad_daw_history_node(s, \"$${prefix}:history\"),\n"
+    out = "${out}            ]),\n"
+    out = "${out}            blood_swift_kit.draw_view(visual_blood_daw_ui.render_status_bar_cmds(s), lo.total_w.to_f64(), lo.status_h.to_f64(), \"\"),\n"
+    out = "${out}        ]),\n"
+    out = "${out}        \"#0F131A\",\n"
+    out = "${out}        \"primary\",\n"
+    out = "${out}        \"#263042\",\n"
+    out = "${out}        0.0,\n"
+    out = "${out}    )\n"
+    out = "${out}}\n\n"
+    out
+}
+
+priv fn emit_daw_store_helpers() -> str {
+    let out = "// --- visual_blood_audio_store Runtime Glue (SQLite .vba/.aup3 + 2-level mipmaps + CoW Undo) ---\n"
+    out = "${out}pub fn rad_daw_sync_store_to_ui(\n"
+    out = "${out}    proj: visual_blood_audio_store.Project,\n"
+    out = "${out}    blocks: visual_blood_audio_store.InMemoryBlockStore,\n"
+    out = "${out}    hist: visual_blood_audio_store.HistoryStack,\n"
+    out = "${out}    mut s: visual_blood_daw_ui.DawState,\n"
+    out = "${out}) {\n"
+    out = "${out}    let sr = if proj.sample_rate > 0 { proj.sample_rate } else { 48000 }\n"
+    out = "${out}    s.bpm = proj.bpm.to_i64()\n"
+    out = "${out}    if !proj.tracks.is_empty() {\n"
+    out = "${out}        let ui_tracks: Vec<visual_blood_daw_ui.DawTrackView> = []\n"
+    out = "${out}        let ti: u64 = 0\n"
+    out = "${out}        while ti < proj.tracks.len() {\n"
+    out = "${out}            let tr = proj.tracks[ti].clone()\n"
+    out = "${out}            let ui_clips: Vec<visual_blood_daw_ui.DawClipView> = []\n"
+    out = "${out}            for cl in tr.clips {\n"
+    out = "${out}                let cols = visual_blood_audio_store.query_clip_peaks(blocks, cl.clone(), cl.start_sample, cl.end_sample(), 96)\n"
+    out = "${out}                let pmin: Vec<i64> = []\n"
+    out = "${out}                let pmax: Vec<i64> = []\n"
+    out = "${out}                let prms: Vec<i64> = []\n"
+    out = "${out}                for pc in cols {\n"
+    out = "${out}                    pmin.push((pc.min_val.to_f64() * 1000.0).to_i64())\n"
+    out = "${out}                    pmax.push((pc.max_val.to_f64() * 1000.0).to_i64())\n"
+    out = "${out}                    prms.push((pc.rms_val.to_f64() * 1000.0).to_i64())\n"
+    out = "${out}                }\n"
+    out = "${out}                let st_ms = (cl.start_sample * 1000) / sr\n"
+    out = "${out}                let dur_ms = (cl.length_samples * 1000) / sr\n"
+    out = "${out}                ui_clips.push(visual_blood_daw_ui.DawClipView {\n"
+    out = "${out}                    id: cl.id,\n"
+    out = "${out}                    title: cl.title.clone(),\n"
+    out = "${out}                    start_ms: st_ms,\n"
+    out = "${out}                    dur_ms: if dur_ms > 0 { dur_ms } else { 1000 },\n"
+    out = "${out}                    color_idx: ti.to_i64() % 4,\n"
+    out = "${out}                    peaks_min: pmin,\n"
+    out = "${out}                    peaks_max: pmax,\n"
+    out = "${out}                    peaks_rms: prms,\n"
+    out = "${out}                })\n"
+    out = "${out}            }\n"
+    out = "${out}            let ui_labels: Vec<visual_blood_daw_ui.DawLabelView> = []\n"
+    out = "${out}            for lb in tr.labels {\n"
+    out = "${out}                ui_labels.push(visual_blood_daw_ui.DawLabelView {\n"
+    out = "${out}                    id: lb.id,\n"
+    out = "${out}                    text: lb.title.clone(),\n"
+    out = "${out}                    start_ms: (lb.start_sample * 1000) / sr,\n"
+    out = "${out}                    end_ms: (lb.end_sample * 1000) / sr,\n"
+    out = "${out}                })\n"
+    out = "${out}            }\n"
+    out = "${out}            let is_lbl = tr.track_type == visual_blood_audio_store.TrackType.Label\n"
+    out = "${out}            let is_st = tr.track_type == visual_blood_audio_store.TrackType.Stereo\n"
+    out = "${out}            ui_tracks.push(visual_blood_daw_ui.DawTrackView {\n"
+    out = "${out}                id: tr.id,\n"
+    out = "${out}                title: tr.title.clone(),\n"
+    out = "${out}                is_stereo: is_st,\n"
+    out = "${out}                is_label: is_lbl,\n"
+    out = "${out}                mute: tr.mute,\n"
+    out = "${out}                solo: tr.solo,\n"
+    out = "${out}                gain_db_x10: (tr.gain_db * 10.0).to_i64(),\n"
+    out = "${out}                pan: (tr.pan * 100.0).to_i64(),\n"
+    out = "${out}                height_px: if is_lbl { 52 } else { 112 },\n"
+    out = "${out}                clips: ui_clips,\n"
+    out = "${out}                labels: ui_labels,\n"
+    out = "${out}            })\n"
+    out = "${out}            ti = ti + 1\n"
+    out = "${out}        }\n"
+    out = "${out}        s.tracks = ui_tracks\n"
+    out = "${out}    }\n"
+    out = "${out}    let hlabels = hist.history_labels()\n"
+    out = "${out}    if !hlabels.is_empty() {\n"
+    out = "${out}        s.undo_labels = hlabels\n"
+    out = "${out}        s.undo_cursor = hist.cursor_index().to_i64()\n"
+    out = "${out}    }\n"
+    out = "${out}}\n\n"
+
+    out = "${out}pub fn rad_daw_open_vba(\n"
+    out = "${out}    path: str,\n"
+    out = "${out}    mut proj: visual_blood_audio_store.Project,\n"
+    out = "${out}    mut blocks: visual_blood_audio_store.InMemoryBlockStore,\n"
+    out = "${out}    mut hist: visual_blood_audio_store.HistoryStack,\n"
+    out = "${out}    mut s: visual_blood_daw_ui.DawState,\n"
+    out = "${out}) -> bool needs { std.sys.Fs } {\n"
+    out = "${out}    try {\n"
+    out = "${out}        let store = visual_blood_audio_store.SqliteProjectStore.open(path.clone())?\n"
+    out = "${out}        defer visual_blood_audio_store.SqliteProjectStore.close(move store)\n"
+    out = "${out}        let loaded = store.load_full()?\n"
+    out = "${out}        proj = loaded.project\n"
+    out = "${out}        blocks = loaded.blocks\n"
+    out = "${out}        hist = loaded.history\n"
+    out = "${out}        rad_daw_sync_store_to_ui(proj, blocks, hist, mut s)\n"
+    out = "${out}        s.dirty = false\n"
+    out = "${out}        s.status_msg = \"Opened SQLite project $${path} ($${blocks.block_count()} blocks)\"\n"
+    out = "${out}        true\n"
+    out = "${out}    } catch {\n"
+    out = "${out}        _ => {\n"
+    out = "${out}            s.status_msg = \"Failed to open SQLite project $${path}\"\n"
+    out = "${out}            false\n"
+    out = "${out}        },\n"
+    out = "${out}    }\n"
+    out = "${out}}\n\n"
+
+    out = "${out}pub fn rad_daw_save_vba(\n"
+    out = "${out}    path: str,\n"
+    out = "${out}    proj: visual_blood_audio_store.Project,\n"
+    out = "${out}    blocks: visual_blood_audio_store.InMemoryBlockStore,\n"
+    out = "${out}    hist: visual_blood_audio_store.HistoryStack,\n"
+    out = "${out}    mut s: visual_blood_daw_ui.DawState,\n"
+    out = "${out}) -> bool needs { std.sys.Fs } {\n"
+    out = "${out}    try {\n"
+    out = "${out}        let store = visual_blood_audio_store.SqliteProjectStore.open(path.clone())?\n"
+    out = "${out}        defer visual_blood_audio_store.SqliteProjectStore.close(move store)\n"
+    out = "${out}        store.save_full(proj, blocks, hist)?\n"
+    out = "${out}        s.dirty = false\n"
+    out = "${out}        s.status_msg = \"Saved SQLite project $${path} ($${blocks.block_count()} blocks)\"\n"
+    out = "${out}        true\n"
+    out = "${out}    } catch {\n"
+    out = "${out}        _ => {\n"
+    out = "${out}            s.status_msg = \"Failed to save SQLite project $${path}\"\n"
+    out = "${out}            false\n"
+    out = "${out}        },\n"
+    out = "${out}    }\n"
+    out = "${out}}\n\n"
+    out
+}
+
+priv fn emit_daw_dsp_helpers() -> str {
+    let out = "// --- visual_blood_audio_dsp Runtime Glue (FFT Spectrum, Spectrogram, 27 Effects & Generators) ---\n"
+    out = "${out}pub fn rad_daw_update_spectrum(samples: [f32], sr: u32, mut s: visual_blood_daw_ui.DawState) {\n"
+    out = "${out}    if samples.is_empty() { return }\n"
+    out = "${out}    let pts = visual_blood_audio_dsp.compute_spectrum_plot(samples, sr, 2048u64, visual_blood_audio_dsp.WindowKind.Hann)\n"
+    out = "${out}    if pts.is_empty() { return }\n"
+    out = "${out}    let bins: Vec<i64> = []\n"
+    out = "${out}    let n_pts = pts.len().to_i64()\n"
+    out = "${out}    let i: i64 = 0\n"
+    out = "${out}    while i < visual_blood_daw_ui.SPECTRUM_BINS {\n"
+    out = "${out}        let hz = visual_blood_daw_ui.spectrum_bin_to_hz(i, visual_blood_daw_ui.SPECTRUM_BINS)\n"
+    out = "${out}        let idx = (hz * (n_pts - 1)) / (if sr > 0u32 { (sr / 2u32).to_i64() } else { 22050 })\n"
+    out = "${out}        let cidx = if idx < 0 { 0u64 } else if idx >= n_pts { (n_pts - 1).to_u64() } else { idx.to_u64() }\n"
+    out = "${out}        let db = pts[cidx].magnitude_db.to_i64()\n"
+    out = "${out}        let cdb = if db < -90 { -90 } else if db > 0 { 0 } else { db }\n"
+    out = "${out}        bins.push(cdb)\n"
+    out = "${out}        i = i + 1\n"
+    out = "${out}    }\n"
+    out = "${out}    s.spectrum_db = bins\n"
+    out = "${out}}\n\n"
+
+    out = "${out}pub fn rad_daw_apply_dsp_effect(kind_name: str, samples: [f32], sr: u32, mut s: visual_blood_daw_ui.DawState) -> Vec<f32> {\n"
+    out = "${out}    let kind = match kind_name {\n"
+    out = "${out}        \"Amplify\" => visual_blood_audio_dsp.EffectKind.Amplify,\n"
+    out = "${out}        \"Normalize\" => visual_blood_audio_dsp.EffectKind.NormalizePeak,\n"
+    out = "${out}        \"Compressor\" => visual_blood_audio_dsp.EffectKind.Compressor,\n"
+    out = "${out}        \"Limiter\" => visual_blood_audio_dsp.EffectKind.Limiter,\n"
+    out = "${out}        \"Filter Curve EQ\" => visual_blood_audio_dsp.EffectKind.FilterCurveEq,\n"
+    out = "${out}        \"Noise Reduction\" => visual_blood_audio_dsp.EffectKind.NoiseReduction,\n"
+    out = "${out}        \"Echo\" => visual_blood_audio_dsp.EffectKind.Echo,\n"
+    out = "${out}        \"Reverb\" => visual_blood_audio_dsp.EffectKind.Reverb,\n"
+    out = "${out}        \"Reverse\" => visual_blood_audio_dsp.EffectKind.Reverse,\n"
+    out = "${out}        _ => visual_blood_audio_dsp.EffectKind.NormalizePeak,\n"
+    out = "${out}    }\n"
+    out = "${out}    let params = visual_blood_audio_dsp.default_params_for(kind)\n"
+    out = "${out}    let (out_l, _) = visual_blood_audio_dsp.apply_effect_offline(kind, params, samples, [], sr)\n"
+    out = "${out}    rad_daw_update_spectrum(out_l, sr, mut s)\n"
+    out = "${out}    let stats = visual_blood_audio_dsp.measure_stats(out_l, [], sr)\n"
+    out = "${out}    visual_blood_daw_ui.push_undo_label(mut s, \"Effect: $${kind_name}\")\n"
+    out = "${out}    s.status_msg = \"Applied $${kind_name} · peak $${stats.peak_db.to_i64()} dB · LUFS $${stats.lufs_approx.to_i64()}\"\n"
+    out = "${out}    out_l\n"
+    out = "${out}}\n\n"
+
+    out = "${out}pub fn rad_daw_compute_spec_cols(samples: [f32], sr: u32) -> Vec<Vec<i64>> {\n"
+    out = "${out}    if samples.is_empty() { return [] }\n"
+    out = "${out}    let hop = if samples.len() > 24576u64 { samples.len() / 48u64 } else { 512u64 }\n"
+    out = "${out}    let cfg = visual_blood_audio_dsp.SpectrogramConfig { fft_size: 512u64, hop_size: hop, height_bins: 24u64 }\n"
+    out = "${out}    let grid = visual_blood_audio_dsp.compute_spectrogram(samples, sr, cfg)\n"
+    out = "${out}    let cols: Vec<Vec<i64>> = []\n"
+    out = "${out}    let step_f = if grid.width_frames > 64u64 { grid.width_frames / 64u64 } else { 1u64 }\n"
+    out = "${out}    let step_b = if grid.height_bins > 24u64 { grid.height_bins / 24u64 } else { 1u64 }\n"
+    out = "${out}    let fi: u64 = 0\n"
+    out = "${out}    while fi < grid.width_frames {\n"
+    out = "${out}        let col: Vec<i64> = []\n"
+    out = "${out}        let bi: u64 = 0\n"
+    out = "${out}        while bi < grid.height_bins {\n"
+    out = "${out}            col.push(grid.value_at(fi, bi).to_i64())\n"
+    out = "${out}            bi = bi + step_b\n"
+    out = "${out}        }\n"
+    out = "${out}        cols.push(col)\n"
+    out = "${out}        fi = fi + step_f\n"
+    out = "${out}    }\n"
+    out = "${out}    cols\n"
+    out = "${out}}\n\n"
+    out
+}
+
+priv fn emit_daw_io_control_helpers() -> str {
+    let out = "// --- visual_blood_audio_io Live CoreAudio Worker Runtime Glue ---\n"
+    out = "${out}fn rad_daw_ms_to_frames(ms: i64, sr: u32) -> u64 {\n"
+    out = "${out}    if ms <= 0 { return 0u64 }\n"
+    out = "${out}    let eff_sr = if sr > 0u32 { sr.to_u64() } else { 48000u64 }\n"
+    out = "${out}    (ms.to_u64() * eff_sr) / 1000u64\n"
+    out = "${out}}\n\n"
+
+    out = "${out}fn rad_daw_extract_master_fx(s: visual_blood_daw_ui.DawState) -> visual_blood_audio_io.DawMasterFx {\n"
+    out = "${out}    let fx = visual_blood_audio_io.DawMasterFx {}\n"
+    out = "${out}    for slot in s.fx_slots {\n"
+    out = "${out}        if !slot.enabled { continue }\n"
+    out = "${out}        let lo = slot.name.lower()\n"
+    out = "${out}        if lo.contains(\"compressor\") {\n"
+    out = "${out}            fx.comp_on = true\n"
+    out = "${out}            for p in slot.params {\n"
+    out = "${out}                let (pn, pv, _, _, _) = p\n"
+    out = "${out}                if pn == \"Threshold\" { fx.comp_thresh_db = pv.to_f32() }\n"
+    out = "${out}                else if pn == \"Ratio\" { fx.comp_ratio = pv.to_f32() }\n"
+    out = "${out}                else if pn == \"Makeup\" { fx.comp_makeup_db = pv.to_f32() }\n"
+    out = "${out}            }\n"
+    out = "${out}        } else if lo.contains(\"eq\") {\n"
+    out = "${out}            fx.eq_on = true\n"
+    out = "${out}            for p in slot.params {\n"
+    out = "${out}                let (pn, pv, _, _, _) = p\n"
+    out = "${out}                if pn == \"High-Pass\" { fx.eq_hp_hz = pv.to_f32() }\n"
+    out = "${out}                else if pn == \"Presence\" { fx.eq_presence_db = pv.to_f32() }\n"
+    out = "${out}                else if pn == \"Air Shelf\" { fx.eq_air_db = pv.to_f32() }\n"
+    out = "${out}            }\n"
+    out = "${out}        } else if lo.contains(\"limiter\") {\n"
+    out = "${out}            fx.lim_on = true\n"
+    out = "${out}            for p in slot.params {\n"
+    out = "${out}                let (pn, pv, _, _, _) = p\n"
+    out = "${out}                if pn == \"Ceiling\" { fx.lim_ceiling_db = pv.to_f32() }\n"
+    out = "${out}            }\n"
+    out = "${out}        } else if lo.contains(\"reverb\") {\n"
+    out = "${out}            fx.reverb_on = true\n"
+    out = "${out}            for p in slot.params {\n"
+    out = "${out}                let (pn, pv, _, _, _) = p\n"
+    out = "${out}                if pn == \"Wet Mix\" { fx.reverb_mix = (pv.to_f64() / 100.0).to_f32() }\n"
+    out = "${out}            }\n"
+    out = "${out}        } else if lo.contains(\"echo\") {\n"
+    out = "${out}            fx.echo_on = true\n"
+    out = "${out}        }\n"
+    out = "${out}    }\n"
+    out = "${out}    fx\n"
+    out = "${out}}\n\n"
+
+    out = "${out}fn rad_daw_push_control(\n"
+    out = "${out}    s: visual_blood_daw_ui.DawState,\n"
+    out = "${out}    sr: u32,\n"
+    out = "${out}    cmd_sink: std.sync.Sink<visual_blood_audio_io.DawWorkerCmd>,\n"
+    out = "${out}) {\n"
+    out = "${out}    let tparams: Vec<visual_blood_audio_io.DawTrackParam> = []\n"
+    out = "${out}    let ctimings: Vec<visual_blood_audio_io.DawClipTiming> = []\n"
+    out = "${out}    for tr in s.tracks {\n"
+    out = "${out}        if tr.is_label { continue }\n"
+    out = "${out}        let g = visual_blood_audio_io.dbfs_to_linear(tr.gain_db_x10.to_f64() / 10.0).to_f32()\n"
+    out = "${out}        let p = (tr.pan.to_f64() / 100.0).to_f32()\n"
+    out = "${out}        tparams.push(visual_blood_audio_io.DawTrackParam {\n"
+    out = "${out}            id: tr.id, gain: g, pan: p, mute: tr.mute, solo: tr.solo, armed: tr.armed,\n"
+    out = "${out}        })\n"
+    out = "${out}        for cl in tr.clips {\n"
+    out = "${out}            ctimings.push(visual_blood_audio_io.DawClipTiming {\n"
+    out = "${out}                track_id: tr.id,\n"
+    out = "${out}                clip_id: cl.id,\n"
+    out = "${out}                start_frame: rad_daw_ms_to_frames(cl.start_ms, sr),\n"
+    out = "${out}                length_frames: rad_daw_ms_to_frames(cl.dur_ms, sr),\n"
+    out = "${out}                fade_in_frames: rad_daw_ms_to_frames(cl.fade_in_ms, sr),\n"
+    out = "${out}                fade_out_frames: rad_daw_ms_to_frames(cl.fade_out_ms, sr),\n"
+    out = "${out}                gain: visual_blood_audio_io.dbfs_to_linear(cl.gain_db.to_f64()).to_f32(),\n"
+    out = "${out}            })\n"
+    out = "${out}        }\n"
+    out = "${out}    }\n"
+    out = "${out}    let end_ms = visual_blood_daw_ui.project_end_ms(s)\n"
+    out = "${out}    let _ = cmd_sink.try_send(visual_blood_audio_io.DawWorkerCmd.SyncControl {\n"
+    out = "${out}        playing: s.playing,\n"
+    out = "${out}        paused: s.paused,\n"
+    out = "${out}        looping: s.looping,\n"
+    out = "${out}        loop_start_frame: rad_daw_ms_to_frames(s.loop_start_ms, sr),\n"
+    out = "${out}        loop_end_frame: rad_daw_ms_to_frames(s.loop_end_ms, sr),\n"
+    out = "${out}        project_end_frames: rad_daw_ms_to_frames(end_ms, sr),\n"
+    out = "${out}        input_monitor: s.input_monitor,\n"
+    out = "${out}        track_params: move tparams,\n"
+    out = "${out}        clip_timings: move ctimings,\n"
+    out = "${out}        master_fx: rad_daw_extract_master_fx(s),\n"
+    out = "${out}    })\n"
+    out = "${out}}\n\n"
+
+    out = "${out}fn rad_daw_push_seek(\n"
+    out = "${out}    ms: i64,\n"
+    out = "${out}    sr: u32,\n"
+    out = "${out}    mut seek_gen: u64,\n"
+    out = "${out}    cmd_sink: std.sync.Sink<visual_blood_audio_io.DawWorkerCmd>,\n"
+    out = "${out}) {\n"
+    out = "${out}    seek_gen = seek_gen + 1u64\n"
+    out = "${out}    let _ = cmd_sink.try_send(visual_blood_audio_io.DawWorkerCmd.Seek {\n"
+    out = "${out}        frame: rad_daw_ms_to_frames(ms, sr),\n"
+    out = "${out}        gen: seek_gen,\n"
+    out = "${out}    })\n"
+    out = "${out}}\n\n"
+
+    out = "${out}fn rad_daw_push_tracks(\n"
+    out = "${out}    tracks: Vec<visual_blood_audio_io.DawAudioTrack>,\n"
+    out = "${out}    s: visual_blood_daw_ui.DawState,\n"
+    out = "${out}    sr: u32,\n"
+    out = "${out}    cmd_sink: std.sync.Sink<visual_blood_audio_io.DawWorkerCmd>,\n"
+    out = "${out}) {\n"
+    out = "${out}    let end_ms = visual_blood_daw_ui.project_end_ms(s)\n"
+    out = "${out}    let _ = cmd_sink.try_send(visual_blood_audio_io.DawWorkerCmd.SetTracks {\n"
+    out = "${out}        tracks: tracks.clone(),\n"
+    out = "${out}        project_end_frames: rad_daw_ms_to_frames(end_ms, sr),\n"
+    out = "${out}    })\n"
+    out = "${out}}\n\n"
+
+    out = "${out}fn rad_daw_audition_clip(\n"
+    out = "${out}    pcm: [f32],\n"
+    out = "${out}    ch: u8,\n"
+    out = "${out}    sr: u32,\n"
+    out = "${out}    cmd_sink: std.sync.Sink<visual_blood_audio_io.DawWorkerCmd>,\n"
+    out = "${out}) {\n"
+    out = "${out}    let ch_u = if ch == 1u8 { 1u64 } else { 2u64 }\n"
+    out = "${out}    let max_samples = (if sr > 0u32 { sr.to_u64() } else { 48000u64 }) * 2u64 * ch_u\n"
+    out = "${out}    let take = if pcm.len() < max_samples { pcm.len() } else { max_samples }\n"
+    out = "${out}    let preview: Vec<f32> = Vec.with_capacity(take)\n"
+    out = "${out}    let i: u64 = 0\n"
+    out = "${out}    while i < take {\n"
+    out = "${out}        preview.push(pcm[i])\n"
+    out = "${out}        i = i + 1u64\n"
+    out = "${out}    }\n"
+    out = "${out}    let _ = cmd_sink.try_send(visual_blood_audio_io.DawWorkerCmd.Audition { pcm: move preview, channels: ch })\n"
+    out = "${out}}\n\n"
+
+    out = "${out}fn rad_daw_armed_track_id(s: visual_blood_daw_ui.DawState) -> i64 {\n"
+    out = "${out}    for tr in s.tracks {\n"
+    out = "${out}        if !tr.is_label && tr.armed { return tr.id }\n"
+    out = "${out}    }\n"
+    out = "${out}    if s.selected_track >= 0 && s.selected_track < s.tracks.len().to_i64() {\n"
+    out = "${out}        let tr = s.tracks[s.selected_track.to_u64()]\n"
+    out = "${out}        if !tr.is_label { return tr.id }\n"
+    out = "${out}    }\n"
+    out = "${out}    1\n"
+    out = "${out}}\n\n"
+
+    out = "${out}fn rad_daw_split_audio_clip(\n"
+    out = "${out}    mut tracks: Vec<visual_blood_audio_io.DawAudioTrack>,\n"
+    out = "${out}    old_clip_id: i64,\n"
+    out = "${out}    new_clip_id: i64,\n"
+    out = "${out}    split_ms: i64,\n"
+    out = "${out}    sr: u32,\n"
+    out = "${out}) {\n"
+    out = "${out}    let split_f = rad_daw_ms_to_frames(split_ms, sr)\n"
+    out = "${out}    let ti: u64 = 0\n"
+    out = "${out}    while ti < tracks.len() {\n"
+    out = "${out}        let ci: u64 = 0\n"
+    out = "${out}        while ci < tracks[ti].clips.len() {\n"
+    out = "${out}            let cl = tracks[ti].clips[ci]\n"
+    out = "${out}            if cl.id == old_clip_id && split_f > cl.start_frame && split_f < cl.start_frame + cl.length_frames {\n"
+    out = "${out}                let left_len = split_f - cl.start_frame\n"
+    out = "${out}                let right_len = cl.length_frames - left_len\n"
+    out = "${out}                let right_cl = visual_blood_audio_io.DawAudioClip {\n"
+    out = "${out}                    id: new_clip_id,\n"
+    out = "${out}                    start_frame: split_f,\n"
+    out = "${out}                    length_frames: right_len,\n"
+    out = "${out}                    trim_left: cl.trim_left + left_len,\n"
+    out = "${out}                    gain: cl.gain,\n"
+    out = "${out}                    fade_in_frames: 0u64,\n"
+    out = "${out}                    fade_out_frames: cl.fade_out_frames,\n"
+    out = "${out}                    channels: cl.channels,\n"
+    out = "${out}                    pcm: cl.pcm.clone(),\n"
+    out = "${out}                }\n"
+    out = "${out}                tracks[ti].clips[ci].length_frames = left_len\n"
+    out = "${out}                tracks[ti].clips[ci].fade_out_frames = 0u64\n"
+    out = "${out}                tracks[ti].clips.push(move right_cl)\n"
+    out = "${out}                return\n"
+    out = "${out}            }\n"
+    out = "${out}            ci = ci + 1u64\n"
+    out = "${out}        }\n"
+    out = "${out}        ti = ti + 1u64\n"
+    out = "${out}    }\n"
+    out = "${out}}\n\n"
+    out
+}
+
+priv fn emit_daw_io_seed_and_telemetry(has_store: bool, has_dsp: bool) -> str {
+    let store_params = if has_store {
+        "    mut proj: visual_blood_audio_store.Project,\n    mut blocks: visual_blood_audio_store.InMemoryBlockStore,\n    mut hist: visual_blood_audio_store.HistoryStack,\n"
+    } else {
+        ""
+    }
+    let out = "pub fn rad_daw_seed_demo_audio(\n"
+    out = "${out}    mut s: visual_blood_daw_ui.DawState,\n"
+    out = "${out}${store_params}"
+    out = "${out}    mut tracks: Vec<visual_blood_audio_io.DawAudioTrack>,\n"
+    out = "${out}    mut pcm: Vec<f32>,\n"
+    out = "${out}    sr: u32,\n"
+    out = "${out}) {\n"
+    out = "${out}    let eff_sr = if sr > 0u32 { sr } else { 48000u32 }\n"
+    out = "${out}    let demo = visual_blood_audio_io.build_demo_daw_tracks(eff_sr)\n"
+    out = "${out}    tracks = demo\n"
+    if has_store {
+        out = "${out}    proj = visual_blood_audio_store.Project.new(\"Audacity Studio\", eff_sr.to_i64())\n"
+        out = "${out}    blocks = visual_blood_audio_store.InMemoryBlockStore.new()\n"
+    }
+    out = "${out}    let ti: u64 = 0\n"
+    out = "${out}    while ti < tracks.len() {\n"
+    out = "${out}        let at = tracks[ti]\n"
+    if has_store {
+        out = "${out}        let is_st = !at.clips.is_empty() && at.clips[0].channels >= 2u8\n"
+        out = "${out}        let tr_title = if ti < s.tracks.len() { s.tracks[ti].title.clone() } else { \"Track $${at.id}\" }\n"
+        out = "${out}        let store_tr = visual_blood_audio_store.Track.new(at.id, tr_title, if is_st { visual_blood_audio_store.TrackType.Stereo } else { visual_blood_audio_store.TrackType.Mono }, visual_blood_audio_store.SampleFormat.Float32, eff_sr.to_i64())\n"
+    }
+    out = "${out}        let ci: u64 = 0\n"
+    out = "${out}        while ci < at.clips.len() {\n"
+    out = "${out}            let acl = at.clips[ci]\n"
+    if has_store {
+        out = "${out}            let ch_i = if acl.channels == 1u8 { 1 } else { 2 }\n"
+        out = "${out}            let bids = blocks.store_pcm(ch_i, acl.pcm.view_of())\n"
+        out = "${out}            let cl_title = if ti < s.tracks.len() && ci < s.tracks[ti].clips.len() { s.tracks[ti].clips[ci].title.clone() } else { \"Clip $${acl.id}\" }\n"
+        out = "${out}            let scl = visual_blood_audio_store.Clip.new(acl.id, cl_title, acl.start_frame.to_i64(), acl.length_frames.to_i64(), move bids)\n"
+        out = "${out}            let qcols = visual_blood_audio_store.query_clip_peaks(blocks, scl.clone(), scl.start_sample, scl.end_sample(), 96)\n"
+        out = "${out}            let pmin: Vec<i64> = []\n"
+        out = "${out}            let pmax: Vec<i64> = []\n"
+        out = "${out}            let prms: Vec<i64> = []\n"
+        out = "${out}            for pc in qcols {\n"
+        out = "${out}                pmin.push((pc.min_val.to_f64() * 1000.0).to_i64())\n"
+        out = "${out}                pmax.push((pc.max_val.to_f64() * 1000.0).to_i64())\n"
+        out = "${out}                prms.push((pc.rms_val.to_f64() * 1000.0).to_i64())\n"
+        out = "${out}            }\n"
+        out = "${out}            store_tr.clips.push(move scl)\n"
+    } else {
+        out = "${out}            let (pmin, pmax, prms) = visual_blood_audio_io.compute_pcm_peaks(acl.pcm.view_of(), acl.channels, 96u64)\n"
+    }
+    out = "${out}            if ti < s.tracks.len() && ci < s.tracks[ti].clips.len() {\n"
+    out = "${out}                s.tracks[ti].clips[ci].peaks_min = pmin\n"
+    out = "${out}                s.tracks[ti].clips[ci].peaks_max = pmax\n"
+    out = "${out}                s.tracks[ti].clips[ci].peaks_rms = prms\n"
+    if has_dsp {
+        out = "${out}                if s.tracks[ti].view_mode != visual_blood_daw_ui.TrackDisplayMode.Waveform {\n"
+        out = "${out}                    s.tracks[ti].clips[ci].spec_cols = rad_daw_compute_spec_cols(acl.pcm.view_of(), eff_sr)\n"
+        out = "${out}                }\n"
+    }
+    out = "${out}            }\n"
+    out = "${out}            ci = ci + 1u64\n"
+    out = "${out}        }\n"
+    if has_store {
+        out = "${out}        proj.tracks.push(move store_tr)\n"
+    }
+    out = "${out}        ti = ti + 1u64\n"
+    out = "${out}    }\n"
+    if has_store {
+        out = "${out}    hist = visual_blood_audio_store.HistoryStack.new(proj.clone(), 64u64)\n"
+    }
+    out = "${out}    let preview_mix = visual_blood_audio_io.mix_tracks_offline(tracks.view_of(), eff_sr, eff_sr.to_u64() * 2u64)\n"
+    out = "${out}    pcm = preview_mix.clone()\n"
+    if has_dsp {
+        out = "${out}    rad_daw_update_spectrum(preview_mix.view_of(), eff_sr, mut s)\n"
+    }
+    out = "${out}}\n\n"
+
+    let spec_update = if has_dsp {
+        "        rad_daw_update_spectrum(spec_samples.view_of(), eff_sr, mut s)\n"
+    } else {
+        ""
+    }
+    out = "${out}pub fn rad_daw_pull_live_telemetry(\n"
+    out = "${out}    mut s: visual_blood_daw_ui.DawState,\n"
+    out = "${out}    mut tracks: Vec<visual_blood_audio_io.DawAudioTrack>,\n"
+    out = "${out}    seek_gen: u64,\n"
+    out = "${out}    mut last_spec_seq: u64,\n"
+    out = "${out}    sr: u32,\n"
+    out = "${out}    transport_atom: std.sync.Shared<std.sync.Atomic<u64>>,\n"
+    out = "${out}    meter_atom: std.sync.Shared<std.sync.Atomic<u64>>,\n"
+    out = "${out}    telem_shared: std.sync.Shared<std.sync.Mutex<visual_blood_audio_io.DawTelemetrySnapshot>>,\n"
+    out = "${out}    cmd_sink: std.sync.Sink<visual_blood_audio_io.DawWorkerCmd>,\n"
+    out = "${out}) -> bool {\n"
+    out = "${out}    let eff_sr = if sr > 0u32 { sr } else { 48000u32 }\n"
+    out = "${out}    let (w_play, _w_pause, _w_rec, w_ms) = visual_blood_audio_io.daw_unpack_transport(visual_blood_audio_io.daw_atomic_load(transport_atom))\n"
+    out = "${out}    let (pl, pr, rl, rr) = visual_blood_audio_io.daw_unpack_meters(visual_blood_audio_io.daw_atomic_load(meter_atom))\n"
+    out = "${out}    let changed = false\n"
+    out = "${out}    let applied_gen: u64 = 0u64\n"
+    out = "${out}    let spec_samples: Vec<f32> = []\n"
+    out = "${out}    let rec_got = false\n"
+    out = "${out}    let rec_tid: i64 = 1\n"
+    out = "${out}    let rec_start_f: u64 = 0u64\n"
+    out = "${out}    let rec_pcm: Vec<f32> = []\n"
+    out = "${out}    let _ = std.sync.Shared.try_with_mutex(telem_shared) { mut snap =>\n"
+    out = "${out}        applied_gen = snap.applied_seek_gen\n"
+    out = "${out}        if snap.spectrum_seq != last_spec_seq && !snap.spectrum_mono.is_empty() {\n"
+    out = "${out}            last_spec_seq = snap.spectrum_seq\n"
+    out = "${out}            spec_samples = snap.spectrum_mono.clone()\n"
+    out = "${out}        }\n"
+    out = "${out}        if snap.recorded_ready {\n"
+    out = "${out}            snap.recorded_ready = false\n"
+    out = "${out}            rec_got = true\n"
+    out = "${out}            rec_tid = snap.recorded_track_id\n"
+    out = "${out}            rec_start_f = snap.recorded_start_frame\n"
+    out = "${out}            rec_pcm = std.mem.take(mut snap.recorded_pcm)\n"
+    out = "${out}        }\n"
+    out = "${out}    }\n"
+    out = "${out}    if s.playing && !s.paused && w_play && applied_gen >= seek_gen {\n"
+    out = "${out}        let next_ms = w_ms.to_i64()\n"
+    out = "${out}        if next_ms != s.playhead_ms {\n"
+    out = "${out}            s.playhead_ms = next_ms\n"
+    out = "${out}            changed = true\n"
+    out = "${out}        }\n"
+    out = "${out}    }\n"
+    out = "${out}    let eff_pl = if pl > s.play_peak_l { pl } else if s.play_peak_l > -600 { visual_blood_daw_ui.max_i64(pl, s.play_peak_l - 38) } else { -600 }\n"
+    out = "${out}    let eff_pr = if pr > s.play_peak_r { pr } else if s.play_peak_r > -600 { visual_blood_daw_ui.max_i64(pr, s.play_peak_r - 38) } else { -600 }\n"
+    out = "${out}    if eff_pl != s.play_peak_l || eff_pr != s.play_peak_r {\n"
+    out = "${out}        s.play_peak_l = eff_pl\n"
+    out = "${out}        s.play_peak_r = eff_pr\n"
+    out = "${out}        changed = true\n"
+    out = "${out}    }\n"
+    out = "${out}    if s.play_peak_l > s.play_hold_l { s.play_hold_l = s.play_peak_l; changed = true }\n"
+    out = "${out}    else if s.play_hold_l > s.play_peak_l { s.play_hold_l = visual_blood_daw_ui.max_i64(s.play_peak_l, s.play_hold_l - 6); changed = true }\n"
+    out = "${out}    if s.play_peak_r > s.play_hold_r { s.play_hold_r = s.play_peak_r; changed = true }\n"
+    out = "${out}    else if s.play_hold_r > s.play_peak_r { s.play_hold_r = visual_blood_daw_ui.max_i64(s.play_peak_r, s.play_hold_r - 6); changed = true }\n"
+    out = "${out}    if s.input_monitor || s.recording {\n"
+    out = "${out}        if rl != s.rec_peak_l || rr != s.rec_peak_r {\n"
+    out = "${out}            s.rec_peak_l = rl\n"
+    out = "${out}            s.rec_peak_r = rr\n"
+    out = "${out}            if rl > s.rec_hold_l { s.rec_hold_l = rl }\n"
+    out = "${out}            if rr > s.rec_hold_r { s.rec_hold_r = rr }\n"
+    out = "${out}            changed = true\n"
+    out = "${out}        }\n"
+    out = "${out}    }\n"
+    out = "${out}    if !spec_samples.is_empty() {\n"
+    out = "${out}${spec_update}"
+    out = "${out}        changed = true\n"
+    out = "${out}    }\n"
+    out = "${out}    if rec_got && !rec_pcm.is_empty() {\n"
+    out = "${out}        let rec_frames = rec_pcm.len() / 2u64\n"
+    out = "${out}        let dur_ms = ((rec_frames * 1000u64) / eff_sr.to_u64()).to_i64()\n"
+    out = "${out}        let start_ms = ((rec_start_f * 1000u64) / eff_sr.to_u64()).to_i64()\n"
+    out = "${out}        let (pmin, pmax, prms) = visual_blood_audio_io.compute_pcm_peaks(rec_pcm.view_of(), 2u8, 96u64)\n"
+    out = "${out}        let clip_id = s.next_clip_id\n"
+    out = "${out}        s.next_clip_id = s.next_clip_id + 1\n"
+    out = "${out}        let ui_cl = visual_blood_daw_ui.DawClipView {\n"
+    out = "${out}            id: clip_id, title: \"Rec Take\", start_ms: start_ms,\n"
+    out = "${out}            dur_ms: if dur_ms > 0 { dur_ms } else { 500 }, color_idx: 3,\n"
+    out = "${out}            peaks_min: pmin, peaks_max: pmax, peaks_rms: prms,\n"
+    out = "${out}        }\n"
+    out = "${out}        let ti: u64 = 0\n"
+    out = "${out}        while ti < s.tracks.len() {\n"
+    out = "${out}            if s.tracks[ti].id == rec_tid { s.tracks[ti].clips.push(ui_cl.clone()) }\n"
+    out = "${out}            ti = ti + 1u64\n"
+    out = "${out}        }\n"
+    out = "${out}        let aud_cl = visual_blood_audio_io.DawAudioClip {\n"
+    out = "${out}            id: clip_id, start_frame: rec_start_f, length_frames: rec_frames,\n"
+    out = "${out}            channels: 2u8, pcm: move rec_pcm,\n"
+    out = "${out}        }\n"
+    out = "${out}        let added = false\n"
+    out = "${out}        let ai: u64 = 0\n"
+    out = "${out}        while ai < tracks.len() {\n"
+    out = "${out}            if tracks[ai].id == rec_tid { tracks[ai].clips.push(aud_cl.clone()); added = true }\n"
+    out = "${out}            ai = ai + 1u64\n"
+    out = "${out}        }\n"
+    out = "${out}        if !added {\n"
+    out = "${out}            tracks.push(visual_blood_audio_io.DawAudioTrack { id: rec_tid, clips: [move aud_cl] })\n"
+    out = "${out}        }\n"
+    out = "${out}        rad_daw_push_tracks(tracks, s, eff_sr, cmd_sink)\n"
+    out = "${out}        visual_blood_daw_ui.push_undo_label(mut s, \"Record Take ($${dur_ms} ms)\")\n"
+    out = "${out}        s.status_msg = \"Recorded $${dur_ms} ms stereo clip\"\n"
+    out = "${out}        changed = true\n"
+    out = "${out}    }\n"
+    out = "${out}    changed\n"
+    out = "${out}}\n\n"
+    out
+}
+
+priv fn emit_daw_io_helpers(has_store: bool, has_dsp: bool) -> str {
+    let out = emit_daw_io_control_helpers()
+    out = "${out}${emit_daw_io_seed_and_telemetry(has_store, has_dsp)}"
+    out = "${out}pub fn rad_daw_import_audio(\n"
+    out = "${out}    path: str,\n"
+    out = "${out}    mut tracks: Vec<visual_blood_audio_io.DawAudioTrack>,\n"
+    out = "${out}    mut pcm_out: Vec<f32>,\n"
+    out = "${out}    sr_target: u32,\n"
+    out = "${out}    mut s: visual_blood_daw_ui.DawState,\n"
+    out = "${out}    cmd_sink: std.sync.Sink<visual_blood_audio_io.DawWorkerCmd>,\n"
+    out = "${out}) -> bool needs { visual_blood_audio_io.MacosAudioIo, std.sys.Fs } {\n"
+    out = "${out}    let eff_sr = if sr_target > 0u32 { sr_target } else { 48000u32 }\n"
+    out = "${out}    try {\n"
+    out = "${out}        let reader = visual_blood_audio_io.AudioReader.open(path.clone(), eff_sr, 0u8)?\n"
+    out = "${out}        let info = reader.info()\n"
+    out = "${out}        let samples = reader.read_all()?\n"
+    out = "${out}        reader.close()\n"
+    out = "${out}        pcm_out = samples.clone()\n"
+    out = "${out}        let ch_u8 = if info.channels == 1u8 { 1u8 } else { 2u8 }\n"
+    out = "${out}        let ch = ch_u8.to_u64()\n"
+    out = "${out}        let frames = samples.len() / ch\n"
+    out = "${out}        let dur_ms = ((frames * 1000u64) / eff_sr.to_u64()).to_i64()\n"
+    out = "${out}        let (pmin, pmax, prms) = visual_blood_audio_io.compute_pcm_peaks(samples.view_of(), ch_u8, 96u64)\n"
+    let spec_expr = if has_dsp {
+        "rad_daw_compute_spec_cols(samples.view_of(), eff_sr)"
+    } else {
+        "[]"
+    }
+    if has_dsp {
+        out = "${out}        rad_daw_update_spectrum(samples.view_of(), eff_sr, mut s)\n"
+    }
+    out = "${out}        let clip_id = s.next_clip_id\n"
+    out = "${out}        s.next_clip_id = s.next_clip_id + 1\n"
+    out = "${out}        let new_clip = visual_blood_daw_ui.DawClipView {\n"
+    out = "${out}            id: clip_id,\n"
+    out = "${out}            title: path.clone(),\n"
+    out = "${out}            start_ms: 0,\n"
+    out = "${out}            dur_ms: if dur_ms > 0 { dur_ms } else { 1000 },\n"
+    out = "${out}            color_idx: s.tracks.len().to_i64() % 4,\n"
+    out = "${out}            peaks_min: pmin,\n"
+    out = "${out}            peaks_max: pmax,\n"
+    out = "${out}            peaks_rms: prms,\n"
+    out = "${out}            spec_cols: ${spec_expr},\n"
+    out = "${out}        }\n"
+    out = "${out}        let tr_id = s.tracks.len().to_i64() + 1\n"
+    out = "${out}        s.tracks.push(visual_blood_daw_ui.DawTrackView {\n"
+    out = "${out}            id: tr_id,\n"
+    out = "${out}            title: \"Track $${tr_id}\",\n"
+    out = "${out}            is_stereo: ch_u8 >= 2u8,\n"
+    out = "${out}            clips: [new_clip],\n"
+    out = "${out}        })\n"
+    out = "${out}        let aud_clip = visual_blood_audio_io.DawAudioClip {\n"
+    out = "${out}            id: clip_id, start_frame: 0u64, length_frames: frames,\n"
+    out = "${out}            channels: ch_u8, pcm: samples.clone(),\n"
+    out = "${out}        }\n"
+    out = "${out}        tracks.push(visual_blood_audio_io.DawAudioTrack { id: tr_id, clips: [move aud_clip] })\n"
+    out = "${out}        rad_daw_push_tracks(tracks, s, eff_sr, cmd_sink)\n"
+    out = "${out}        rad_daw_audition_clip(samples.view_of(), ch_u8, eff_sr, cmd_sink)\n"
+    out = "${out}        visual_blood_daw_ui.push_undo_label(mut s, \"Import Audio\")\n"
+    out = "${out}        s.status_msg = \"Imported $${path} ($${eff_sr} Hz, $${ch_u8}ch, $${dur_ms} ms)\"\n"
+    out = "${out}        true\n"
+    out = "${out}    } catch {\n"
+    out = "${out}        _ => {\n"
+    out = "${out}            s.status_msg = \"Could not decode audio: $${path}\"\n"
+    out = "${out}            false\n"
+    out = "${out}        },\n"
+    out = "${out}    }\n"
+    out = "${out}}\n\n"
+
+    out = "${out}pub fn rad_daw_export_audio(\n"
+    out = "${out}    path: str,\n"
+    out = "${out}    fmt: visual_blood_audio_io.AudioFormat,\n"
+    out = "${out}    tracks: [visual_blood_audio_io.DawAudioTrack],\n"
+    out = "${out}    samples: [f32],\n"
+    out = "${out}    sr: u32,\n"
+    out = "${out}    ch: u8,\n"
+    out = "${out}    mut s: visual_blood_daw_ui.DawState,\n"
+    out = "${out}) -> bool needs { visual_blood_audio_io.MacosAudioIo, std.sys.Fs } {\n"
+    out = "${out}    let eff_sr = if sr > 0u32 { sr } else { 48000u32 }\n"
+    out = "${out}    let eff_ch = if ch == 0u8 { 2u8 } else { ch }\n"
+    out = "${out}    let end_ms = visual_blood_daw_ui.project_end_ms(s)\n"
+    out = "${out}    let total_f = rad_daw_ms_to_frames(end_ms, eff_sr)\n"
+    out = "${out}    let payload: Vec<f32> = if !tracks.is_empty() && total_f > 0u64 {\n"
+    out = "${out}        visual_blood_audio_io.mix_tracks_offline(tracks, eff_sr, total_f)\n"
+    out = "${out}    } else if !samples.is_empty() {\n"
+    out = "${out}        let cp: Vec<f32> = Vec.with_capacity(samples.len())\n"
+    out = "${out}        for v in samples { cp.push(v) }\n"
+    out = "${out}        cp\n"
+    out = "${out}    } else {\n"
+    out = "${out}        Vec.filled<f32>(eff_sr.to_u64() * eff_ch.to_u64(), 0.0f32)\n"
+    out = "${out}    }\n"
+    out = "${out}    try {\n"
+    out = "${out}        let writer = visual_blood_audio_io.AudioWriter.open(path.clone(), fmt, eff_sr, eff_ch)?\n"
+    out = "${out}        let written = writer.write_frames(payload)?\n"
+    out = "${out}        writer.close()?\n"
+    out = "${out}        s.status_msg = \"Exported $${written} frames -> $${path}\"\n"
+    out = "${out}        true\n"
+    out = "${out}    } catch {\n"
+    out = "${out}        _ => {\n"
+    out = "${out}            s.status_msg = \"Export failed: $${path}\"\n"
+    out = "${out}            false\n"
+    out = "${out}        },\n"
+    out = "${out}    }\n"
+    out = "${out}}\n\n"
+
+    out = "${out}fn rad_daw_insert_generated_clip(\n"
+    out = "${out}    title: str,\n"
+    out = "${out}    mono: Vec<f32>,\n"
+    out = "${out}    sr: u32,\n"
+    out = "${out}    mut tracks: Vec<visual_blood_audio_io.DawAudioTrack>,\n"
+    out = "${out}    mut pcm: Vec<f32>,\n"
+    out = "${out}    mut s: visual_blood_daw_ui.DawState,\n"
+    out = "${out}    cmd_sink: std.sync.Sink<visual_blood_audio_io.DawWorkerCmd>,\n"
+    out = "${out}) {\n"
+    out = "${out}    let eff_sr = if sr > 0u32 { sr } else { 48000u32 }\n"
+    out = "${out}    let frames = mono.len()\n"
+    out = "${out}    let dur_ms = ((frames * 1000u64) / eff_sr.to_u64()).to_i64()\n"
+    out = "${out}    let start_ms = s.playhead_ms\n"
+    out = "${out}    let (pmin, pmax, prms) = visual_blood_audio_io.compute_pcm_peaks(mono.view_of(), 1u8, 72u64)\n"
+    out = "${out}    let clip_id = s.next_clip_id\n"
+    out = "${out}    s.next_clip_id = s.next_clip_id + 1\n"
+    out = "${out}    let target_ti: u64 = 0\n"
+    out = "${out}    if s.selected_track >= 0 && s.selected_track < s.tracks.len().to_i64() && !s.tracks[s.selected_track.to_u64()].is_label {\n"
+    out = "${out}        target_ti = s.selected_track.to_u64()\n"
+    out = "${out}    }\n"
+    out = "${out}    let target_tid = if target_ti < s.tracks.len() { s.tracks[target_ti].id } else { 1 }\n"
+    out = "${out}    let ui_cl = visual_blood_daw_ui.DawClipView {\n"
+    out = "${out}        id: clip_id, title: title.clone(), start_ms: start_ms,\n"
+    out = "${out}        dur_ms: if dur_ms > 0 { dur_ms } else { 500 }, color_idx: target_ti.to_i64() % 4,\n"
+    out = "${out}        peaks_min: pmin, peaks_max: pmax, peaks_rms: prms,\n"
+    out = "${out}    }\n"
+    out = "${out}    if target_ti < s.tracks.len() { s.tracks[target_ti].clips.push(ui_cl) }\n"
+    out = "${out}    s.selected_clip_id = clip_id\n"
+    out = "${out}    let aud_cl = visual_blood_audio_io.DawAudioClip {\n"
+    out = "${out}        id: clip_id, start_frame: rad_daw_ms_to_frames(start_ms, eff_sr),\n"
+    out = "${out}        length_frames: frames, channels: 1u8, pcm: mono.clone(),\n"
+    out = "${out}    }\n"
+    out = "${out}    let placed = false\n"
+    out = "${out}    let ai: u64 = 0\n"
+    out = "${out}    while ai < tracks.len() {\n"
+    out = "${out}        if tracks[ai].id == target_tid { tracks[ai].clips.push(aud_cl.clone()); placed = true }\n"
+    out = "${out}        ai = ai + 1u64\n"
+    out = "${out}    }\n"
+    out = "${out}    if !placed { tracks.push(visual_blood_audio_io.DawAudioTrack { id: target_tid, clips: [move aud_cl] }) }\n"
+    out = "${out}    pcm = mono.clone()\n"
+    if has_dsp {
+        out = "${out}    rad_daw_update_spectrum(mono.view_of(), eff_sr, mut s)\n"
+    }
+    out = "${out}    rad_daw_push_tracks(tracks, s, eff_sr, cmd_sink)\n"
+    out = "${out}    rad_daw_audition_clip(mono.view_of(), 1u8, eff_sr, cmd_sink)\n"
+    out = "${out}    visual_blood_daw_ui.push_undo_label(mut s, \"Generate $${title}\")\n"
+    out = "${out}    s.status_msg = \"Generated $${title} ($${dur_ms} ms) — auditioning\"\n"
+    out = "${out}}\n\n"
+    out
+}
+
+priv fn emit_daw_pending_store_arms(has_io: bool) -> str {
+    let rebuild_tracks = if has_io {
+        " let rebuilt: Vec<visual_blood_audio_io.DawAudioTrack> = []; for strk in proj.tracks { if strk.track_type == visual_blood_audio_store.TrackType.Label { continue }; let ch = strk.channels(); let acls: Vec<visual_blood_audio_io.DawAudioClip> = []; for scl in strk.clips { let cpcm = visual_blood_audio_store.read_clip_pcm(blocks, scl.clone(), ch, scl.start_sample, scl.end_sample()); acls.push(visual_blood_audio_io.DawAudioClip { id: scl.id, start_frame: scl.start_sample.to_u64(), length_frames: scl.length_samples.to_u64(), channels: ch.to_u8(), pcm: move cpcm }) }; rebuilt.push(visual_blood_audio_io.DawAudioTrack { id: strk.id, clips: move acls }) }; tracks = move rebuilt; rad_daw_push_tracks(tracks, s, sr, cmd_sink);"
+    } else {
+        ""
+    }
+    let out = "    if act == \"io:open_project\" {\n"
+    out = "${out}        match blood_swift_kit.open_file_dialog(\"Open Audio Project (.vba / .aup3)\", \"vba,aup3,sqlite\") {\n"
+    out = "${out}            .Some(p) => { if rad_daw_open_vba(p.clone(), mut proj, mut blocks, mut hist, mut s) { proj_path = p;${rebuild_tracks} } },\n"
+    out = "${out}            .None => { s.status_msg = \"Open cancelled\" },\n"
+    out = "${out}        }\n"
+    out = "${out}    } else if act == \"io:save_project\" {\n"
+    out = "${out}        let target = if !proj_path.is_empty() { proj_path.clone() } else { \"studio.vba\" }\n"
+    out = "${out}        let _ = rad_daw_save_vba(target, proj, blocks, hist, mut s)\n"
+    out = "${out}    } else if act == \"io:save_project_as\" {\n"
+    out = "${out}        match blood_swift_kit.save_file_dialog(\"Save Audio Project (.vba)\", \"studio.vba\") {\n"
+    out = "${out}            .Some(p) => { let fp = if p.lower().ends_with(\".vba\") { p } else { \"$${p}.vba\" }; if rad_daw_save_vba(fp.clone(), proj, blocks, hist, mut s) { proj_path = fp } },\n"
+    out = "${out}            .None => { s.status_msg = \"Save cancelled\" },\n"
+    out = "${out}        }\n"
+    out = "${out}    }\n"
+    out
+}
+
+priv fn emit_daw_pending_io_arms() -> str {
+    let out = "    if act == \"transport:play\" { mixer.play() }\n"
+    out = "${out}    else if act == \"transport:pause\" { mixer.pause() }\n"
+    out = "${out}    else if act == \"transport:stop\" { mixer.stop() }\n"
+    out = "${out}    else if act == \"transport:record_start\" {\n"
+    out = "${out}        let rtid = rad_daw_armed_track_id(s)\n"
+    out = "${out}        let _ = cmd_sink.try_send(visual_blood_audio_io.DawWorkerCmd.StartRecord { track_id: rtid, start_frame: rad_daw_ms_to_frames(s.playhead_ms, sr) })\n"
+    out = "${out}    } else if act == \"transport:record_stop\" {\n"
+    out = "${out}        let _ = cmd_sink.try_send(visual_blood_audio_io.DawWorkerCmd.StopRecord)\n"
+    out = "${out}    } else if act.starts_with(\"clip:split:\") {\n"
+    out = "${out}        let parts = act.split(\":\")\n"
+    out = "${out}        if parts.len() >= 4 {\n"
+    out = "${out}            let old_id = try { std.text.parse_i64(parts[2])? } catch { _ => -1 }\n"
+    out = "${out}            let sp_ms = try { std.text.parse_i64(parts[3])? } catch { _ => s.playhead_ms }\n"
+    out = "${out}            if old_id > 0 {\n"
+    out = "${out}                rad_daw_split_audio_clip(mut tracks, old_id, s.selected_clip_id, sp_ms, sr)\n"
+    out = "${out}                rad_daw_push_tracks(tracks, s, sr, cmd_sink)\n"
+    out = "${out}            }\n"
+    out = "${out}        }\n"
+    out = "${out}    }\n"
+    out = "${out}    if act == \"io:import_audio\" {\n"
+    out = "${out}        match blood_swift_kit.open_file_dialog(\"Import Audio File\", \"wav,flac,aiff,aif,caf,mp3,m4a\") {\n"
+    out = "${out}            .Some(p) => { let _ = rad_daw_import_audio(p, mut tracks, mut pcm, sr, mut s, cmd_sink) },\n"
+    out = "${out}            .None => { s.status_msg = \"Import cancelled\" },\n"
+    out = "${out}        }\n"
+    out = "${out}    } else if act == \"io:export_wav\" {\n"
+    out = "${out}        match blood_swift_kit.save_file_dialog(\"Export WAV (24-bit TPDF)\", \"mixdown.wav\") {\n"
+    out = "${out}            .Some(p) => { let _ = rad_daw_export_audio(p, visual_blood_audio_io.AudioFormat.Wav24, tracks.view_of(), pcm.view_of(), sr, 2u8, mut s) },\n"
+    out = "${out}            .None => { s.status_msg = \"Export cancelled\" },\n"
+    out = "${out}        }\n"
+    out = "${out}    } else if act == \"io:export_flac\" {\n"
+    out = "${out}        match blood_swift_kit.save_file_dialog(\"Export Lossless FLAC (24-bit)\", \"mixdown.flac\") {\n"
+    out = "${out}            .Some(p) => { let _ = rad_daw_export_audio(p, visual_blood_audio_io.AudioFormat.Flac24, tracks.view_of(), pcm.view_of(), sr, 2u8, mut s) },\n"
+    out = "${out}            .None => { s.status_msg = \"Export cancelled\" },\n"
+    out = "${out}        }\n"
+    out = "${out}    } else if act == \"io:export_m4a\" {\n"
+    out = "${out}        match blood_swift_kit.save_file_dialog(\"Export M4A / AAC\", \"mixdown.m4a\") {\n"
+    out = "${out}            .Some(p) => { let _ = rad_daw_export_audio(p, visual_blood_audio_io.AudioFormat.M4aAac, tracks.view_of(), pcm.view_of(), sr, 2u8, mut s) },\n"
+    out = "${out}            .None => { s.status_msg = \"Export cancelled\" },\n"
+    out = "${out}        }\n"
+    out = "${out}    }\n"
+    out
+}
+
+priv fn emit_daw_pending_dsp_arms(has_io: bool) -> str {
+    let pcm_src = if has_io { "pcm" } else { "visual_blood_audio_dsp.generate_tone(visual_blood_audio_dsp.WaveformKind.Sine, 440.0, 0.6, 1.0, 48000u32)" }
+    let sr_src = if has_io { "sr" } else { "48000u32" }
+    let apply_body = if has_io {
+        let ab = "        let applied = false\n"
+        ab = "${ab}        let ti: u64 = 0\n"
+        ab = "${ab}        while ti < tracks.len() && !applied {\n"
+        ab = "${ab}            let ci: u64 = 0\n"
+        ab = "${ab}            while ci < tracks[ti].clips.len() {\n"
+        ab = "${ab}                if tracks[ti].clips[ci].id == s.selected_clip_id && !tracks[ti].clips[ci].pcm.is_empty() {\n"
+        ab = "${ab}                    let ch_u8 = tracks[ti].clips[ci].channels\n"
+        ab = "${ab}                    let proc = rad_daw_apply_dsp_effect(fx_name, tracks[ti].clips[ci].pcm.view_of(), sr, mut s)\n"
+        ab = "${ab}                    tracks[ti].clips[ci].pcm = proc.clone()\n"
+        ab = "${ab}                    let (pmin, pmax, prms) = visual_blood_audio_io.compute_pcm_peaks(proc.view_of(), ch_u8, 96u64)\n"
+        ab = "${ab}                    if ti < s.tracks.len() && ci < s.tracks[ti].clips.len() {\n"
+        ab = "${ab}                        s.tracks[ti].clips[ci].peaks_min = pmin\n"
+        ab = "${ab}                        s.tracks[ti].clips[ci].peaks_max = pmax\n"
+        ab = "${ab}                        s.tracks[ti].clips[ci].peaks_rms = prms\n"
+        ab = "${ab}                    }\n"
+        ab = "${ab}                    pcm = proc.clone()\n"
+        ab = "${ab}                    rad_daw_push_tracks(tracks, s, sr, cmd_sink)\n"
+        ab = "${ab}                    rad_daw_audition_clip(proc.view_of(), ch_u8, sr, cmd_sink)\n"
+        ab = "${ab}                    applied = true\n"
+        ab = "${ab}                    break\n"
+        ab = "${ab}                }\n"
+        ab = "${ab}                ci = ci + 1u64\n"
+        ab = "${ab}            }\n"
+        ab = "${ab}            ti = ti + 1u64\n"
+        ab = "${ab}        }\n"
+        ab = "${ab}        if !applied {\n"
+        ab = "${ab}            let seed = if pcm.is_empty() { visual_blood_audio_dsp.generate_tone(visual_blood_audio_dsp.WaveformKind.Sine, 440.0, 0.6, 1.0, sr) } else { pcm.clone() }\n"
+        ab = "${ab}            pcm = rad_daw_apply_dsp_effect(fx_name, seed, sr, mut s)\n"
+        ab = "${ab}            rad_daw_audition_clip(pcm.view_of(), 1u8, sr, cmd_sink)\n"
+        ab = "${ab}        }\n"
+        ab
+    } else {
+        "        let _ = rad_daw_apply_dsp_effect(fx_name, ${pcm_src}, ${sr_src}, mut s)\n"
+    }
+    let gen_finish = if has_io {
+        "        rad_daw_insert_generated_clip(gen_title, gen_pcm, sr, mut tracks, mut pcm, mut s, cmd_sink)\n"
+    } else {
+        "        rad_daw_update_spectrum(gen_pcm, ${sr_src}, mut s)\n        visual_blood_daw_ui.push_undo_label(mut s, \"Generate $${gen_title}\")\n        s.status_msg = \"Generated $${gen_title}\"\n"
+    }
+    let out = "    if act == \"fx:apply_offline\" {\n"
+    out = "${out}        let fx_name = if s.selected_fx_idx >= 0 && s.selected_fx_idx < s.fx_slots.len().to_i64() { s.fx_slots[s.selected_fx_idx.to_u64()].name.clone() } else { \"Normalize\" }\n"
+    out = "${out}${apply_body}"
+    out = "${out}    } else if act.starts_with(\"dsp:effect:\") && act.len() > 11 {\n"
+    out = "${out}        let fx_name = act[11..act.len()].clone()\n"
+    out = "${out}${apply_body}"
+    out = "${out}    } else if act == \"dsp:generate_tone\" {\n"
+    out = "${out}        let gen_title = \"440 Hz Sine (2.0s)\"\n"
+    out = "${out}        let gen_pcm = visual_blood_audio_dsp.generate_tone(visual_blood_audio_dsp.WaveformKind.Sine, 440.0, 0.5, 2.0, ${sr_src})\n"
+    out = "${out}${gen_finish}"
+    out = "${out}    } else if act == \"dsp:generate_chirp\" {\n"
+    out = "${out}        let gen_title = \"Chirp 220-1760 Hz\"\n"
+    out = "${out}        let gen_pcm = visual_blood_audio_dsp.generate_chirp(visual_blood_audio_dsp.WaveformKind.Sine, 220.0, 1760.0, 0.45, 0.45, 2.0, ${sr_src}, true)\n"
+    out = "${out}${gen_finish}"
+    out = "${out}    } else if act == \"dsp:generate_noise\" {\n"
+    out = "${out}        let gen_title = \"Pink Noise (2.0s)\"\n"
+    out = "${out}        let gen_pcm = visual_blood_audio_dsp.generate_noise(visual_blood_audio_dsp.NoiseKind.Pink, 0.25, 2.0, ${sr_src}, 42u64)\n"
+    out = "${out}${gen_finish}"
+    out = "${out}    } else if act == \"dsp:generate_click\" {\n"
+    out = "${out}        let gen_title = \"Click Track (120 BPM)\"\n"
+    out = "${out}        let gen_pcm = visual_blood_audio_dsp.generate_click_track(s.bpm.to_f64(), 4u32, 2u32, ${sr_src})\n"
+    out = "${out}${gen_finish}"
+    out = "${out}    } else if act == \"dsp:generate_dtmf\" {\n"
+    out = "${out}        let gen_title = \"DTMF 1234#\"\n"
+    out = "${out}        let gen_pcm = visual_blood_audio_dsp.generate_dtmf(\"1234#\", ${sr_src}, 180.0, 90.0)\n"
+    out = "${out}${gen_finish}"
+    out = "${out}    } else if act == \"dsp:generate_silence\" {\n"
+    out = "${out}        let gen_title = \"Silence (1.0s)\"\n"
+    out = "${out}        let gen_pcm = visual_blood_audio_dsp.generate_silence(1.0, ${sr_src})\n"
+    out = "${out}${gen_finish}"
+    out = "${out}    }\n"
+    out
+}
+
+priv fn emit_daw_pending_and_menu_helpers(caps: DawCaps) -> str {
+    let needs_str = "blood_swift_kit.Bridge"
+    if caps.has_store || caps.has_io { needs_str = "${needs_str}, std.sys.Fs" }
+    if caps.has_io { needs_str = "${needs_str}, visual_blood_audio_io.MacosAudioIo" }
+    let extra_params = ""
+    if caps.has_store {
+        extra_params = "${extra_params}    mut proj: visual_blood_audio_store.Project,\n    mut blocks: visual_blood_audio_store.InMemoryBlockStore,\n    mut hist: visual_blood_audio_store.HistoryStack,\n    mut proj_path: str,\n"
+    }
+    if caps.has_io {
+        extra_params = "${extra_params}    mut mixer: visual_blood_audio_io.TransportMixer,\n    mut tracks: Vec<visual_blood_audio_io.DawAudioTrack>,\n    mut pcm: Vec<f32>,\n    mut sr: u32,\n    mut seek_gen: u64,\n    prev_playhead_ms: i64,\n    cmd_sink: std.sync.Sink<visual_blood_audio_io.DawWorkerCmd>,\n"
+    }
+    let out = "fn rad_daw_process_pending(\n    mut s: visual_blood_daw_ui.DawState,\n${extra_params}) needs { ${needs_str} } {\n"
+    out = "${out}    let act = s.pending_action.clone()\n"
+    out = "${out}    if !act.is_empty() {\n"
+    out = "${out}        s.pending_action = \"\"\n"
+    if caps.has_store { out = "${out}${emit_daw_pending_store_arms(caps.has_io)}" }
+    if caps.has_io { out = "${out}${emit_daw_pending_io_arms()}" }
+    if caps.has_dsp { out = "${out}${emit_daw_pending_dsp_arms(caps.has_io)}" }
+    out = "${out}    }\n"
+    if caps.has_io {
+        out = "${out}    rad_daw_push_control(s, sr, cmd_sink)\n"
+        out = "${out}    if s.playhead_ms != prev_playhead_ms || act == \"transport:skip_start\" || act == \"transport:skip_end\" || act.starts_with(\"timeline:seek:\") {\n"
+        out = "${out}        rad_daw_push_seek(s.playhead_ms, sr, mut seek_gen, cmd_sink)\n"
+        out = "${out}    }\n"
+    }
+    out = "${out}}\n\n"
+    out = "${out}fn rad_daw_handle_menu_item(mut s: visual_blood_daw_ui.DawState, item: str) {\n"
+    out = "${out}    let lo = item.lower()\n"
+    out = "${out}    if lo.contains(\"open project\") { s.pending_action = \"io:open_project\" }\n"
+    out = "${out}    else if lo.contains(\"save as\") { s.pending_action = \"io:save_project_as\" }\n"
+    out = "${out}    else if lo.contains(\"save\") { s.pending_action = \"io:save_project\" }\n"
+    out = "${out}    else if lo.contains(\"import\") { s.pending_action = \"io:import_audio\" }\n"
+    out = "${out}    else if lo.contains(\"flac\") { s.pending_action = \"io:export_flac\" }\n"
+    out = "${out}    else if lo.contains(\"m4a\") || lo.contains(\"aac\") { s.pending_action = \"io:export_m4a\" }\n"
+    out = "${out}    else if lo.contains(\"export\") || lo.contains(\"wav\") { s.pending_action = \"io:export_wav\" }\n"
+    out = "${out}    else if lo.contains(\"undo\") { let _ = visual_blood_daw_ui.daw_undo(mut s) }\n"
+    out = "${out}    else if lo.contains(\"redo\") { let _ = visual_blood_daw_ui.daw_redo(mut s) }\n"
+    out = "${out}    else if lo.contains(\"split\") { let _ = visual_blood_daw_ui.split_clip_at_playhead(mut s) }\n"
+    out = "${out}    else if lo.contains(\"label\") { visual_blood_daw_ui.add_label_at_playhead(mut s) }\n"
+    out = "${out}    else if lo.contains(\"chirp\") { s.pending_action = \"dsp:generate_chirp\" }\n"
+    out = "${out}    else if lo.contains(\"click track\") { s.pending_action = \"dsp:generate_click\" }\n"
+    out = "${out}    else if lo.contains(\"dtmf\") { s.pending_action = \"dsp:generate_dtmf\" }\n"
+    out = "${out}    else if lo.contains(\"noise\") && !lo.contains(\"reduction\") && !lo.contains(\"gate\") { s.pending_action = \"dsp:generate_noise\" }\n"
+    out = "${out}    else if lo.contains(\"silence\") && !lo.contains(\"truncate\") && !lo.contains(\"range\") { s.pending_action = \"dsp:generate_silence\" }\n"
+    out = "${out}    else if lo.contains(\"tone\") || lo.contains(\"sine\") { s.pending_action = \"dsp:generate_tone\" }\n"
+    out = "${out}    else if lo.contains(\"amplify\") { s.pending_action = \"dsp:effect:Amplify\" }\n"
+    out = "${out}    else if lo.contains(\"normalize\") { s.pending_action = \"dsp:effect:Normalize\" }\n"
+    out = "${out}    else if lo.contains(\"compressor\") { s.pending_action = \"dsp:effect:Compressor\" }\n"
+    out = "${out}    else if lo.contains(\"limiter\") { s.pending_action = \"dsp:effect:Limiter\" }\n"
+    out = "${out}    else if lo.contains(\"reverb\") { s.pending_action = \"dsp:effect:Reverb\" }\n"
+    out = "${out}    else if lo.contains(\"echo\") { s.pending_action = \"dsp:effect:Echo\" }\n"
+    out = "${out}    else if lo.contains(\"noise reduction\") { s.pending_action = \"dsp:effect:Noise Reduction\" }\n"
+    out = "${out}    else if lo.contains(\"reverse\") { s.pending_action = \"dsp:effect:Reverse\" }\n"
+    out = "${out}    else if lo.contains(\"zoom in\") { let _ = visual_blood_daw_ui.dispatch_daw_key(mut s, \"1\", 2) }\n"
+    out = "${out}    else if lo.contains(\"zoom out\") { let _ = visual_blood_daw_ui.dispatch_daw_key(mut s, \"3\", 2) }\n"
+    out = "${out}    else if lo.contains(\"fit\") { let _ = visual_blood_daw_ui.dispatch_daw_key(mut s, \"f\", 2) }\n"
+    out = "${out}}\n\n"
+    out
+}
+
+/// Emit pure-Blood DAW widget renderers, store/DSP/IO helpers, and menu/pending-action handlers.
+pub fn emit_daw_runtime_helpers(project: visual_blood_core.Project) -> str {
+    let has_ui = project_has_daw_ui(project)
+    let caps = daw_caps_of(project)
+    if !has_ui && !caps.has_store && !caps.has_dsp && !caps.has_io {
+        return ""
+    }
+    let out = ""
+    if has_ui { out = "${out}${emit_daw_widget_renderers()}" }
+    if caps.has_store { out = "${out}${emit_daw_store_helpers()}" }
+    if caps.has_dsp { out = "${out}${emit_daw_dsp_helpers()}" }
+    if caps.has_io { out = "${out}${emit_daw_io_helpers(caps.has_store, caps.has_dsp)}" }
+    if has_ui { out = "${out}${emit_daw_pending_and_menu_helpers(caps)}" }
+    out
+}
+
+/// Emit pre-scope DAW audio channel/atomic creation and demo multi-track synthesis.
+pub fn emit_daw_startup_before_scope(daw_fname: str, main_w: i64, main_h: i64, caps: DawCaps) -> str {
+    if !caps.has_io || daw_fname.is_empty() {
+        return ""
+    }
+    let seed_store = if caps.has_store {
+        "mut app.${daw_fname}.daw_project, mut app.${daw_fname}.daw_blocks, mut app.${daw_fname}.daw_history, "
+    } else {
+        ""
+    }
+    let out = "        let _ = visual_blood_daw_ui.set_daw_viewport(mut app.${daw_fname}.daw_state, ${main_w}, ${main_h})\n"
+    out = "${out}        rad_daw_seed_demo_audio(mut app.${daw_fname}.daw_state, ${seed_store}mut app.${daw_fname}.daw_audio_tracks, mut app.${daw_fname}.daw_audio_pcm, app.${daw_fname}.daw_sample_rate)\n"
+    out = "${out}        let daw_cmd_ch = std.sync.Channel.new<visual_blood_audio_io.DawWorkerCmd>(64)\n"
+    out = "${out}        let daw_cmd_sink = daw_cmd_ch.sink()\n"
+    out = "${out}        let daw_transport = std.sync.Shared.new_atomic<u64>(visual_blood_audio_io.daw_pack_transport(visual_blood_audio_io.DawTransportFlags {}, app.${daw_fname}.daw_state.playhead_ms.to_u64()))\n"
+    out = "${out}        let daw_meters = std.sync.Shared.new_atomic<u64>(visual_blood_audio_io.daw_pack_meters(-600, -600, -600, -600))\n"
+    out = "${out}        let daw_telem = std.sync.Shared.new_mutex<visual_blood_audio_io.DawTelemetrySnapshot>(visual_blood_audio_io.DawTelemetrySnapshot {})\n"
+    out = "${out}        let daw_ready = std.sync.Shared.new_atomic<u64>(0u64)\n"
+    out = "${out}        let daw_init_sr = app.${daw_fname}.daw_sample_rate\n"
+    out = "${out}        let daw_init_ph = rad_daw_ms_to_frames(app.${daw_fname}.daw_state.playhead_ms, daw_init_sr)\n"
+    out = "${out}        let daw_init_loop = (app.${daw_fname}.daw_state.looping, rad_daw_ms_to_frames(app.${daw_fname}.daw_state.loop_start_ms, daw_init_sr), rad_daw_ms_to_frames(app.${daw_fname}.daw_state.loop_end_ms, daw_init_sr))\n"
+    out = "${out}        let daw_init_end = rad_daw_ms_to_frames(visual_blood_daw_ui.project_end_ms(app.${daw_fname}.daw_state), daw_init_sr)\n"
+    out
+}
+
+/// Emit `fork { run_daw_audio_worker(...) }` inside `scope { ... }`.
+pub fn emit_daw_fork_in_scope(daw_fname: str, caps: DawCaps) -> str {
+    if !caps.has_io || daw_fname.is_empty() {
+        return ""
+    }
+    let out = "            let t_daw_audio = fork {\n"
+    out = "${out}                let dt = daw_transport.share()\n"
+    out = "${out}                let dm = daw_meters.share()\n"
+    out = "${out}                let ds = daw_telem.share()\n"
+    out = "${out}                let dr = daw_ready.share()\n"
+    out = "${out}                visual_blood_audio_io.run_daw_audio_worker(daw_init_sr, daw_init_ph, daw_init_loop, daw_init_end, daw_cmd_ch, move dt, move dm, move ds, move dr)\n"
+    out = "${out}            }\n"
+    out = "${out}            rad_daw_push_tracks(app.${daw_fname}.daw_audio_tracks, app.${daw_fname}.daw_state, app.${daw_fname}.daw_sample_rate, daw_cmd_sink)\n"
+    out = "${out}            rad_daw_push_control(app.${daw_fname}.daw_state, app.${daw_fname}.daw_sample_rate, daw_cmd_sink)\n"
+    out
+}
+
+/// Emit worker stop + join inside `scope { ... }`.
+pub fn emit_daw_shutdown_in_scope(daw_fname: str, caps: DawCaps) -> str {
+    if !caps.has_io || daw_fname.is_empty() {
+        return ""
+    }
+    "            let _ = daw_cmd_sink.send(visual_blood_audio_io.DawWorkerCmd.StopWorker)\n            std.tasks.Task.join_ok(move t_daw_audio)\n"
+}
+
+/// Emit channel/atomic/mutex releases after `scope { ... }` closes.
+pub fn emit_daw_release_after_scope(daw_fname: str, caps: DawCaps) -> str {
+    if !caps.has_io || daw_fname.is_empty() {
+        return ""
+    }
+    let out = "        std.sync.Sink.release(move daw_cmd_sink)\n"
+    out = "${out}        std.sync.Channel.release(move daw_cmd_ch)\n"
+    out = "${out}        std.sync.Shared.release_atomic(move daw_transport)\n"
+    out = "${out}        std.sync.Shared.release_atomic(move daw_meters)\n"
+    out = "${out}        std.sync.Shared.release_mutex(move daw_telem)\n"
+    out = "${out}        std.sync.Shared.release_atomic(move daw_ready)\n"
+    out
+}
+
+/// Build the argument call expression for `rad_daw_process_pending(...)` on `fname`.
+pub fn daw_pending_call_stmt(fname: str, caps: DawCaps) -> str {
+    let args = "mut app.${fname}.daw_state"
+    if caps.has_store {
+        args = "${args}, mut app.${fname}.daw_project, mut app.${fname}.daw_blocks, mut app.${fname}.daw_history, mut app.${fname}.daw_project_path"
+    }
+    if caps.has_io {
+        args = "${args}, mut app.${fname}.daw_mixer, mut app.${fname}.daw_audio_tracks, mut app.${fname}.daw_audio_pcm, mut app.${fname}.daw_sample_rate, mut app.${fname}.daw_seek_gen, daw_prev_ph, daw_cmd_sink"
+    }
+    "rad_daw_process_pending(${args}); app.${fname}.status = app.${fname}.daw_state.status_msg.clone()"
+}
+
+/// Emit mouse, scroll, pinch, keyboard, window_resize, and 33ms poll dispatch glue for any DAW UI widget.
+/// Returns `(dispatch_cases, key_resize_stmt, poll_stmt)`.
+pub fn emit_daw_dispatch_cases_for(
+    fname: str,
+    ev_key: str,
+    is_primary: bool,
+    caps: DawCaps,
+) -> (str, str, str) {
+    let pending_stmt = daw_pending_call_stmt(fname, caps)
+    let ph_cap = if caps.has_io { "let daw_prev_ph = app.${fname}.daw_state.playhead_ms; " } else { "" }
+    let subs: Vec<str> = ["transport", "meters", "header", "timeline", "fx", "spectrum", "history"]
+    let d = ""
+    for sub in subs {
+        d = "${d}                        \"${ev_key}:${sub}\" => { ${ph_cap}visual_blood_daw_ui.dispatch_daw_mouse(mut app.${fname}.daw_state, \"${sub}\", e.value.clone(), e.number); ${pending_stmt} },\n"
+    }
+    let key_stmt = if is_primary {
+        let r = "                        \"window_resize\" => { let (rw, rh) = visual_blood_daw_ui.parse_xy(e.value.clone()); let _ = visual_blood_daw_ui.set_daw_viewport(mut app.${fname}.daw_state, rw, rh) },\n"
+        let k = "                        \"key_down\" => { ${ph_cap}let want_quit = visual_blood_daw_ui.dispatch_daw_key(mut app.${fname}.daw_state, e.value.clone(), e.number); ${pending_stmt}; if want_quit { app.running = false } },\n"
+        "${r}${k}"
+    } else {
+        ""
+    }
+    let poll_stmt = if is_primary {
+        if caps.has_io {
+            "                        if rad_daw_pull_live_telemetry(mut app.${fname}.daw_state, mut app.${fname}.daw_audio_tracks, app.${fname}.daw_seek_gen, mut app.${fname}.daw_spec_seq, app.${fname}.daw_sample_rate, daw_transport, daw_meters, daw_telem, daw_cmd_sink) { audio_dirty = true }\n"
+        } else {
+            "                        if visual_blood_daw_ui.tick_daw(mut app.${fname}.daw_state, 33) { audio_dirty = true }\n"
+        }
+    } else {
+        ""
+    }
+    (d, key_stmt, poll_stmt)
+}

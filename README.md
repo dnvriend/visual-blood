@@ -4,7 +4,7 @@
 
 # Visual Blood
 
-**Agent-first, 100% pure Blood native macOS visual RAD IDE and application builder** — **108 built-in components** across **13 categories**, zero Swift/Objective-C in `apps/` or `pkg/`, zero Homebrew runtime dependencies, and realtime AI parity over MCP.
+**Agent-first, 100% pure Blood native macOS visual RAD IDE and application builder** — **147 built-in components** across **15 categories**, zero Swift/Objective-C in `apps/` or `pkg/`, zero Homebrew runtime dependencies, and realtime AI parity over MCP.
 
 Built with **[Blood `0.0.25`](https://github.com/anomalyco/blood)** · Powered by **[`blood-swift-kit`](https://github.com/dnvriend/blood-swift-kit)** · **[`blood-aws 1.5.0`](https://github.com/guizmaii-opensource/blood-aws)**
 
@@ -18,27 +18,30 @@ Built with **[Blood `0.0.25`](https://github.com/anomalyco/blood)** · Powered b
 
 ---
 
-## Architecture, Workspace & 108-Component Palette
+## Architecture, Workspace & 147-Component Palette
 
 | Architecture | Visual RAD Workspace |
 |---|---|
 | ![Visual Blood Architecture](docs/media/architecture.png) | ![Visual Blood IDE Workspace](docs/media/feature-ide.png) |
 
 <div align="center">
-  <img alt="Visual Blood 108-Component Palette" src="docs/media/feature-palette.png" width="100%">
+  <img alt="Visual Blood 147-Component Palette" src="docs/media/feature-palette.png" width="100%">
 </div>
 
 > **Canonical Media & GitHub Social Preview:** [`docs/media/og-social.png`](docs/media/og-social.png) (`1280×640`) — regenerated with `make media-stills` from [`media/bloodshot/main.blood`](media/bloodshot/main.blood) using [Bloodshot](https://github.com/anomalyco/bloodshot).
 
 ---
 
-## Component Palette at a Glance (108 Components)
+## Component Palette at a Glance (147 Components)
 
-Visual Blood ships **40 native macOS visual controls** ([`pkg/core/src/palette.blood`](pkg/core/src/palette.blood)) and **68 non-visual capability components** ([`pkg/core/src/registry.blood`](pkg/core/src/registry.blood)) with **zero-overhead opt-in codegen** — dependencies, Blood capability ceilings (`caps: [...]`), and runtime helpers are emitted only for components actually placed on a form.
+Visual Blood ships **73 native macOS visual controls** ([`pkg/core/src/palette.blood`](pkg/core/src/palette.blood)) and **74 non-visual capability components** ([`pkg/core/src/registry.blood`](pkg/core/src/registry.blood)) with **zero-overhead opt-in codegen** — dependencies, Blood capability ceilings (`caps: [...]`), and runtime helpers are emitted only for components actually placed on a form.
 
 | Category | Count | Highlights |
 |---|---:|---|
-| **Visual Controls** | **40** | `TDataGrid`, `TChart`, `TMarkdown`, `TFormBuilder`, `TSplitView`, `TDropZone`, `TFilterBar`, `TOutlineList`, `TDatePicker`, `TColorPicker`, `TGauge` |
+| **Visual Controls (Core)** | **42** | `TDataGrid`, `TChart`, `TMarkdown`, `TFormBuilder`, `TChatView`, `TFrame` (recursive visual composition), `TSplitView`, `TDropZone`, `TFilterBar`, `TOutlineList`, `TDatePicker`, `TColorPicker`, `TGauge` |
+| **3D & Director** | **5** | **4 Visual**: `TViewport3D` (Metal 3 `MTKView`, 4x MSAA, GPU Pick ID), `TMetalSurface` (`CAMetalLayer`), `TBgpuViewport` (`bgpu-metal`), `TDirectorTimeline` · **1 Non-Visual**: `TScene3DDirector` |
+| **Audio & DAW Visual Controls** | **27** | **Audacity DAW (8)**: `TAudacityTransport`, `TTrackHeaderRail`, `TWaveformTimeline`, `TDualLevelMeters`, `TEffectRackPanel`, `TSpectrumPlotter`, `TUndoHistoryPanel`, `TAudacityWorkbench` · **Takt Groovebox (19)**: `TTaktWorkbench`, `TTransportBar`, `TAudioTimeline`, `TStereoMeterScope`, `TParamFaderDeck` & 13 atomic controls |
+| **Audio & DAW Engines (Non-Visual)** | **5** | `TAudioProject` (`visual_blood_audio_store` SQLite `.vba` NLE + mipmaps + CoW undo), `TAudioDspRack` (`visual_blood_audio_dsp` `caps: []` FFT/STFT + 27 effects), `TAudioIoEngine` & `TAudioRecorder` (`visual_blood_audio_io` CoreAudio + WAV/FLAC/AIFF/CAF/M4A/MP3), `TAudioEngine` (Takt synth/sequencer) |
 | **Data & OLAP** | **18** | `TSqliteConnection`, `TPostgresConnection`, `TMysqlConnection`, `TMongoConnection`, `TRedisConnection`, `TKvStore`, `TParquetStore`, `TBloodDB`, `TDataFrame`, `TVectorIndex`, `TSearchEngine`, `TClickHouseConnection`, `TOlapEngine`, `TGeoSpatial`, `TQuery`, `TDataSource`, `TRestConnection`, `TRestQuery` |
 | **Web / MCP & Realtime** | **12** | `TMcpServer`, `THttpServer`, `TRestEndpoint`, `TRestClient`, `TGrpcClient`, `TWebScraper`, `TBrowserBot`, `TNatsBroker`, `TMqttClient`, `TRabbitMqClient`, `TGraphQlServer`, `TSignalRHub` |
 | **AWS SDK v1.5.0** | **11** | `TAwsService`, `TAwsS3`, `TAwsDynamoDB`, `TAwsSqs`, `TAwsSns`, `TAwsLambda` (Extensions + typed events + `baws add otel`), `TAwsEventBridge`, `TAwsBedrock`, `TAwsIamSts`, `TAwsCloudFront` (signed URLs & cookies), `TAwsElastiCache` (ElastiCache & MemoryDB IAM tokens) |
@@ -46,16 +49,21 @@ Visual Blood ships **40 native macOS visual controls** ([`pkg/core/src/palette.b
 | **EnterpriseAI** | **9** | `TJobQueue`, `TWorkflowGraph`, `TAgentRunner` (approval gates), `TSmtpMailer` (port 465 implicit TLS + outbox), `TLlmClient`, `TMailer`, `TVoiceRecorder`, `TScheduler`, `TSwarmBus` |
 | **Auth, Observability & macOS** | **7** | `TUserStore`, `TAuthMiddleware`, `TAuthProvider`, `TLogger` (JSONL), `TOtelExporter`, `TSecretScanner` (zero-echo sniffer), `TMainMenu` |
 
+> **Standalone Audio Packages:** The 4 Audacity DAW packages (`visual_blood_audio_store`, `visual_blood_audio_dsp`, `visual_blood_audio_io`, `visual_blood_daw_ui`) have zero circular dependencies and can be imported individually into any external Blood project — see the **Reusability Guide** in **[`docs/components.md`](docs/components.md)** and **[`projects/audacity-studio/README.md`](projects/audacity-studio/README.md)**.
+
 See the full reference in **[`docs/components.md`](docs/components.md)**.
 
 ---
 
-## Example Projects (8 Runnable Demos)
+## Example Projects (11 Runnable Demos)
 
 Open any `.vbf.json` in Visual Blood via **File → Open Project** or drive it live over MCP:
 
 | Project | Highlights |
 |---|---|
+| [`projects/audacity-studio`](projects/audacity-studio/README.md) | Composable Audacity-style multi-track DAW (`TFrame` hierarchy: `DawTransportFrame`, `DawTimelineFrame`, `DawInspectorFrame`) backed by `TAudioProject`, `TAudioDspRack`, `TAudioIoEngine` & `TAudioRecorder` |
+| [`projects/takt-studio`](projects/takt-studio/README.md) | Polyrhythmic groovebox & Audacity-style waveform studio composed from 13 atomic Audio controls in 5 `TFrame` sub-frames + `TAudioEngine` |
+| [`projects/bedrock-chat-studio`](projects/bedrock-chat-studio/app.vbf.json) | Streaming native macOS LLM chatbot studio (`TChatView` + `TAwsBedrock`) |
 | [`projects/enterprise-ai-workflow`](projects/enterprise-ai-workflow/README.md) | `TJobQueue`, `TWorkflowGraph`, `TAgentRunner`, `TNatsBroker`, `TSmtpMailer` (port 465 implicit TLS) |
 | [`projects/analytics-search-hub`](projects/analytics-search-hub/README.md) | `TOlapEngine`, `TClickHouseConnection`, `TSearchEngine`, `TVectorIndex`, `TGeoSpatial` |
 | [`projects/aws-cloud-studio`](projects/aws-cloud-studio/README.md) | `blood-aws 1.5.0` (`TAwsCloudFront`, `TAwsElastiCache`, `TAwsLambda` Extensions + OTel) + `TOfficeDocument`, `TTemplateEngine`, `TScriptSandbox`, `TRssFeed` |
@@ -71,8 +79,8 @@ More details in **[`docs/examples.md`](docs/examples.md)**.
 
 ## Documentation
 
-- **[Component Catalog (`docs/components.md`)](docs/components.md)** — all 108 visual & non-visual components
-- **[Example Projects (`docs/examples.md`)](docs/examples.md)** — walkthrough of all 8 included `.vbf.json` demos
+- **[Component Catalog (`docs/components.md`)](docs/components.md)** — all 147 visual & non-visual components + Standalone Audio Package Reusability Guide
+- **[Example Projects (`docs/examples.md`)](docs/examples.md)** — walkthrough of all 11 included `.vbf.json` demos
 - **[Architecture (`docs/architecture.md`)](docs/architecture.md)** — workspace layout, zero-overhead opt-in codegen, and MCP parity
 - **[Vision & Roadmap (`VISION.md`)](VISION.md)** — long-term goals and epics
 

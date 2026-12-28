@@ -1,0 +1,448 @@
+namespace visual_blood_audio_dsp
+
+/// Standard biquad filter topologies (RBJ Audio EQ Cookbook / Audacity compatible).
+@derive(Copy, Eq)
+pub enum BiquadKind {
+    LowPass,
+    HighPass,
+    BandPass,
+    Notch,
+    LowShelf,
+    HighShelf,
+    Peaking,
+}
+
+/// Normalized biquad filter coefficients (`a0 = 1`).
+@derive(Copy)
+pub struct BiquadCoeffs {
+    pub b0: f64 = 1.0
+    pub b1: f64 = 0.0
+    pub b2: f64 = 0.0
+    pub a1: f64 = 0.0
+    pub a2: f64 = 0.0
+}
+
+/// Designs a biquad filter using the Robert Bristow-Johnson Audio EQ Cookbook formulas.
+pub fn BiquadCoeffs.design(
+    kind: BiquadKind,
+    sample_rate: u32,
+    freq_hz: f64,
+    q: f64,
+    gain_db: f64,
+) -> BiquadCoeffs {
+    let sr = if sample_rate == 0 { 44100.0 } else { sample_rate.to_f64() }
+    let fc = std.f64.clamp(freq_hz, 1.0, sr * 0.495)
+    let safe_q = std.f64.clamp(q, 0.05, 50.0)
+    let w0 = std.f64.TAU * fc / sr
+    let (sin_w, cos_w) = std.f64.sin_cos(w0)
+    let alpha = sin_w / (2.0 * safe_q)
+    let amp = std.f64.pow(10.0, gain_db / 40.0)
+
+    let b0 = 1.0
+    let b1 = 0.0
+    let b2 = 0.0
+    let a0 = 1.0
+    let a1 = 0.0
+    let a2 = 0.0
+
+    match kind {
+        BiquadKind.LowPass => {
+            b0 = (1.0 - cos_w) * 0.5
+            b1 = 1.0 - cos_w
+            b2 = (1.0 - cos_w) * 0.5
+            a0 = 1.0 + alpha
+            a1 = -2.0 * cos_w
+            a2 = 1.0 - alpha
+        },
+        BiquadKind.HighPass => {
+            b0 = (1.0 + cos_w) * 0.5
+            b1 = -(1.0 + cos_w)
+            b2 = (1.0 + cos_w) * 0.5
+            a0 = 1.0 + alpha
+            a1 = -2.0 * cos_w
+            a2 = 1.0 - alpha
+        },
+        BiquadKind.BandPass => {
+            b0 = alpha
+            b1 = 0.0
+            b2 = -alpha
+            a0 = 1.0 + alpha
+            a1 = -2.0 * cos_w
+            a2 = 1.0 - alpha
+        },
+        BiquadKind.Notch => {
+            b0 = 1.0
+            b1 = -2.0 * cos_w
+            b2 = 1.0
+            a0 = 1.0 + alpha
+            a1 = -2.0 * cos_w
+            a2 = 1.0 - alpha
+        },
+        BiquadKind.LowShelf => {
+            let two_sqrt_a_alpha = 2.0 * std.f64.sqrt(amp) * alpha
+            b0 = amp * ((amp + 1.0) - (amp - 1.0) * cos_w + two_sqrt_a_alpha)
+            b1 = 2.0 * amp * ((amp - 1.0) - (amp + 1.0) * cos_w)
+            b2 = amp * ((amp + 1.0) - (amp - 1.0) * cos_w - two_sqrt_a_alpha)
+            a0 = (amp + 1.0) + (amp - 1.0) * cos_w + two_sqrt_a_alpha
+            a1 = -2.0 * ((amp - 1.0) + (amp + 1.0) * cos_w)
+            a2 = (amp + 1.0) + (amp - 1.0) * cos_w - two_sqrt_a_alpha
+        },
+        BiquadKind.HighShelf => {
+            let two_sqrt_a_alpha = 2.0 * std.f64.sqrt(amp) * alpha
+            b0 = amp * ((amp + 1.0) + (amp - 1.0) * cos_w + two_sqrt_a_alpha)
+            b1 = -2.0 * amp * ((amp - 1.0) + (amp + 1.0) * cos_w)
+            b2 = amp * ((amp + 1.0) + (amp - 1.0) * cos_w - two_sqrt_a_alpha)
+            a0 = (amp + 1.0) - (amp - 1.0) * cos_w + two_sqrt_a_alpha
+            a1 = 2.0 * ((amp - 1.0) - (amp + 1.0) * cos_w)
+            a2 = (amp + 1.0) - (amp - 1.0) * cos_w - two_sqrt_a_alpha
+        },
+        BiquadKind.Peaking => {
+            b0 = 1.0 + alpha * amp
+            b1 = -2.0 * cos_w
+            b2 = 1.0 - alpha * amp
+            a0 = 1.0 + alpha / amp
+            a1 = -2.0 * cos_w
+            a2 = 1.0 - alpha / amp
+        },
+    }
+
+    let inv_a0 = if std.f64.abs(a0) < 1.0e-12 { 1.0 } else { 1.0 / a0 }
+    BiquadCoeffs {
+        b0: b0 * inv_a0,
+        b1: b1 * inv_a0,
+        b2: b2 * inv_a0,
+        a1: a1 * inv_a0,
+        a2: a2 * inv_a0,
+    }
+}
+
+/// Transposed Direct Form II biquad state (numerically stable in floating point).
+@derive(Copy)
+pub struct BiquadState {
+    pub z1: f64 = 0.0
+    pub z2: f64 = 0.0
+}
+
+pub fn BiquadState.new() -> BiquadState {
+    BiquadState { z1: 0.0, z2: 0.0 }
+}
+
+pub fn BiquadState.reset(mut st: BiquadState) {
+    st.z1 = 0.0
+    st.z2 = 0.0
+}
+
+pub fn BiquadState.process(mut st: BiquadState, c: BiquadCoeffs, x: f64) -> f64 {
+    let y = c.b0 * x + st.z1
+    st.z1 = c.b1 * x - c.a1 * y + st.z2
+    st.z2 = c.b2 * x - c.a2 * y
+    y
+}
+
+/// Applies a biquad filter offline to a mono `f32` buffer.
+pub fn apply_biquad(samples: [f32], c: BiquadCoeffs) -> Vec<f32> {
+    let n = samples.len()
+    let out = Vec.with_capacity<f32>(n)
+    let st = BiquadState.new()
+    for i in 0..n {
+        out.push(st.process(c, samples[i].to_f64()).to_f32())
+    }
+    out
+}
+
+/// Audacity-compatible Bass & Treble dual-shelving filter (250 Hz low shelf, 4 kHz high shelf).
+pub struct BassTreble {
+    pub bass_db: f64 = 0.0
+    pub treble_db: f64 = 0.0
+    pub level_db: f64 = 0.0
+    priv low_c: BiquadCoeffs
+    priv high_c: BiquadCoeffs
+    priv level_lin: f64 = 1.0
+    priv low_l: BiquadState
+    priv high_l: BiquadState
+    priv low_r: BiquadState
+    priv high_r: BiquadState
+    priv sample_rate: u32 = 44100
+}
+
+pub fn BassTreble.new(bass_db: f64, treble_db: f64, level_db: f64, sample_rate: u32) -> BassTreble {
+    let sr = if sample_rate == 0 { 44100u32 } else { sample_rate }
+    let b = std.f64.clamp(bass_db, -30.0, 30.0)
+    let t = std.f64.clamp(treble_db, -30.0, 30.0)
+    let lvl = std.f64.clamp(level_db, -30.0, 30.0)
+    BassTreble {
+        bass_db: b,
+        treble_db: t,
+        level_db: lvl,
+        low_c: BiquadCoeffs.design(BiquadKind.LowShelf, sr, 250.0, 0.7071, b),
+        high_c: BiquadCoeffs.design(BiquadKind.HighShelf, sr, 4000.0, 0.7071, t),
+        level_lin: db_to_linear(lvl),
+        low_l: BiquadState.new(),
+        high_l: BiquadState.new(),
+        low_r: BiquadState.new(),
+        high_r: BiquadState.new(),
+        sample_rate: sr,
+    }
+}
+
+pub fn BassTreble.update(mut bt: BassTreble, bass_db: f64, treble_db: f64, level_db: f64, sample_rate: u32) {
+    let sr = if sample_rate == 0 { bt.sample_rate } else { sample_rate }
+    bt.bass_db = std.f64.clamp(bass_db, -30.0, 30.0)
+    bt.treble_db = std.f64.clamp(treble_db, -30.0, 30.0)
+    bt.level_db = std.f64.clamp(level_db, -30.0, 30.0)
+    bt.sample_rate = sr
+    bt.low_c = BiquadCoeffs.design(BiquadKind.LowShelf, sr, 250.0, 0.7071, bt.bass_db)
+    bt.high_c = BiquadCoeffs.design(BiquadKind.HighShelf, sr, 4000.0, 0.7071, bt.treble_db)
+    bt.level_lin = db_to_linear(bt.level_db)
+}
+
+pub fn BassTreble.process_stereo(mut bt: BassTreble, mut left: [f32], mut right: [f32]) {
+    let n = std.num.min(left.len(), right.len())
+    for i in 0..n {
+        let yl = bt.high_l.process(bt.high_c, bt.low_l.process(bt.low_c, left[i].to_f64())) * bt.level_lin
+        let yr = bt.high_r.process(bt.high_c, bt.low_r.process(bt.low_c, right[i].to_f64())) * bt.level_lin
+        left[i] = yl.to_f32()
+        right[i] = yr.to_f32()
+    }
+}
+
+/// Applies Bass & Treble offline to a mono `f32` buffer.
+pub fn apply_bass_treble(
+    samples: [f32],
+    bass_db: f64,
+    treble_db: f64,
+    level_db: f64,
+    sample_rate: u32,
+) -> Vec<f32> {
+    let bt = BassTreble.new(bass_db, treble_db, level_db, sample_rate)
+    let n = samples.len()
+    let out = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        let y = bt.high_l.process(bt.high_c, bt.low_l.process(bt.low_c, samples[i].to_f64())) * bt.level_lin
+        out.push(y.to_f32())
+    }
+    out
+}
+
+/// Standard 10-band ISO octave center frequencies (31.25 Hz .. 16 kHz).
+pub const GRAPHIC_EQ_FREQS: [f64; 10] = [
+    31.25, 62.5, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
+]
+
+/// 10-band ISO octave Graphic Equalizer (peaking biquad bank).
+pub struct GraphicEq {
+    pub gains_db: [f64; 10] = [0.0; 10]
+    priv coeffs: [BiquadCoeffs; 10]
+    priv state_l: [BiquadState; 10]
+    priv state_r: [BiquadState; 10]
+    priv sample_rate: u32 = 44100
+}
+
+pub fn GraphicEq.new(gains_db: [f64; 10], sample_rate: u32) -> GraphicEq {
+    let sr = if sample_rate == 0 { 44100u32 } else { sample_rate }
+    let coeffs: [BiquadCoeffs; 10] = [BiquadCoeffs {}; 10]
+    let clamped: [f64; 10] = [0.0; 10]
+    for b in 0..10u64 {
+        let g = std.f64.clamp(gains_db[b], -24.0, 24.0)
+        clamped[b] = g
+        coeffs[b] = BiquadCoeffs.design(BiquadKind.Peaking, sr, GRAPHIC_EQ_FREQS[b], 1.4142, g)
+    }
+    GraphicEq {
+        gains_db: clamped,
+        coeffs: coeffs,
+        state_l: [BiquadState.new(); 10],
+        state_r: [BiquadState.new(); 10],
+        sample_rate: sr,
+    }
+}
+
+pub fn GraphicEq.update(mut eq: GraphicEq, gains_db: [f64; 10], sample_rate: u32) {
+    let sr = if sample_rate == 0 { eq.sample_rate } else { sample_rate }
+    eq.sample_rate = sr
+    for b in 0..10u64 {
+        let g = std.f64.clamp(gains_db[b], -24.0, 24.0)
+        eq.gains_db[b] = g
+        eq.coeffs[b] = BiquadCoeffs.design(BiquadKind.Peaking, sr, GRAPHIC_EQ_FREQS[b], 1.4142, g)
+    }
+}
+
+pub fn GraphicEq.process_stereo(mut eq: GraphicEq, mut left: [f32], mut right: [f32]) {
+    let n = std.num.min(left.len(), right.len())
+    for i in 0..n {
+        let xl = left[i].to_f64()
+        let xr = right[i].to_f64()
+        for b in 0..10u64 {
+            if std.f64.abs(eq.gains_db[b]) > 1.0e-4 {
+                xl = eq.state_l[b].process(eq.coeffs[b], xl)
+                xr = eq.state_r[b].process(eq.coeffs[b], xr)
+            }
+        }
+        left[i] = xl.to_f32()
+        right[i] = xr.to_f32()
+    }
+}
+
+/// Applies the 10-band ISO Graphic EQ offline to a mono `f32` buffer.
+pub fn apply_graphic_eq(samples: [f32], gains_db: [f64; 10], sample_rate: u32) -> Vec<f32> {
+    let eq = GraphicEq.new(gains_db, sample_rate)
+    let n = samples.len()
+    let out = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        let x = samples[i].to_f64()
+        for b in 0..10u64 {
+            if std.f64.abs(eq.gains_db[b]) > 1.0e-4 {
+                x = eq.state_l[b].process(eq.coeffs[b], x)
+            }
+        }
+        out.push(x.to_f32())
+    }
+    out
+}
+
+/// Single control point `(freq_hz, gain_db)` for Audacity-style Filter Curve EQ.
+@derive(Copy)
+pub struct EqPoint {
+    pub freq_hz: f64 = 1000.0
+    pub gain_db: f64 = 0.0
+}
+
+/// Multi-point frequency-domain equalizer using Hann-windowed 75% overlap-add FFT.
+pub struct FilterCurveEq {
+    pub points: Vec<EqPoint>
+    pub fft_size: u64 = 2048
+}
+
+pub fn FilterCurveEq.new(move points: Vec<EqPoint>, fft_size: u64) -> FilterCurveEq {
+    let sz = next_pow2(if fft_size < 64 { 64u64 } else { fft_size })
+    FilterCurveEq { points: points, fft_size: sz }
+}
+
+priv fn sort_eq_points(points: [EqPoint]) -> Vec<EqPoint> {
+    let sorted = Vec.with_capacity<EqPoint>(points.len())
+    for i in 0..points.len() {
+        sorted.push(points[i])
+    }
+    // Simple insertion sort (point counts are typically 2..64)
+    for i in 1..sorted.len() {
+        let key = sorted[i]
+        let j = i
+        while j > 0 && sorted[j - 1].freq_hz > key.freq_hz {
+            sorted[j] = sorted[j - 1]
+            j = j - 1
+        }
+        sorted[j] = key
+    }
+    sorted
+}
+
+/// Evaluates an interpolated multi-point EQ curve in log-frequency space.
+pub fn eval_eq_curve_db(sorted_points: [EqPoint], freq_hz: f64) -> f64 {
+    let m = sorted_points.len()
+    if m == 0 {
+        return 0.0
+    }
+    if m == 1 || freq_hz <= sorted_points[0].freq_hz {
+        return sorted_points[0].gain_db
+    }
+    if freq_hz >= sorted_points[m - 1].freq_hz {
+        return sorted_points[m - 1].gain_db
+    }
+    let f = std.f64.max(freq_hz, 1.0)
+    for i in 0..(m - 1) {
+        let p0 = sorted_points[i]
+        let p1 = sorted_points[i + 1]
+        if freq_hz >= p0.freq_hz && freq_hz <= p1.freq_hz {
+            let f0 = std.f64.max(p0.freq_hz, 1.0)
+            let f1 = std.f64.max(p1.freq_hz, f0 + 1.0e-6)
+            let t = (std.f64.ln(f) - std.f64.ln(f0)) / (std.f64.ln(f1) - std.f64.ln(f0))
+            return p0.gain_db + (p1.gain_db - p0.gain_db) * std.f64.clamp(t, 0.0, 1.0)
+        }
+    }
+    sorted_points[m - 1].gain_db
+}
+
+/// Applies an arbitrary interpolated frequency curve EQ via 75% overlap-add STFT.
+pub fn apply_filter_curve_eq(
+    samples: [f32],
+    points: [EqPoint],
+    sample_rate: u32,
+    fft_size: u64,
+) -> Vec<f32> {
+    let n = samples.len()
+    if n == 0 {
+        return Vec.new<f32>()
+    }
+    if points.len() == 0 {
+        let copy = Vec.with_capacity<f32>(n)
+        for i in 0..n {
+            copy.push(samples[i])
+        }
+        return copy
+    }
+
+    let sr = if sample_rate == 0 { 44100u32 } else { sample_rate }
+    let sz = next_pow2(if fft_size < 64 { 64u64 } else { fft_size })
+    let hop = if sz / 4 == 0 { 1u64 } else { sz / 4 }
+    let half = sz / 2
+    let sorted = sort_eq_points(points)
+
+    let bin_gains = Vec.with_capacity<f64>(half + 1)
+    let bin_hz = sr.to_f64() / sz.to_f64()
+    for k in 0..(half + 1) {
+        let db = eval_eq_curve_db(sorted, k.to_f64() * bin_hz)
+        bin_gains.push(db_to_linear(std.f64.clamp(db, -60.0, 36.0)))
+    }
+
+    let win = generate_window(WindowKind.Hann, sz)
+    let out_accum = Vec.filled<f64>(n, 0.0)
+    let out_norm = Vec.filled<f64>(n, 0.0)
+    let buf = Vec.filled<Complex>(sz, Complex.zero())
+
+    // Pad frames before start and after end so edges have full COLA coverage
+    let total_padded = n + sz
+    let frame_pos: u64 = 0
+    while frame_pos < total_padded {
+        for i in 0..sz {
+            let signed_pos = frame_pos + i
+            let s = if signed_pos >= half && signed_pos - half < n {
+                samples[signed_pos - half].to_f64()
+            } else {
+                0.0
+            }
+            buf[i] = Complex { re: s * win[i], im: 0.0 }
+        }
+        fft_in_place(mut buf, false)
+
+        buf[0] = buf[0].scale(bin_gains[0])
+        buf[half] = buf[half].scale(bin_gains[half])
+        for k in 1..half {
+            let g = bin_gains[k]
+            buf[k] = buf[k].scale(g)
+            buf[sz - k] = buf[sz - k].scale(g)
+        }
+
+        fft_in_place(mut buf, true)
+
+        for i in 0..sz {
+            let signed_pos = frame_pos + i
+            if signed_pos >= half && signed_pos - half < n {
+                let idx = signed_pos - half
+                let w = win[i]
+                out_accum[idx] = out_accum[idx] + buf[i].re * w
+                out_norm[idx] = out_norm[idx] + w * w
+            }
+        }
+        frame_pos = frame_pos + hop
+    }
+
+    let out = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        let denom = if out_norm[i] > 1.0e-9 { out_norm[i] } else { 1.0 }
+        out.push((out_accum[i] / denom).to_f32())
+    }
+    out
+}
+
+pub fn FilterCurveEq.process(eq: FilterCurveEq, samples: [f32], sample_rate: u32) -> Vec<f32> {
+    apply_filter_curve_eq(samples, eq.points, sample_rate, eq.fft_size)
+}

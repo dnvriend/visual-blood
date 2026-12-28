@@ -1,0 +1,307 @@
+namespace visual_blood_audio_dsp
+
+/// Spectral noise floor profile captured in Pass 1 of Audacity-style 2-pass Noise Reduction.
+pub struct NoiseProfile {
+    pub fft_size: u64 = 2048
+    pub sample_rate: u32 = 44100
+    pub mean_power: Vec<f64>
+    pub peak_power: Vec<f64>
+}
+
+/// Pass 1 of Noise Reduction: analyzes a noise-only selection and records per-bin spectral statistics.
+pub fn capture_noise_profile(
+    noise_samples: [f32],
+    fft_size: u64,
+    sample_rate: u32,
+) -> NoiseProfile {
+    let sr = if sample_rate == 0 { 44100u32 } else { sample_rate }
+    let sz = next_pow2(if fft_size < 64 { 64u64 } else { fft_size })
+    let bins = sz / 2 + 1
+    let mean_pow = Vec.filled<f64>(bins, 0.0)
+    let peak_pow = Vec.filled<f64>(bins, 0.0)
+
+    let n = noise_samples.len()
+    if n == 0 {
+        return NoiseProfile {
+            fft_size: sz,
+            sample_rate: sr,
+            mean_power: mean_pow,
+            peak_power: peak_pow,
+        }
+    }
+
+    let hop = if sz / 4 == 0 { 1u64 } else { sz / 4 }
+    let win = generate_window(WindowKind.Hann, sz)
+    let buf = Vec.filled<Complex>(sz, Complex.zero())
+    let frames: u64 = 0
+    let pos: u64 = 0
+
+    while pos < n {
+        for i in 0..sz {
+            let idx = pos + i
+            let s = if idx < n { noise_samples[idx].to_f64() } else { 0.0 }
+            buf[i] = Complex { re: s * win[i], im: 0.0 }
+        }
+        fft_in_place(mut buf, false)
+        for k in 0..bins {
+            let p = buf[k].mag_sq()
+            mean_pow[k] = mean_pow[k] + p
+            if p > peak_pow[k] {
+                peak_pow[k] = p
+            }
+        }
+        frames = frames + 1
+        if pos + sz >= n {
+            break
+        }
+        pos = pos + hop
+    }
+
+    if frames > 0 {
+        let inv = 1.0 / frames.to_f64()
+        for k in 0..bins {
+            mean_pow[k] = mean_pow[k] * inv
+        }
+    }
+
+    NoiseProfile {
+        fft_size: sz,
+        sample_rate: sr,
+        mean_power: mean_pow,
+        peak_power: peak_pow,
+    }
+}
+
+/// Pass 2 of Noise Reduction: attenuates spectral bins matching `profile` using 75% overlap-add STFT
+/// with temporal attack/release smoothing and frequency-bin smoothing.
+/// - `reduction_db`: maximum attenuation in dB (e.g. `12.0` to `24.0`).
+/// - `sensitivity`: threshold boost in dB above the noise mean (Audacity default `6.0`).
+pub fn reduce_noise(
+    samples: [f32],
+    profile: NoiseProfile,
+    reduction_db: f64,
+    sensitivity: f64,
+) -> Vec<f32> {
+    let n = samples.len()
+    if n == 0 {
+        return Vec.new<f32>()
+    }
+    let sz = next_pow2(if profile.fft_size < 64 { 64u64 } else { profile.fft_size })
+    let half = sz / 2
+    let bins = half + 1
+    if profile.mean_power.len() < bins {
+        let copy = Vec.with_capacity<f32>(n)
+        for i in 0..n {
+            copy.push(samples[i])
+        }
+        return copy
+    }
+
+    let hop = if sz / 4 == 0 { 1u64 } else { sz / 4 }
+    let win = generate_window(WindowKind.Hann, sz)
+    let floor_gain = db_to_linear(-std.f64.abs(std.f64.clamp(reduction_db, 0.0, 48.0)))
+    let sens_mult = std.f64.pow(10.0, std.f64.clamp(sensitivity, -6.0, 30.0) / 10.0)
+
+    let out_accum = Vec.filled<f64>(n, 0.0)
+    let out_norm = Vec.filled<f64>(n, 0.0)
+    let buf = Vec.filled<Complex>(sz, Complex.zero())
+    let prev_gain = Vec.filled<f64>(bins, 1.0)
+    let raw_gain = Vec.filled<f64>(bins, 1.0)
+    let smooth_gain = Vec.filled<f64>(bins, 1.0)
+
+    let total_padded = n + sz
+    let frame_pos: u64 = 0
+
+    while frame_pos < total_padded {
+        for i in 0..sz {
+            let signed_pos = frame_pos + i
+            let s = if signed_pos >= half && signed_pos - half < n {
+                samples[signed_pos - half].to_f64()
+            } else {
+                0.0
+            }
+            buf[i] = Complex { re: s * win[i], im: 0.0 }
+        }
+        fft_in_place(mut buf, false)
+
+        // 1. Per-bin spectral gate / Wiener-like soft gain + temporal smoothing
+        for k in 0..bins {
+            let p = buf[k].mag_sq()
+            let noise_thr = profile.mean_power[k] * sens_mult
+            let target = if noise_thr <= 1.0e-18 {
+                1.0
+            } else if p <= noise_thr {
+                floor_gain
+            } else {
+                // Smooth Wiener-style transition above noise floor
+                let ratio = (p - noise_thr) / p
+                let g = floor_gain + (1.0 - floor_gain) * std.f64.sqrt(ratio)
+                std.f64.clamp(g, floor_gain, 1.0)
+            }
+            // Fast attack (0.35), gentle release (0.65) across hops to reduce musical noise
+            let sm = if target > prev_gain[k] {
+                0.35 * prev_gain[k] + 0.65 * target
+            } else {
+                0.65 * prev_gain[k] + 0.35 * target
+            }
+            prev_gain[k] = sm
+            raw_gain[k] = sm
+        }
+
+        // 2. 3-bin frequency smoothing (geometric/weighted blend to avoid isolated chirp artifacts)
+        for k in 0..bins {
+            let g_left = if k > 0 { raw_gain[k - 1] } else { raw_gain[k] }
+            let g_mid = raw_gain[k]
+            let g_right = if k + 1 < bins { raw_gain[k + 1] } else { raw_gain[k] }
+            smooth_gain[k] = 0.2 * g_left + 0.6 * g_mid + 0.2 * g_right
+        }
+
+        // 3. Apply conjugate-symmetric real gain to spectrum
+        buf[0] = buf[0].scale(smooth_gain[0])
+        buf[half] = buf[half].scale(smooth_gain[half])
+        for k in 1..half {
+            let g = smooth_gain[k]
+            buf[k] = buf[k].scale(g)
+            buf[sz - k] = buf[sz - k].scale(g)
+        }
+
+        fft_in_place(mut buf, true)
+
+        for i in 0..sz {
+            let signed_pos = frame_pos + i
+            if signed_pos >= half && signed_pos - half < n {
+                let idx = signed_pos - half
+                let w = win[i]
+                out_accum[idx] = out_accum[idx] + buf[i].re * w
+                out_norm[idx] = out_norm[idx] + w * w
+            }
+        }
+        frame_pos = frame_pos + hop
+    }
+
+    let out = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        let denom = if out_norm[i] > 1.0e-9 { out_norm[i] } else { 1.0 }
+        out.push((out_accum[i] / denom).to_f32())
+    }
+    out
+}
+
+/// Detects narrow impulse clicks/pops and repairs them by smooth interpolation from neighbors.
+/// - `threshold`: Audacity-style sensitivity in `0.0..=900.0` (default `200.0`; lower catches smaller clicks).
+/// - `max_spike_width`: maximum width of a click in samples (typically `1..=40`).
+pub fn click_removal(samples: [f32], threshold: f64, max_spike_width: u64) -> Vec<f32> {
+    let n = samples.len()
+    let out = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        out.push(samples[i])
+    }
+    if n < 8 {
+        return out
+    }
+    let max_w = if max_spike_width == 0 { 1u64 } else if max_spike_width > 64 { 64u64 } else { max_spike_width }
+    // Map Audacity threshold (0..900) to local RMS multiplier (~1.5x .. 10.5x)
+    let mult = 1.5 + std.f64.clamp(threshold, 0.0, 900.0) / 100.0
+    let win_half: u64 = 32
+
+    // Compute local baseline RMS using sliding sum of squares
+    let i: u64 = 1
+    while i + 1 < n {
+        let lo = if i > win_half { i - win_half } else { 0u64 }
+        let hi = if i + win_half < n { i + win_half } else { n }
+        let sum_sq = 0.0
+        let cnt: u64 = 0
+        for j in lo..hi {
+            // Exclude immediate neighborhood around candidate spike
+            let dist = if j >= i { j - i } else { i - j }
+            if dist > max_w {
+                let s = out[j].to_f64()
+                sum_sq = sum_sq + s * s
+                cnt = cnt + 1
+            }
+        }
+        let local_rms = if cnt > 0 { std.f64.sqrt(sum_sq / cnt.to_f64()) } else { 0.0 }
+        let spike_thr = std.f64.max(local_rms * mult, 0.05)
+
+        if std.f64.abs(out[i].to_f64()) > spike_thr {
+            let start = i
+            let end = i + 1
+            while end < n && (end - start) <= max_w && std.f64.abs(out[end].to_f64()) > spike_thr {
+                end = end + 1
+            }
+            let width = end - start
+            if width <= max_w && start > 0 && end < n {
+                let y0 = out[start - 1].to_f64()
+                let y1 = out[end].to_f64()
+                let span = (width + 1).to_f64()
+                for k in 0..width {
+                    let frac = (k + 1).to_f64() / span
+                    out[start + k] = (y0 + (y1 - y0) * frac).to_f32()
+                }
+            }
+            i = end
+        } else {
+            i = i + 1
+        }
+    }
+
+    out
+}
+
+/// Shortens silent spans longer than `min_duration_ms` down to `truncate_to_ms` with smooth crossfading.
+pub fn truncate_silence(
+    samples: [f32],
+    sample_rate: u32,
+    threshold_db: f64,
+    min_duration_ms: f64,
+    truncate_to_ms: f64,
+) -> Vec<f32> {
+    let n = samples.len()
+    if n == 0 {
+        return Vec.new<f32>()
+    }
+    let sr = if sample_rate == 0 { 44100u32 } else { sample_rate }
+    let silences = find_silences(samples, sr, threshold_db, min_duration_ms)
+    if silences.len() == 0 {
+        let copy = Vec.with_capacity<f32>(n)
+        for i in 0..n {
+            copy.push(samples[i])
+        }
+        return copy
+    }
+
+    let keep_samples = std.f64.round(std.f64.max(truncate_to_ms, 0.0) * sr.to_f64() / 1000.0).to_u64()
+    let out = Vec.with_capacity<f32>(n)
+    let cursor: u64 = 0
+
+    for si in 0..silences.len() {
+        let reg = silences[si]
+        // Copy non-silent audio before this silence
+        for i in cursor..reg.start_sample {
+            out.push(samples[i])
+        }
+        let sil_len = reg.end_sample - reg.start_sample
+        if sil_len <= keep_samples {
+            for i in reg.start_sample..reg.end_sample {
+                out.push(samples[i])
+            }
+        } else if keep_samples > 0 {
+            let half_a = keep_samples / 2
+            let half_b = keep_samples - half_a
+            for k in 0..half_a {
+                out.push(samples[reg.start_sample + k])
+            }
+            let tail_start = reg.end_sample - half_b
+            for k in 0..half_b {
+                out.push(samples[tail_start + k])
+            }
+        }
+        cursor = reg.end_sample
+    }
+
+    // Copy remaining trailing audio
+    for i in cursor..n {
+        out.push(samples[i])
+    }
+    out
+}

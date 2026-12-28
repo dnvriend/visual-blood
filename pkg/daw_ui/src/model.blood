@@ -1,0 +1,646 @@
+namespace visual_blood_daw_ui
+
+pub const SPECTRUM_BINS: i64 = 64
+pub const MIN_PX_PER_SEC: i64 = 20
+pub const MAX_PX_PER_SEC: i64 = 480
+
+@derive(Copy, Eq)
+pub enum EditTool {
+    Select
+    Envelope
+    Draw
+    Zoom
+    Multi
+}
+
+@derive(Copy, Eq)
+pub enum TrackDisplayMode {
+    Waveform
+    Spectrogram
+    Split
+}
+
+@derive(Copy, Eq)
+pub enum RulerMode {
+    Time
+    Beats
+}
+
+@derive(Copy, Eq)
+pub enum ColorScheme {
+    Roseus
+    Classic
+    Grayscale
+}
+
+@derive(Eq)
+pub struct DawClipView {
+    pub id: i64 = 0
+    pub title: str = "Clip"
+    pub start_ms: i64 = 0
+    pub dur_ms: i64 = 4000
+    pub fade_in_ms: i64 = 0
+    pub fade_out_ms: i64 = 0
+    pub gain_db: i64 = 0
+    pub color_idx: i64 = 0
+    pub peaks_min: Vec<i64> = []
+    pub peaks_max: Vec<i64> = []
+    pub peaks_rms: Vec<i64> = []
+    pub envelope_pts: Vec<(i64, i64)> = []
+    pub spec_cols: Vec<Vec<i64>> = []
+}
+
+@derive(Eq)
+pub struct DawLabelView {
+    pub id: i64 = 0
+    pub text: str = "Marker"
+    pub start_ms: i64 = 0
+    pub end_ms: i64 = 0
+}
+
+@derive(Eq)
+pub struct DawTrackView {
+    pub id: i64 = 0
+    pub title: str = "Audio 1"
+    pub is_stereo: bool = false
+    pub is_label: bool = false
+    pub mute: bool = false
+    pub solo: bool = false
+    pub armed: bool = false
+    pub gain_db_x10: i64 = 0
+    pub pan: i64 = 0
+    pub height_px: i64 = 112
+    pub view_mode: TrackDisplayMode = TrackDisplayMode.Waveform
+    pub clips: Vec<DawClipView> = []
+    pub labels: Vec<DawLabelView> = []
+    pub fx_count: i64 = 0
+}
+
+pub struct DawFxSlotView {
+    pub id: i64 = 0
+    pub name: str = "Effect"
+    pub category: str = "Dynamics"
+    pub enabled: bool = true
+    pub params: Vec<(str, i64, i64, i64, str)> = []
+}
+
+/// Responsive pixel layout for all 7 atomic DAW widgets and the composite workbench.
+@derive(Eq)
+pub struct DawLayout {
+    pub total_w: i64
+    pub total_h: i64
+    pub transport_h: i64
+    pub meter_h: i64
+    pub header_rail_w: i64
+    pub timeline_w: i64
+    pub timeline_h: i64
+    pub ruler_h: i64
+    pub bottom_h: i64
+    pub fx_rack_w: i64
+    pub spectrum_w: i64
+    pub history_w: i64
+    pub status_h: i64
+}
+
+pub struct DawState {
+    pub tracks: Vec<DawTrackView> = []
+    pub selected_track: i64 = 0
+    pub selected_clip_id: i64 = 1
+    pub tool: EditTool = EditTool.Select
+    pub ruler_mode: RulerMode = RulerMode.Time
+    pub color_scheme: ColorScheme = ColorScheme.Roseus
+    pub bpm: i64 = 120
+    pub snap_enabled: bool = true
+    pub playing: bool = false
+    pub paused: bool = false
+    pub recording: bool = false
+    pub looping: bool = false
+    pub playhead_ms: i64 = 0
+    pub loop_start_ms: i64 = 0
+    pub loop_end_ms: i64 = 8000
+    pub sel_start_ms: i64 = -1
+    pub sel_end_ms: i64 = -1
+    pub sel_low_hz: i64 = 0
+    pub sel_high_hz: i64 = 0
+    pub scroll_ms: i64 = 0
+    pub px_per_sec: i64 = 80
+    pub play_peak_l: i64 = -600
+    pub play_peak_r: i64 = -600
+    pub play_hold_l: i64 = -600
+    pub play_hold_r: i64 = -600
+    pub rec_peak_l: i64 = -600
+    pub rec_peak_r: i64 = -600
+    pub rec_hold_l: i64 = -600
+    pub rec_hold_r: i64 = -600
+    pub input_monitor: bool = true
+    pub fx_slots: Vec<DawFxSlotView> = []
+    pub selected_fx_idx: i64 = 0
+    pub spectrum_db: Vec<i64> = []
+    pub spectrum_hover_bin: i64 = -1
+    pub undo_labels: Vec<str> = []
+    pub undo_cursor: i64 = 0
+    pub viewport_w: i64 = 1280
+    pub viewport_h: i64 = 800
+    pub status_msg: str = "Ready · Space Play/Stop, R Record, 1-5 Tools, ⌘I Split, ⌘Z Undo, B Label"
+    pub dirty: bool = false
+    pub pending_action: str = ""
+    // Interactive drag tracking
+    pub drag_mode: i64 = 0
+    pub drag_track_idx: i64 = -1
+    pub drag_clip_id: i64 = -1
+    pub drag_sub_idx: i64 = -1
+    pub drag_anchor_ms: i64 = 0
+    pub drag_orig_ms: i64 = 0
+    pub next_clip_id: i64 = 100
+    pub next_label_id: i64 = 100
+}
+
+pub fn color_scheme_name(scheme: ColorScheme) -> str {
+    match scheme {
+        .Roseus => "roseus",
+        .Classic => "classic",
+        .Grayscale => "grayscale",
+    }
+}
+
+pub fn edit_tool_name(tool: EditTool) -> str {
+    match tool {
+        .Select => "Select",
+        .Envelope => "Envelope",
+        .Draw => "Draw",
+        .Zoom => "Zoom",
+        .Multi => "Multi",
+    }
+}
+
+/// Native `BSKDrawView` cursor token matching the active Audacity edit tool.
+pub fn cursor_for_tool(tool: EditTool) -> str {
+    match tool {
+        .Select => "ibeam",
+        .Envelope => "resize_ns",
+        .Draw => "crosshair",
+        .Zoom => "crosshair",
+        .Multi => "arrow",
+    }
+}
+
+pub fn track_display_mode_name(mode: TrackDisplayMode) -> str {
+    match mode {
+        .Waveform => "WAVE",
+        .Spectrogram => "SPEC",
+        .Split => "SPLIT",
+    }
+}
+
+pub fn track_display_mode_next(mode: TrackDisplayMode) -> TrackDisplayMode {
+    match mode {
+        .Waveform => .Spectrogram,
+        .Spectrogram => .Split,
+        .Split => .Waveform,
+    }
+}
+
+/// Compute responsive pixel geometry for all atomic DAW widgets from `viewport_w` and `viewport_h`.
+pub fn compute_daw_layout(s: DawState) -> DawLayout {
+    let total_w = clamp_i64(s.viewport_w, 960, 4096)
+    let total_h = clamp_i64(s.viewport_h, 600, 2400)
+
+    let transport_h = if total_h >= 960 { 56 } else { 50 }
+    let meter_h = if total_h >= 960 { 58 } else { 52 }
+    let status_h: i64 = 24
+    let bottom_h = clamp_i64((total_h * 25) / 100, 176, 260)
+
+    let raw_tl_h = total_h - transport_h - meter_h - bottom_h - status_h
+    let timeline_h = if raw_tl_h < 260 { 260 } else { raw_tl_h }
+    let ruler_h: i64 = 28
+
+    let header_rail_w = clamp_i64((total_w * 18) / 100, 200, 268)
+    let timeline_w = max_i64(total_w - header_rail_w, 560)
+
+    let fx_rack_w = clamp_i64((total_w * 34) / 100, 310, 520)
+    let history_w = clamp_i64((total_w * 24) / 100, 220, 360)
+    let spectrum_w = max_i64(total_w - fx_rack_w - history_w, 300)
+
+    DawLayout {
+        total_w,
+        total_h,
+        transport_h,
+        meter_h,
+        header_rail_w,
+        timeline_w,
+        timeline_h,
+        ruler_h,
+        bottom_h,
+        fx_rack_w,
+        spectrum_w,
+        history_w,
+        status_h,
+    }
+}
+
+/// Update live viewport dimensions. Returns `true` if changed.
+pub fn set_daw_viewport(mut s: DawState, w: i64, h: i64) -> bool {
+    let nw = clamp_i64(w, 960, 4096)
+    let nh = clamp_i64(h, 600, 2400)
+    if nw == s.viewport_w && nh == s.viewport_h {
+        return false
+    }
+    s.viewport_w = nw
+    s.viewport_h = nh
+    true
+}
+
+/// Push an undo history checkpoint label cleanly (truncating any redo tail).
+pub fn push_undo_label(mut s: DawState, label: str) {
+    let next_list: Vec<str> = []
+    let keep = clamp_i64(s.undo_cursor + 1, 0, s.undo_labels.len().to_i64())
+    let i: i64 = 0
+    while i < keep {
+        next_list.push(s.undo_labels[i.to_u64()].clone())
+        i = i + 1
+    }
+    next_list.push(label.clone())
+    s.undo_labels = next_list
+    s.undo_cursor = s.undo_labels.len().to_i64() - 1
+    s.dirty = true
+}
+
+/// Convert timeline milliseconds to local X coordinate inside `TWaveformTimeline`.
+pub fn ms_to_x(s: DawState, ms: i64) -> i64 {
+    let pps = clamp_i64(s.px_per_sec, MIN_PX_PER_SEC, MAX_PX_PER_SEC)
+    ((ms - s.scroll_ms) * pps) / 1000
+}
+
+/// Convert local X coordinate inside `TWaveformTimeline` to timeline milliseconds (>= 0).
+pub fn x_to_ms(s: DawState, x: i64) -> i64 {
+    let pps = clamp_i64(s.px_per_sec, MIN_PX_PER_SEC, MAX_PX_PER_SEC)
+    let raw = s.scroll_ms + (x * 1000) / pps
+    if raw < 0 { 0 } else { raw }
+}
+
+/// Snap a millisecond timestamp to grid when `s.snap_enabled` is true.
+pub fn snap_ms(s: DawState, ms: i64) -> i64 {
+    if !s.snap_enabled { return max_i64(0, ms) }
+    let grid: i64 = match s.ruler_mode {
+        .Time => if s.px_per_sec >= 160 { 100 } else if s.px_per_sec >= 70 { 250 } else { 500 },
+        .Beats => {
+            let bpm = clamp_i64(s.bpm, 40, 240)
+            let beat_ms = 60000 / bpm
+            max_i64(50, beat_ms / 2)
+        },
+    }
+    let snapped = ((ms + grid / 2) / grid) * grid
+    max_i64(0, snapped)
+}
+
+/// Compute vertical Y offset of track `idx` inside the track lanes (below ruler).
+pub fn track_y_offset(s: DawState, idx: i64) -> i64 {
+    let lo = compute_daw_layout(s)
+    let y = lo.ruler_h
+    let i: i64 = 0
+    while i < idx && i < s.tracks.len().to_i64() {
+        y = y + clamp_i64(s.tracks[i.to_u64()].height_px, 44, 240)
+        i = i + 1
+    }
+    y
+}
+
+/// Hit-test which track index contains local `y` (or `-1` if in ruler or below last track).
+pub fn track_at_y(s: DawState, y: i64) -> i64 {
+    let lo = compute_daw_layout(s)
+    if y < lo.ruler_h { return -1 }
+    let cur_y = lo.ruler_h
+    let i: i64 = 0
+    while i < s.tracks.len().to_i64() {
+        let h = clamp_i64(s.tracks[i.to_u64()].height_px, 44, 240)
+        if y >= cur_y && y < cur_y + h {
+            return i
+        }
+        cur_y = cur_y + h
+        i = i + 1
+    }
+    -1
+}
+
+/// Deterministic realistic voice/music peak + RMS arrays (values in `-1000..=1000` / `0..=1000`).
+priv fn synth_clip_peaks(count: i64, seed: i64, style: i64) -> (Vec<i64>, Vec<i64>, Vec<i64>) {
+    let mins: Vec<i64> = []
+    let maxs: Vec<i64> = []
+    let rms: Vec<i64> = []
+    let i: i64 = 0
+    while i < count {
+        let p1 = ((i * 7 + seed * 13) % 31)
+        let p2 = ((i * 19 + seed * 5) % 23)
+        let phrase = if style == 0 {
+            // Spoken voice syllables with natural pauses
+            let syl = (i + seed) % 14
+            if syl == 0 || syl == 13 { 90 } else if syl < 4 { 420 + syl * 120 } else if syl < 10 { 760 - (syl - 4) * 55 } else { 320 }
+        } else if style == 1 {
+            // Steady stereo music bed with rhythmic kick pulses
+            let beat = i % 8
+            if beat == 0 { 880 } else if beat == 4 { 740 } else { 520 + (beat * 35) % 180 }
+        } else {
+            // Ambient swell / whoosh
+            let mid = count / 2
+            let dist = abs_i64(i - mid)
+            let env = max_i64(140, 820 - (dist * 650) / max_i64(1, mid))
+            env
+        }
+        let jitter = (p1 * 11 + p2 * 7) % 180
+        let pos = clamp_i64((phrase * (840 + jitter)) / 1000, 60, 960)
+        let asym = ((p2 * 9) % 120) - 60
+        let neg = clamp_i64(pos + asym, 50, 960)
+        let r = clamp_i64((pos * 62) / 100, 35, 760)
+        mins.push(-neg)
+        maxs.push(pos)
+        rms.push(r)
+        i = i + 1
+    }
+    (mins, maxs, rms)
+}
+
+/// Deterministic 2D spectrogram columns (`cols` x `rows` bins, each `0..=255`).
+priv fn synth_spec_cols(cols: i64, rows: i64, seed: i64) -> Vec<Vec<i64>> {
+    let out: Vec<Vec<i64>> = []
+    let c: i64 = 0
+    while c < cols {
+        let col: Vec<i64> = []
+        let r: i64 = 0
+        while r < rows {
+            let fund = (c * 3 + seed * 5) % rows
+            let d1 = abs_i64(r - (rows / 5))
+            let d2 = abs_i64(r - ((rows * 2) / 5 + (fund % 4)))
+            let d3 = abs_i64(r - ((rows * 7) / 10))
+            let e1 = max_i64(0, 220 - d1 * 38)
+            let e2 = max_i64(0, 190 - d2 * 42)
+            let e3 = max_i64(0, 145 - d3 * 45)
+            let floor = 18 + ((c * 17 + r * 29 + seed * 11) % 28)
+            let v = clamp_i64(max_i64(max_i64(e1, e2), e3) + floor, 0, 255)
+            col.push(v)
+            r = r + 1
+        }
+        out.push(col)
+        c = c + 1
+    }
+    out
+}
+
+/// Deterministic 64-bin log-frequency spectrum curve (`-90..=0 dB`).
+pub fn synth_spectrum_curve(phase: i64, boost_db: i64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let i: i64 = 0
+    while i < SPECTRUM_BINS {
+        // Pink-noise tilt with vocal formant peaks around bins 14, 26, 40
+        let base = -22 - (i * 52) / SPECTRUM_BINS
+        let f1 = max_i64(0, 18 - abs_i64(i - 14) * 3)
+        let f2 = max_i64(0, 15 - abs_i64(i - 26) * 2)
+        let f3 = max_i64(0, 11 - abs_i64(i - 40) * 2)
+        let ripple = (((i * 11 + phase * 7) % 13) - 6)
+        let val = clamp_i64(base + f1 + f2 + f3 + ripple + boost_db, -90, -1)
+        out.push(val)
+        i = i + 1
+    }
+    out
+}
+
+/// Build a crisp, populated multi-track podcast & music production project for standalone IDE previews.
+pub fn default_daw_state() -> DawState {
+    let (v1_min, v1_max, v1_rms) = synth_clip_peaks(72, 1, 0)
+    let (v2_min, v2_max, v2_rms) = synth_clip_peaks(96, 4, 0)
+    let (m_min, m_max, m_rms) = synth_clip_peaks(128, 7, 1)
+    let (fx_min, fx_max, fx_rms) = synth_clip_peaks(84, 11, 2)
+
+    let voice_clip_1 = DawClipView {
+        id: 1,
+        title: "Intro VO",
+        start_ms: 400,
+        dur_ms: 4800,
+        fade_in_ms: 350,
+        fade_out_ms: 450,
+        gain_db: 0,
+        color_idx: 0,
+        peaks_min: v1_min,
+        peaks_max: v1_max,
+        peaks_rms: v1_rms,
+        envelope_pts: [(0, 100), (1400, 100), (2600, 82), (4800, 96)],
+        spec_cols: synth_spec_cols(32, 20, 1),
+    }
+
+    let voice_clip_2 = DawClipView {
+        id: 2,
+        title: "Main Take",
+        start_ms: 5600,
+        dur_ms: 7400,
+        fade_in_ms: 250,
+        fade_out_ms: 600,
+        gain_db: 2,
+        color_idx: 0,
+        peaks_min: v2_min,
+        peaks_max: v2_max,
+        peaks_rms: v2_rms,
+        envelope_pts: [(0, 95), (3200, 100), (5400, 88), (7400, 92)],
+        spec_cols: synth_spec_cols(40, 20, 2),
+    }
+
+    let music_clip = DawClipView {
+        id: 3,
+        title: "Lo-Fi Synth Bed",
+        start_ms: 0,
+        dur_ms: 14000,
+        fade_in_ms: 900,
+        fade_out_ms: 1800,
+        gain_db: -4,
+        color_idx: 2,
+        peaks_min: m_min,
+        peaks_max: m_max,
+        peaks_rms: m_rms,
+        envelope_pts: [(0, 95), (600, 56), (5100, 56), (5500, 84), (12200, 78), (14000, 40)],
+        spec_cols: synth_spec_cols(64, 24, 5),
+    }
+
+    let sfx_clip = DawClipView {
+        id: 4,
+        title: "Ambience & Transition",
+        start_ms: 1800,
+        dur_ms: 9200,
+        fade_in_ms: 700,
+        fade_out_ms: 1100,
+        gain_db: -2,
+        color_idx: 1,
+        peaks_min: fx_min,
+        peaks_max: fx_max,
+        peaks_rms: fx_rms,
+        envelope_pts: [(0, 80), (4600, 100), (9200, 70)],
+        spec_cols: synth_spec_cols(48, 24, 9),
+    }
+
+    let tracks: Vec<DawTrackView> = [
+        DawTrackView {
+            id: 1,
+            title: "Host Voice",
+            is_stereo: false,
+            is_label: false,
+            mute: false,
+            solo: false,
+            armed: true,
+            gain_db_x10: 15,
+            pan: 0,
+            height_px: 108,
+            view_mode: TrackDisplayMode.Waveform,
+            clips: [voice_clip_1, voice_clip_2],
+            labels: [],
+            fx_count: 3,
+        },
+        DawTrackView {
+            id: 2,
+            title: "Music Bed",
+            is_stereo: true,
+            is_label: false,
+            mute: false,
+            solo: false,
+            armed: false,
+            gain_db_x10: -45,
+            pan: 0,
+            height_px: 124,
+            view_mode: TrackDisplayMode.Split,
+            clips: [music_clip],
+            labels: [],
+            fx_count: 2,
+        },
+        DawTrackView {
+            id: 3,
+            title: "SFX / Spec",
+            is_stereo: true,
+            is_label: false,
+            mute: false,
+            solo: false,
+            armed: false,
+            gain_db_x10: -20,
+            pan: 18,
+            height_px: 104,
+            view_mode: TrackDisplayMode.Spectrogram,
+            clips: [sfx_clip],
+            labels: [],
+            fx_count: 1,
+        },
+        DawTrackView {
+            id: 4,
+            title: "Chapters",
+            is_stereo: false,
+            is_label: true,
+            mute: false,
+            solo: false,
+            armed: false,
+            gain_db_x10: 0,
+            pan: 0,
+            height_px: 52,
+            view_mode: TrackDisplayMode.Waveform,
+            clips: [],
+            labels: [
+                DawLabelView { id: 1, text: "01 Intro", start_ms: 400, end_ms: 5200 },
+                DawLabelView { id: 2, text: "02 Topic", start_ms: 5600, end_ms: 11200 },
+                DawLabelView { id: 3, text: "03 Outro", start_ms: 11400, end_ms: 11400 },
+            ],
+            fx_count: 0,
+        },
+    ]
+
+    let fx_slots: Vec<DawFxSlotView> = [
+        DawFxSlotView {
+            id: 1,
+            name: "Compressor",
+            category: "Dynamics",
+            enabled: true,
+            params: [
+                ("Threshold", -18, -60, 0, "dB"),
+                ("Ratio", 4, 1, 20, ":1"),
+                ("Attack", 12, 1, 200, "ms"),
+                ("Makeup", 4, 0, 24, "dB"),
+            ],
+        },
+        DawFxSlotView {
+            id: 2,
+            name: "Filter Curve EQ",
+            category: "EQ",
+            enabled: true,
+            params: [
+                ("High-Pass", 85, 20, 400, "Hz"),
+                ("Presence", 3, -12, 12, "dB"),
+                ("Air Shelf", 2, -12, 12, "dB"),
+            ],
+        },
+        DawFxSlotView {
+            id: 3,
+            name: "Noise Reduction",
+            category: "Restoration",
+            enabled: false,
+            params: [
+                ("Reduction", 12, 0, 36, "dB"),
+                ("Sensitivity", 6, 0, 24, ""),
+                ("Smoothing", 3, 0, 12, "bands"),
+            ],
+        },
+        DawFxSlotView {
+            id: 4,
+            name: "Soft Limiter",
+            category: "Dynamics",
+            enabled: true,
+            params: [
+                ("Ceiling", -1, -12, 0, "dB"),
+                ("Input Gain", 3, 0, 18, "dB"),
+                ("Hold", 10, 1, 50, "ms"),
+            ],
+        },
+    ]
+
+    DawState {
+        tracks,
+        selected_track: 0,
+        selected_clip_id: 1,
+        tool: EditTool.Select,
+        ruler_mode: RulerMode.Time,
+        color_scheme: ColorScheme.Roseus,
+        bpm: 120,
+        snap_enabled: true,
+        playing: false,
+        paused: false,
+        recording: false,
+        looping: true,
+        playhead_ms: 2450,
+        loop_start_ms: 400,
+        loop_end_ms: 8400,
+        sel_start_ms: 1200,
+        sel_end_ms: 4600,
+        sel_low_hz: 1200,
+        sel_high_hz: 6400,
+        scroll_ms: 0,
+        px_per_sec: 84,
+        play_peak_l: -115,
+        play_peak_r: -130,
+        play_hold_l: -75,
+        play_hold_r: -90,
+        rec_peak_l: -240,
+        rec_peak_r: -265,
+        rec_hold_l: -190,
+        rec_hold_r: -210,
+        input_monitor: true,
+        fx_slots,
+        selected_fx_idx: 0,
+        spectrum_db: synth_spectrum_curve(3, 0),
+        spectrum_hover_bin: -1,
+        undo_labels: [
+            "New Project",
+            "Import Lo-Fi Synth Bed",
+            "Record Host Voice",
+            "Split Clip at 00:05.200",
+            "Apply Fade Out (600 ms)",
+            "Insert Compressor FX",
+        ],
+        undo_cursor: 5,
+        viewport_w: 1280,
+        viewport_h: 800,
+        status_msg: "Ready · Space Play/Stop · R Record · 1-5 Tools · ⌘I Split · ⌘Z Undo · B Label",
+        dirty: false,
+        pending_action: "",
+    }
+}

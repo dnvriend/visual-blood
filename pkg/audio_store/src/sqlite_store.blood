@@ -1,0 +1,538 @@
+namespace visual_blood_audio_store
+
+// Audacity `.aup3`-style SQLite 3 project store built on pure-Blood `bsqlite`.
+// Stores:
+//   - `blocks`: immutable PCM chunks + 2-level mipmap summaries (`summary256` & `summary65536`)
+//   - `project_meta`: schema version + serialized `Project` document
+//   - `undo_snapshots`: bounded CoW `HistoryStack` snapshots
+//   - `journal`: crash-recovery write-ahead journal for uncommitted edit transactions
+//
+// All database methods require ONLY `std.sys.Fs` (zero `unsafe`, zero C FFI).
+
+pub const STORE_SCHEMA_VERSION: i64 = 1
+
+@derive(Copy, Eq, std.Show)
+pub enum StoreError {
+    Db(bsqlite.Error)
+    Json
+    Malformed
+    NotFound
+}
+
+/// Complete restored project state returned by `SqliteProjectStore.load_full`.
+pub struct LoadedProject {
+    pub project: Project
+    pub blocks: InMemoryBlockStore
+    pub history: HistoryStack
+}
+
+/// Linear wrapper around a pure-Blood `bsqlite.Database` handle.
+/// Close deterministically with `SqliteProjectStore.close(move store)` (or `defer`).
+pub linear struct SqliteProjectStore {
+    db: bsqlite.Database
+}
+
+priv fn init_schema(mut db: bsqlite.Database) needs { std.sys.Fs } fails { StoreError } {
+    let ddl = "CREATE TABLE IF NOT EXISTS blocks (id INTEGER PRIMARY KEY, channels INTEGER NOT NULL, sample_count INTEGER NOT NULL, pcm_blob BLOB NOT NULL, summary256_blob BLOB NOT NULL, summary65536_min REAL NOT NULL, summary65536_max REAL NOT NULL, summary65536_rms REAL NOT NULL); CREATE TABLE IF NOT EXISTS project_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS undo_snapshots (seq INTEGER PRIMARY KEY, label TEXT NOT NULL, project_json TEXT NOT NULL); CREATE TABLE IF NOT EXISTS journal (seq INTEGER PRIMARY KEY, op TEXT NOT NULL, payload TEXT NOT NULL, committed INTEGER NOT NULL);"
+    try {
+        let _ = db.exec(ddl)?
+    } catch {
+        e => fail StoreError.Db(e)
+    }
+    let ver_params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text("schema_version"),
+        bsqlite.OwnedVal.text("${STORE_SCHEMA_VERSION}"),
+    ]
+    try {
+        let _ = db.exec_params(
+            "INSERT OR REPLACE INTO project_meta (key, value) VALUES (?, ?)",
+            ver_params.view_of(),
+        )?
+    } catch {
+        e => fail StoreError.Db(e)
+    }
+}
+
+/// Open or create a file-backed `.aup3`-style SQLite project store at `path`.
+pub fn SqliteProjectStore.open(path: str) -> SqliteProjectStore needs { std.sys.Fs } fails { StoreError } {
+    let db = try {
+        bsqlite.Database.open_rw(path)?
+    } catch {
+        e => fail StoreError.Db(e)
+    }
+    errdefer bsqlite.Database.close(move db)
+    init_schema(mut db)?
+    SqliteProjectStore { db: move db }
+}
+
+/// Open a transient in-memory SQLite project store (useful for fast tests and previews).
+pub fn SqliteProjectStore.open_memory() -> SqliteProjectStore needs { std.sys.Fs } fails { StoreError } {
+    let db = try {
+        bsqlite.Database.open_memory_rw()?
+    } catch {
+        e => fail StoreError.Db(e)
+    }
+    errdefer bsqlite.Database.close(move db)
+    init_schema(mut db)?
+    SqliteProjectStore { db: move db }
+}
+
+/// Close the SQLite database handle cleanly.
+pub fn SqliteProjectStore.close(move store: SqliteProjectStore) needs { std.sys.Fs } {
+    let SqliteProjectStore { db } = move store
+    bsqlite.Database.close(move db)
+}
+
+/// Persist a single immutable `SampleBlock` (PCM blob + 2-level mipmaps) by ID.
+pub fn SqliteProjectStore.save_block(
+    mut store: SqliteProjectStore,
+    block: SampleBlock,
+) needs { std.sys.Fs } fails { StoreError } {
+    let pcm_bytes = encode_f32_le(block.samples.view_of())
+    let s256_bytes = encode_summaries_le(block.summary256.view_of())
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.Int(block.id),
+        bsqlite.OwnedVal.Int(block.channels),
+        bsqlite.OwnedVal.Int(block.sample_count),
+        bsqlite.OwnedVal.Blob(move pcm_bytes),
+        bsqlite.OwnedVal.Blob(move s256_bytes),
+        bsqlite.OwnedVal.Real(block.summary65536.min_val.to_f64()),
+        bsqlite.OwnedVal.Real(block.summary65536.max_val.to_f64()),
+        bsqlite.OwnedVal.Real(block.summary65536.rms_val.to_f64()),
+    ]
+    try {
+        let _ = store.db.exec_params(
+            "INSERT OR REPLACE INTO blocks (id, channels, sample_count, pcm_blob, summary256_blob, summary65536_min, summary65536_max, summary65536_rms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            params.view_of(),
+        )?
+    } catch {
+        e => fail StoreError.Db(e)
+    }
+}
+
+priv fn cell_i64(rows: bsqlite.RowSet, row: u64, col: u64) -> i64 fails { StoreError } {
+    match rows.cell(row, col) {
+        .Some(v) => match v.as_i64() {
+            .Some(n) => n,
+            .None => fail StoreError.Malformed,
+        },
+        .None => fail StoreError.Malformed,
+    }
+}
+
+priv fn cell_f64(rows: bsqlite.RowSet, row: u64, col: u64) -> f64 fails { StoreError } {
+    match rows.cell(row, col) {
+        .Some(v) => match v.as_f64() {
+            .Some(f) => f,
+            .None => match v.as_i64() {
+                .Some(n) => n.to_f64(),
+                .None => fail StoreError.Malformed,
+            },
+        },
+        .None => fail StoreError.Malformed,
+    }
+}
+
+priv fn cell_str(rows: bsqlite.RowSet, row: u64, col: u64) -> str fails { StoreError } {
+    match rows.cell(row, col) {
+        .Some(v) => match v.as_str() {
+            .Some(s) => s,
+            .None => fail StoreError.Malformed,
+        },
+        .None => fail StoreError.Malformed,
+    }
+}
+
+priv fn decode_block_row(rows: bsqlite.RowSet, row: u64) -> SampleBlock fails { StoreError } {
+    let id = cell_i64(rows, row, 0)?
+    let channels = cell_i64(rows, row, 1)?
+    let sample_count = cell_i64(rows, row, 2)?
+    let samples = match rows.cell(row, 3) {
+        .Some(v) => match v.as_blob() {
+            .Some(blob) => try { decode_f32_le(blob)? } catch { _ => fail StoreError.Malformed },
+            .None => fail StoreError.Malformed,
+        },
+        .None => fail StoreError.Malformed,
+    }
+    let summary256 = match rows.cell(row, 4) {
+        .Some(v) => match v.as_blob() {
+            .Some(blob) => try { decode_summaries_le(blob)? } catch { _ => fail StoreError.Malformed },
+            .None => fail StoreError.Malformed,
+        },
+        .None => fail StoreError.Malformed,
+    }
+    let s64_min = cell_f64(rows, row, 5)?.to_f32()
+    let s64_max = cell_f64(rows, row, 6)?.to_f32()
+    let s64_rms = cell_f64(rows, row, 7)?.to_f32()
+    SampleBlock {
+        id: id,
+        channels: channels,
+        sample_count: sample_count,
+        samples: move samples,
+        summary256: move summary256,
+        summary65536: PeakSummary { min_val: s64_min, max_val: s64_max, rms_val: s64_rms },
+    }
+}
+
+/// Load a single `SampleBlock` by ID, or `.None` if absent.
+pub fn SqliteProjectStore.load_block(
+    mut store: SqliteProjectStore,
+    block_id: i64,
+) -> Option<SampleBlock> needs { std.sys.Fs } fails { StoreError } {
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.Int(block_id)]
+    let rows = try {
+        store.db.query_params(
+            "SELECT id, channels, sample_count, pcm_blob, summary256_blob, summary65536_min, summary65536_max, summary65536_rms FROM blocks WHERE id = ?",
+            params.view_of(),
+        )?
+    } catch {
+        e => fail StoreError.Db(e)
+    }
+    if rows.is_empty() {
+        return .None
+    }
+    .Some(decode_block_row(rows, 0)?)
+}
+
+/// Delete a sample block row by ID.
+pub fn SqliteProjectStore.delete_block(
+    mut store: SqliteProjectStore,
+    block_id: i64,
+) needs { std.sys.Fs } fails { StoreError } {
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.Int(block_id)]
+    try {
+        let _ = store.db.exec_params("DELETE FROM blocks WHERE id = ?", params.view_of())?
+    } catch {
+        e => fail StoreError.Db(e)
+    }
+}
+
+/// Return the number of sample blocks persisted in `blocks`.
+pub fn SqliteProjectStore.block_count(mut store: SqliteProjectStore) -> i64 needs { std.sys.Fs } fails { StoreError } {
+    let rows = try {
+        store.db.query("SELECT COUNT(*) FROM blocks")?
+    } catch {
+        e => fail StoreError.Db(e)
+    }
+    if rows.is_empty() {
+        return 0
+    }
+    cell_i64(rows, 0, 0)?
+}
+
+/// Load all persisted sample blocks into an `InMemoryBlockStore`.
+pub fn SqliteProjectStore.load_all_blocks(
+    mut store: SqliteProjectStore,
+) -> InMemoryBlockStore needs { std.sys.Fs } fails { StoreError } {
+    let rows = try {
+        store.db.query(
+            "SELECT id, channels, sample_count, pcm_blob, summary256_blob, summary65536_min, summary65536_max, summary65536_rms FROM blocks ORDER BY id ASC",
+        )?
+    } catch {
+        e => fail StoreError.Db(e)
+    }
+    let mem = InMemoryBlockStore.new()
+    let i: u64 = 0
+    while i < rows.len() {
+        let blk = decode_block_row(rows, i)?
+        mem.insert_block(move blk)
+        i += 1
+    }
+    mem
+}
+
+/// Save project metadata and full DOM document into `project_meta`.
+pub fn SqliteProjectStore.save_project(
+    mut store: SqliteProjectStore,
+    project: Project,
+) needs { std.sys.Fs } fails { StoreError } {
+    let json_text = std.json.encode(project)
+    let p_json: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text("project_json"),
+        bsqlite.OwnedVal.text(json_text),
+    ]
+    let p_title: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text("title"),
+        bsqlite.OwnedVal.text(project.title),
+    ]
+    let p_rate: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text("sample_rate"),
+        bsqlite.OwnedVal.text("${project.sample_rate}"),
+    ]
+    try {
+        let _ = store.db.exec_params("INSERT OR REPLACE INTO project_meta (key, value) VALUES (?, ?)", p_json.view_of())?
+        let _ = store.db.exec_params("INSERT OR REPLACE INTO project_meta (key, value) VALUES (?, ?)", p_title.view_of())?
+        let _ = store.db.exec_params("INSERT OR REPLACE INTO project_meta (key, value) VALUES (?, ?)", p_rate.view_of())?
+    } catch {
+        e => fail StoreError.Db(e)
+    }
+}
+
+/// Load the latest `Project` document from `project_meta`.
+pub fn SqliteProjectStore.load_project(
+    mut store: SqliteProjectStore,
+) -> Project needs { std.sys.Fs } fails { StoreError } {
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text("project_json")]
+    let rows = try {
+        store.db.query_params("SELECT value FROM project_meta WHERE key = ?", params.view_of())?
+    } catch {
+        e => fail StoreError.Db(e)
+    }
+    if rows.is_empty() {
+        fail StoreError.NotFound
+    }
+    let json_text = cell_str(rows, 0, 0)?
+    try {
+        std.json.decode<Project>(json_text)?
+    } catch {
+        _ => fail StoreError.Json
+    }
+}
+
+/// Save the complete CoW `HistoryStack` into `undo_snapshots` + cursor metadata in `project_meta`.
+pub fn SqliteProjectStore.save_history(
+    mut store: SqliteProjectStore,
+    history: HistoryStack,
+) needs { std.sys.Fs } fails { StoreError } {
+    try {
+        let _ = store.db.exec("DELETE FROM undo_snapshots")?
+    } catch {
+        e => fail StoreError.Db(e)
+    }
+    let i: u64 = 0
+    while i < history.entries.len() {
+        let entry = history.entries[i]
+        let snap_json = std.json.encode(entry.snapshot)
+        let params: Vec<bsqlite.OwnedVal> = [
+            bsqlite.OwnedVal.Int(i.to_i64()),
+            bsqlite.OwnedVal.text(entry.label),
+            bsqlite.OwnedVal.text(snap_json),
+        ]
+        try {
+            let _ = store.db.exec_params(
+                "INSERT INTO undo_snapshots (seq, label, project_json) VALUES (?, ?, ?)",
+                params.view_of(),
+            )?
+        } catch {
+            e => fail StoreError.Db(e)
+        }
+        i += 1
+    }
+    let cursor_params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text("history_cursor"),
+        bsqlite.OwnedVal.text("${history.cursor}"),
+    ]
+    let depth_params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text("history_max_depth"),
+        bsqlite.OwnedVal.text("${history.max_depth}"),
+    ]
+    try {
+        let _ = store.db.exec_params("INSERT OR REPLACE INTO project_meta (key, value) VALUES (?, ?)", cursor_params.view_of())?
+        let _ = store.db.exec_params("INSERT OR REPLACE INTO project_meta (key, value) VALUES (?, ?)", depth_params.view_of())?
+    } catch {
+        e => fail StoreError.Db(e)
+    }
+}
+
+priv fn load_meta_u64(mut db: bsqlite.Database, key: str, fallback: u64) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(key)]
+    let rows = try {
+        db.query_params("SELECT value FROM project_meta WHERE key = ?", params.view_of())?
+    } catch {
+        e => fail StoreError.Db(e)
+    }
+    if rows.is_empty() {
+        return fallback
+    }
+    let s = cell_str(rows, 0, 0)?
+    try {
+        std.num.parse_u64(s)?
+    } catch {
+        std.Malformed { .. } => fail StoreError.Malformed,
+        std.Overflow { .. } => fail StoreError.Malformed,
+    }
+}
+
+/// Load the persisted `HistoryStack` from `undo_snapshots`.
+pub fn SqliteProjectStore.load_history(
+    mut store: SqliteProjectStore,
+) -> HistoryStack needs { std.sys.Fs } fails { StoreError } {
+    let rows = try {
+        store.db.query("SELECT seq, label, project_json FROM undo_snapshots ORDER BY seq ASC")?
+    } catch {
+        e => fail StoreError.Db(e)
+    }
+    let entries: Vec<HistoryEntry> = Vec.with_capacity(rows.len())
+    let i: u64 = 0
+    while i < rows.len() {
+        let label = cell_str(rows, i, 1)?
+        let json_text = cell_str(rows, i, 2)?
+        let snap = try {
+            std.json.decode<Project>(json_text)?
+        } catch {
+            _ => fail StoreError.Json
+        }
+        entries.push(HistoryEntry { label: move label, snapshot: move snap })
+        i += 1
+    }
+    let max_depth = load_meta_u64(mut store.db, "history_max_depth", DEFAULT_HISTORY_DEPTH)?
+    let raw_cursor = load_meta_u64(mut store.db, "history_cursor", 0u64)?
+    let cursor = if entries.is_empty() {
+        0u64
+    } else if raw_cursor >= entries.len() {
+        entries.len() - 1
+    } else {
+        raw_cursor
+    }
+    HistoryStack {
+        entries: move entries,
+        cursor: cursor,
+        max_depth: max_depth,
+    }
+}
+
+/// Atomically persist project metadata, all sample blocks, and undo history in one SQLite transaction.
+pub fn SqliteProjectStore.save_full(
+    mut store: SqliteProjectStore,
+    project: Project,
+    blocks: InMemoryBlockStore,
+    history: HistoryStack,
+) needs { std.sys.Fs } fails { StoreError } {
+    try {
+        let _ = store.db.exec("BEGIN IMMEDIATE")?
+    } catch {
+        e => fail StoreError.Db(e)
+    }
+    errdefer {
+        let _ = try store.db.exec("ROLLBACK")
+    }
+    let ids = blocks.block_ids()
+    let i: u64 = 0
+    while i < ids.len() {
+        match blocks.get_block_view(ids[i]) {
+            .Some(blk) => store.save_block(blk)?,
+            .None => {}
+        }
+        i += 1
+    }
+    store.save_project(project)?
+    store.save_history(history)?
+    try {
+        let _ = store.db.exec("COMMIT")?
+    } catch {
+        e => fail StoreError.Db(e)
+    }
+}
+
+/// Load the complete project, all sample blocks, and undo history.
+pub fn SqliteProjectStore.load_full(
+    mut store: SqliteProjectStore,
+) -> LoadedProject needs { std.sys.Fs } fails { StoreError } {
+    let project = store.load_project()?
+    let blocks = store.load_all_blocks()?
+    let history = store.load_history()?
+    LoadedProject {
+        project: move project,
+        blocks: move blocks,
+        history: move history,
+    }
+}
+
+/// Record an uncommitted crash-recovery journal entry before mutating project state.
+/// Returns the assigned monotonic journal `seq` ID.
+pub fn SqliteProjectStore.begin_journal_entry(
+    mut store: SqliteProjectStore,
+    op: str,
+    project: Project,
+) -> i64 needs { std.sys.Fs } fails { StoreError } {
+    let rows = try {
+        store.db.query("SELECT COALESCE(MAX(seq), 0) FROM journal")?
+    } catch {
+        e => fail StoreError.Db(e)
+    }
+    let next_seq = if rows.is_empty() { 1 } else { cell_i64(rows, 0, 0)? + 1 }
+    let payload = std.json.encode(project)
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.Int(next_seq),
+        bsqlite.OwnedVal.text(op),
+        bsqlite.OwnedVal.text(payload),
+        bsqlite.OwnedVal.Int(0),
+    ]
+    try {
+        let _ = store.db.exec_params(
+            "INSERT INTO journal (seq, op, payload, committed) VALUES (?, ?, ?, ?)",
+            params.view_of(),
+        )?
+    } catch {
+        e => fail StoreError.Db(e)
+    }
+    next_seq
+}
+
+/// Mark a crash-recovery journal entry as cleanly committed.
+pub fn SqliteProjectStore.commit_journal_entry(
+    mut store: SqliteProjectStore,
+    seq: i64,
+) needs { std.sys.Fs } fails { StoreError } {
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.Int(seq)]
+    try {
+        let _ = store.db.exec_params("UPDATE journal SET committed = 1 WHERE seq = ?", params.view_of())?
+    } catch {
+        e => fail StoreError.Db(e)
+    }
+}
+
+/// Check whether any uncommitted crash-recovery journal entries exist.
+pub fn SqliteProjectStore.has_uncommitted_journal(
+    mut store: SqliteProjectStore,
+) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let rows = try {
+        store.db.query("SELECT COUNT(*) FROM journal WHERE committed = 0")?
+    } catch {
+        e => fail StoreError.Db(e)
+    }
+    if rows.is_empty() {
+        return false
+    }
+    cell_i64(rows, 0, 0)? > 0
+}
+
+/// Recover the latest uncommitted crash-recovery journal snapshot, persist it into `project_meta`,
+/// mark all pending journal entries committed, and return `.Some(project)`.
+/// Returns `.None` if no uncommitted journal entries exist.
+pub fn SqliteProjectStore.recover_from_journal(
+    mut store: SqliteProjectStore,
+) -> Option<Project> needs { std.sys.Fs } fails { StoreError } {
+    let rows = try {
+        store.db.query("SELECT seq, payload FROM journal WHERE committed = 0 ORDER BY seq DESC LIMIT 1")?
+    } catch {
+        e => fail StoreError.Db(e)
+    }
+    if rows.is_empty() {
+        return .None
+    }
+    let payload = cell_str(rows, 0, 1)?
+    let recovered = try {
+        std.json.decode<Project>(payload)?
+    } catch {
+        _ => fail StoreError.Json
+    }
+    store.save_project(recovered)?
+    try {
+        let _ = store.db.exec("UPDATE journal SET committed = 1 WHERE committed = 0")?
+    } catch {
+        e => fail StoreError.Db(e)
+    }
+    .Some(move recovered)
+}
+
+/// Purge already-committed crash-recovery journal rows to reclaim space.
+pub fn SqliteProjectStore.clear_committed_journal(
+    mut store: SqliteProjectStore,
+) needs { std.sys.Fs } fails { StoreError } {
+    try {
+        let _ = store.db.exec("DELETE FROM journal WHERE committed = 1")?
+    } catch {
+        e => fail StoreError.Db(e)
+    }
+}

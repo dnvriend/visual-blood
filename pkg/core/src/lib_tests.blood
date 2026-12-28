@@ -297,3 +297,46 @@ test "TChatView palette entry and Bedrock/LLM streaming helpers" {
         .None => assert false,
     }
 }
+
+test "Audacity DAW palette (8 visual) and registry (4 reusable non-visual packages) coverage" {
+    let daw_visuals = [
+        "TAudacityTransport",
+        "TTrackHeaderRail",
+        "TWaveformTimeline",
+        "TDualLevelMeters",
+        "TEffectRackPanel",
+        "TSpectrumPlotter",
+        "TUndoHistoryPanel",
+        "TAudacityWorkbench",
+    ]
+    for kind in daw_visuals {
+        let item = palette_find(kind.clone())
+        assert item.kind == kind
+        assert item.category == "Audio"
+        assert !item.is_non_visual
+    }
+
+    let daw_nvs = [
+        ("TAudioProject", "visual_blood_audio_store"),
+        ("TAudioDspRack", "visual_blood_audio_dsp"),
+        ("TAudioIoEngine", "visual_blood_audio_io"),
+        ("TAudioRecorder", "visual_blood_audio_io"),
+    ]
+    for (kind, expected_dep) in daw_nvs {
+        let item = palette_find(kind.clone())
+        assert item.kind == kind
+        assert item.category == "Audio"
+        assert item.is_non_visual
+        match registry_find(kind.clone()) {
+            .Some(pkg) => {
+                assert pkg.dep_name == expected_dep
+                assert pkg.dep_source == ".Workspace"
+                assert !pkg.helpers.is_empty()
+                if kind == "TAudioDspRack" {
+                    assert pkg.required_caps.is_empty()
+                }
+            },
+            .None => assert false,
+        }
+    }
+}

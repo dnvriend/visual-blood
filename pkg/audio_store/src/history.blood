@@ -1,0 +1,131 @@
+namespace visual_blood_audio_store
+
+// Copy-on-Write Undo/Redo History Engine.
+// Snapshots store lightweight `Project` DOM documents referencing immutable
+// `SampleBlock` IDs — zero PCM audio buffers are copied on push/undo/redo.
+
+pub const DEFAULT_HISTORY_DEPTH: u64 = 128
+
+/// A labeled project snapshot inside `HistoryStack`.
+@derive(Eq, std.Json)
+pub struct HistoryEntry {
+    pub label: str
+    pub snapshot: Project
+}
+
+/// Bounded Copy-on-Write undo/redo stack.
+@derive(Eq, std.Json)
+pub struct HistoryStack {
+    pub entries: Vec<HistoryEntry>
+    pub cursor: u64 = 0
+    pub max_depth: u64 = DEFAULT_HISTORY_DEPTH
+}
+
+/// Create a new history stack seeded with an initial project snapshot.
+pub fn HistoryStack.new(initial: Project, max_depth: u64) -> HistoryStack {
+    let cap = if max_depth == 0 { 1u64 } else { max_depth }
+    let first = HistoryEntry {
+        label: "Initial State",
+        snapshot: initial.clone(),
+    }
+    let entries: Vec<HistoryEntry> = [move first]
+    HistoryStack {
+        entries: move entries,
+        cursor: 0,
+        max_depth: cap,
+    }
+}
+
+/// Push a new labeled snapshot onto the history stack.
+/// Any redo branch beyond `cursor` is discarded, and oldest snapshots are evicted
+/// once `entries.len() > max_depth`.
+pub fn HistoryStack.push(mut h: HistoryStack, label: str, snapshot: Project) {
+    if h.entries.is_empty() {
+        h.entries.push(HistoryEntry { label: label.clone(), snapshot: snapshot.clone() })
+        h.cursor = 0
+        return
+    }
+    // Discard redo tail beyond cursor
+    if h.cursor + 1 < h.entries.len() {
+        h.entries.truncate(h.cursor + 1)
+    }
+    h.entries.push(HistoryEntry {
+        label: label.clone(),
+        snapshot: snapshot.clone(),
+    })
+    // Enforce bounded depth by dropping oldest entries from the front
+    let limit = if h.max_depth == 0 { 1u64 } else { h.max_depth }
+    if h.entries.len() > limit {
+        let drop_count = h.entries.len() - limit
+        let trimmed: Vec<HistoryEntry> = Vec.with_capacity(limit)
+        let i = drop_count
+        while i < h.entries.len() {
+            trimmed.push(h.entries[i].clone())
+            i += 1
+        }
+        h.entries = move trimmed
+    }
+    h.cursor = h.entries.len() - 1
+}
+
+pub fn HistoryStack.can_undo(h: HistoryStack) -> bool {
+    !h.entries.is_empty() && h.cursor > 0
+}
+
+pub fn HistoryStack.can_redo(h: HistoryStack) -> bool {
+    !h.entries.is_empty() && h.cursor + 1 < h.entries.len()
+}
+
+/// Step backward one snapshot, returning a copy of the restored `Project`.
+pub fn HistoryStack.undo(mut h: HistoryStack) -> Option<Project> {
+    if !h.can_undo() {
+        return .None
+    }
+    h.cursor -= 1
+    .Some(h.entries[h.cursor].snapshot.clone())
+}
+
+/// Step forward one snapshot, returning a copy of the restored `Project`.
+pub fn HistoryStack.redo(mut h: HistoryStack) -> Option<Project> {
+    if !h.can_redo() {
+        return .None
+    }
+    h.cursor += 1
+    .Some(h.entries[h.cursor].snapshot.clone())
+}
+
+/// Return the current snapshot at `cursor`, if any.
+pub fn HistoryStack.current(h: HistoryStack) -> Option<Project> {
+    if h.entries.is_empty() || h.cursor >= h.entries.len() {
+        return .None
+    }
+    .Some(h.entries[h.cursor].snapshot.clone())
+}
+
+/// Jump directly to an arbitrary history index (Audacity History dialog).
+pub fn HistoryStack.jump_to(mut h: HistoryStack, index: u64) -> Option<Project> {
+    if index >= h.entries.len() {
+        return .None
+    }
+    h.cursor = index
+    .Some(h.entries[h.cursor].snapshot.clone())
+}
+
+/// Return ordered action labels for all retained history snapshots.
+pub fn HistoryStack.history_labels(h: HistoryStack) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(h.entries.len())
+    let i: u64 = 0
+    while i < h.entries.len() {
+        out.push(h.entries[i].label.clone())
+        i += 1
+    }
+    out
+}
+
+pub fn HistoryStack.depth(h: HistoryStack) -> u64 {
+    h.entries.len()
+}
+
+pub fn HistoryStack.cursor_index(h: HistoryStack) -> u64 {
+    h.cursor
+}

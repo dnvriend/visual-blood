@@ -1,0 +1,497 @@
+namespace visual_blood_audio_io
+
+/// Transport playback state for `TransportMixer`.
+@derive(Copy, Eq, Show)
+pub enum TransportState {
+    Stopped,
+    Playing,
+    Paused,
+}
+
+/// Floor level in dBFS for silent / near-zero signals.
+pub const METER_FLOOR_DBFS: f64 = -120.0
+
+/// Convert linear amplitude (`>= 0.0`) to decibels relative to full scale (`dBFS`).
+pub fn linear_to_dbfs(linear: f64) -> f64 {
+    let a = std.f64.abs(linear)
+    if a <= 0.000001 {
+        return METER_FLOOR_DBFS
+    }
+    let db = 20.0 * std.f64.log10(a)
+    if db < METER_FLOOR_DBFS { METER_FLOOR_DBFS } else { db }
+}
+
+/// Convert decibels relative to full scale (`dBFS`) to linear gain.
+pub fn dbfs_to_linear(db: f64) -> f64 {
+    if db <= METER_FLOOR_DBFS {
+        return 0.0
+    }
+    std.f64.pow(10.0, db / 20.0)
+}
+
+/// Stereo constant-power balance pan law.
+/// `pan = -1.0` -> `(1.0, 0.0)` hard left, `pan = 0.0` -> `(1.0, 1.0)` unity center,
+/// `pan = +1.0` -> `(0.0, 1.0)` hard right.
+pub fn pan_gains(pan: f32) -> (f32, f32) {
+    let p = std.f64.clamp(pan.to_f64(), -1.0, 1.0)
+    if p < 0.0 {
+        let right = std.f64.cos((-p) * std.f64.HALF_PI)
+        (1.0f32, right.to_f32())
+    } else if p > 0.0 {
+        let left = std.f64.cos(p * std.f64.HALF_PI)
+        (left.to_f32(), 1.0f32)
+    } else {
+        (1.0f32, 1.0f32)
+    }
+}
+
+/// Stereo peak & RMS level reading in both linear amplitude and `dBFS`.
+@derive(Copy, Show)
+pub struct MeterReading {
+    pub peak_l: f32 = 0.0
+    pub peak_r: f32 = 0.0
+    pub rms_l: f32 = 0.0
+    pub rms_r: f32 = 0.0
+    pub peak_l_dbfs: f64 = -120.0
+    pub peak_r_dbfs: f64 = -120.0
+    pub rms_l_dbfs: f64 = -120.0
+    pub rms_r_dbfs: f64 = -120.0
+    pub clipped: bool = false
+}
+
+/// Compute a `MeterReading` from an interleaved stereo `f32` buffer.
+pub fn measure_stereo_meter(interleaved: [f32]) -> MeterReading {
+    let frames = interleaved.len() / 2u64
+    if frames == 0u64 {
+        return MeterReading {}
+    }
+    let pk_l: f64 = 0.0
+    let pk_r: f64 = 0.0
+    let sum_sq_l: f64 = 0.0
+    let sum_sq_r: f64 = 0.0
+    let i: u64 = 0
+    while i < frames {
+        let l = interleaved[i * 2u64].to_f64()
+        let r = interleaved[i * 2u64 + 1u64].to_f64()
+        let al = std.f64.abs(l)
+        let ar = std.f64.abs(r)
+        if al > pk_l { pk_l = al }
+        if ar > pk_r { pk_r = ar }
+        sum_sq_l = sum_sq_l + l * l
+        sum_sq_r = sum_sq_r + r * r
+        i = i + 1u64
+    }
+    let denom = frames.to_f64()
+    let rms_l = std.f64.sqrt(sum_sq_l / denom)
+    let rms_r = std.f64.sqrt(sum_sq_r / denom)
+    MeterReading {
+        peak_l: pk_l.to_f32(),
+        peak_r: pk_r.to_f32(),
+        rms_l: rms_l.to_f32(),
+        rms_r: rms_r.to_f32(),
+        peak_l_dbfs: linear_to_dbfs(pk_l),
+        peak_r_dbfs: linear_to_dbfs(pk_r),
+        rms_l_dbfs: linear_to_dbfs(rms_l),
+        rms_r_dbfs: linear_to_dbfs(rms_r),
+        clipped: pk_l >= 1.0 || pk_r >= 1.0,
+    }
+}
+
+/// Per-track mixer channel strip parameters and live meter reading.
+@derive(Show)
+pub struct MixerTrack {
+    pub id: u64
+    pub gain: f32 = 1.0
+    pub pan: f32 = 0.0
+    pub mute: bool = false
+    pub solo: bool = false
+    pub meter: MeterReading = MeterReading {}
+}
+
+/// Sample-accurate multi-track stereo transport & summing mixer.
+/// Decoupled from clip storage and DSP chains via a pluggable block-pull callback:
+/// `pull(track_id, start_frame, frame_count, mut out_stereo) -> frames_filled`.
+pub struct TransportMixer {
+    pub sample_rate: u32
+    pub state: TransportState = TransportState.Stopped
+    pub position_frac: f64 = 0.0
+    pub speed: f64 = 1.0
+    pub loop_enabled: bool = false
+    pub loop_start: u64 = 0
+    pub loop_end: u64 = 0
+    pub master_gain: f32 = 1.0
+    pub master_mute: bool = false
+    pub master_meter: MeterReading = MeterReading {}
+    pub tracks: Vec<MixerTrack> = []
+    priv scratch_src: Vec<f32> = []
+    priv scratch_trk: Vec<f32> = []
+}
+
+/// Construct a new `TransportMixer` at `sample_rate` Hz (defaults to 44,100 Hz if 0).
+pub fn TransportMixer.new(sample_rate: u32) -> TransportMixer {
+    let sr = if sample_rate > 0u32 { sample_rate } else { 44100u32 }
+    TransportMixer { sample_rate: sr }
+}
+
+/// Add a track with identifier `id` (or return its existing index if already registered).
+pub fn TransportMixer.add_track(mut m: TransportMixer, id: u64) -> u64 {
+    let i: u64 = 0
+    while i < m.tracks.len() {
+        if m.tracks[i].id == id {
+            return i
+        }
+        i = i + 1u64
+    }
+    let idx = m.tracks.len()
+    m.tracks.push(MixerTrack { id })
+    idx
+}
+
+/// Remove a track by `id`. Returns `true` if found and removed.
+pub fn TransportMixer.remove_track(mut m: TransportMixer, id: u64) -> bool {
+    let found = false
+    let old = std.mem.take(mut m.tracks)
+    let next = Vec.with_capacity<MixerTrack>(old.len())
+    for trk in move old {
+        if trk.id == id && !found {
+            found = true
+        } else {
+            next.push(move trk)
+        }
+    }
+    m.tracks = move next
+    found
+}
+
+/// Look up a track's index by `id`.
+pub fn TransportMixer.track_index(m: TransportMixer, id: u64) -> Option<u64> {
+    let i: u64 = 0
+    while i < m.tracks.len() {
+        if m.tracks[i].id == id {
+            return .Some(i)
+        }
+        i = i + 1u64
+    }
+    .None
+}
+
+/// Update linear gain for track `id` (clamped to `[0.0, 8.0]`).
+pub fn TransportMixer.set_track_gain(mut m: TransportMixer, id: u64, gain: f32) {
+    if m.track_index(id) is .Some(idx) {
+        m.tracks[idx].gain = std.f64.clamp(gain.to_f64(), 0.0, 8.0).to_f32()
+    }
+}
+
+/// Update stereo pan for track `id` (`-1.0` left .. `0.0` center .. `+1.0` right).
+pub fn TransportMixer.set_track_pan(mut m: TransportMixer, id: u64, pan: f32) {
+    if m.track_index(id) is .Some(idx) {
+        m.tracks[idx].pan = std.f64.clamp(pan.to_f64(), -1.0, 1.0).to_f32()
+    }
+}
+
+/// Mute or unmute track `id`.
+pub fn TransportMixer.set_track_mute(mut m: TransportMixer, id: u64, mute: bool) {
+    if m.track_index(id) is .Some(idx) {
+        m.tracks[idx].mute = mute
+    }
+}
+
+/// Solo or unsolo track `id` (solo-in-place: when any track is soloed, only soloed non-muted tracks sound).
+pub fn TransportMixer.set_track_solo(mut m: TransportMixer, id: u64, solo: bool) {
+    if m.track_index(id) is .Some(idx) {
+        m.tracks[idx].solo = solo
+    }
+}
+
+/// Start or resume playback from the current playhead position.
+pub fn TransportMixer.play(mut m: TransportMixer) {
+    m.state = TransportState.Playing
+}
+
+/// Pause playback without resetting the playhead position.
+pub fn TransportMixer.pause(mut m: TransportMixer) {
+    if m.state == TransportState.Playing {
+        m.state = TransportState.Paused
+    }
+}
+
+/// Stop playback and rewind playhead to frame `0` (or `loop_start` if loop is active).
+pub fn TransportMixer.stop(mut m: TransportMixer) {
+    m.state = TransportState.Stopped
+    m.position_frac = if m.loop_enabled && m.loop_end > m.loop_start {
+        m.loop_start.to_f64()
+    } else {
+        0.0
+    }
+    m.master_meter = MeterReading {}
+    let i: u64 = 0
+    while i < m.tracks.len() {
+        m.tracks[i].meter = MeterReading {}
+        i = i + 1u64
+    }
+}
+
+/// Seek playhead to an exact integer frame position.
+pub fn TransportMixer.seek(mut m: TransportMixer, frame: u64) {
+    m.position_frac = frame.to_f64()
+}
+
+/// Seek playhead to a time in seconds (`>= 0.0`).
+pub fn TransportMixer.seek_seconds(mut m: TransportMixer, secs: f64) {
+    let clamped = if secs < 0.0 { 0.0 } else { secs }
+    m.position_frac = clamped * m.sample_rate.to_f64()
+}
+
+/// Current integer playhead frame position.
+pub fn TransportMixer.position_frames(m: TransportMixer) -> u64 {
+    if m.position_frac <= 0.0 {
+        0u64
+    } else {
+        std.f64.floor(m.position_frac).to_u64()
+    }
+}
+
+/// Current playhead position in seconds.
+pub fn TransportMixer.position_seconds(m: TransportMixer) -> f64 {
+    if m.sample_rate == 0u32 {
+        return 0.0
+    }
+    m.position_frac / m.sample_rate.to_f64()
+}
+
+/// Configure loop playback region `[start_frame, end_frame)`.
+pub fn TransportMixer.set_loop(mut m: TransportMixer, enabled: bool, start_frame: u64, end_frame: u64) {
+    if end_frame > start_frame {
+        m.loop_start = start_frame
+        m.loop_end = end_frame
+        m.loop_enabled = enabled
+    } else {
+        m.loop_start = start_frame
+        m.loop_end = start_frame
+        m.loop_enabled = false
+    }
+}
+
+/// Set playback speed multiplier (clamped to `[0.125, 4.0]`; `1.0` uses bit-exact unity pull).
+pub fn TransportMixer.set_speed(mut m: TransportMixer, speed: f64) {
+    m.speed = std.f64.clamp(speed, 0.125, 4.0)
+}
+
+priv fn ensure_zeroed_buf(mut buf: Vec<f32>, needed: u64) {
+    if buf.len() < needed {
+        let extra = needed - buf.len()
+        let i: u64 = 0
+        while i < extra {
+            buf.push(0.0f32)
+            i = i + 1u64
+        }
+    }
+    let i: u64 = 0
+    while i < needed {
+        buf[i] = 0.0f32
+        i = i + 1u64
+    }
+}
+
+priv fn is_track_audible(t: MixerTrack, any_solo: bool) -> bool {
+    if any_solo {
+        t.solo && !t.mute
+    } else {
+        !t.mute
+    }
+}
+
+/// Render up to `out_stereo.len() / 2` interleaved stereo frames into `out_stereo`.
+/// Invokes `pull(track_id, start_frame, frame_count, mut buf)` for each audible track,
+/// applies per-track gain, constant-power stereo pan, mute/solo, sample-accurate looping,
+/// playback speed resampling, master gain/mute, and updates per-track + master peak/RMS meters.
+/// When stopped or paused, fills `out_stereo` with silence and returns `0`.
+pub fn TransportMixer.render_block(
+    mut m: TransportMixer,
+    mut out_stereo: [f32],
+    pull: (u64, u64, u64, mut [f32]) -> u64,
+) -> u64 {
+    let total_frames = out_stereo.len() / 2u64
+    let i: u64 = 0
+    while i < total_frames * 2u64 {
+        out_stereo[i] = 0.0f32
+        i = i + 1u64
+    }
+    if total_frames == 0u64 || m.state != TransportState.Playing {
+        m.master_meter = MeterReading {}
+        return 0u64
+    }
+
+    let any_solo = false
+    for trk in m.tracks {
+        if trk.solo {
+            any_solo = true
+        }
+    }
+
+    let track_count = m.tracks.len()
+    let trk_pk_l = Vec.filled<f64>(track_count, 0.0)
+    let trk_pk_r = Vec.filled<f64>(track_count, 0.0)
+    let trk_sq_l = Vec.filled<f64>(track_count, 0.0)
+    let trk_sq_r = Vec.filled<f64>(track_count, 0.0)
+
+    let loop_active = m.loop_enabled && m.loop_end > m.loop_start
+    let speed = m.speed
+    let unity_speed = std.f64.abs(speed - 1.0) < 0.0000001
+
+    let done_frames: u64 = 0
+    while done_frames < total_frames {
+        if loop_active && m.position_frac >= m.loop_end.to_f64() {
+            let span = (m.loop_end - m.loop_start).to_f64()
+            let rel = std.f64.rem_euclid(m.position_frac - m.loop_start.to_f64(), span)
+            m.position_frac = m.loop_start.to_f64() + rel
+        }
+
+        let rem_out = total_frames - done_frames
+        let seg_out = rem_out
+        if loop_active && m.position_frac < m.loop_end.to_f64() {
+            let src_until_end = m.loop_end.to_f64() - m.position_frac
+            let max_out_f = src_until_end / speed
+            let max_out = std.f64.floor(max_out_f).to_u64()
+            let bounded = if max_out == 0u64 { 1u64 } else { max_out }
+            if bounded < seg_out {
+                seg_out = bounded
+            }
+        }
+
+        let start_pos_frac = m.position_frac
+        let base_frame = std.f64.floor(start_pos_frac).to_u64()
+        let src_needed = if unity_speed {
+            seg_out
+        } else {
+            let end_src = start_pos_frac + (seg_out.to_f64() * speed)
+            let end_frame = std.f64.ceil(end_src).to_u64() + 1u64
+            if end_frame > base_frame { end_frame - base_frame } else { 1u64 }
+        }
+
+        ensure_zeroed_buf(mut m.scratch_trk, seg_out * 2u64)
+        ensure_zeroed_buf(mut m.scratch_src, src_needed * 2u64)
+
+        let ti: u64 = 0
+        while ti < track_count {
+            let trk_id = m.tracks[ti].id
+            let trk_gain = m.tracks[ti].gain
+            let trk_pan = m.tracks[ti].pan
+            let audible = is_track_audible(m.tracks[ti], any_solo)
+            if audible && trk_gain > 0.0f32 {
+                let (pan_l, pan_r) = pan_gains(trk_pan)
+                let gl = trk_gain * pan_l
+                let gr = trk_gain * pan_r
+
+                if unity_speed {
+                    ensure_zeroed_buf(mut m.scratch_trk, seg_out * 2u64)
+                    let filled = pull(trk_id, base_frame, seg_out, mut m.scratch_trk.slice_mut(0u64, seg_out * 2u64))
+                    let n = if filled < seg_out { filled } else { seg_out }
+                    let fi: u64 = 0
+                    while fi < n {
+                        let sl = m.scratch_trk[fi * 2u64] * gl
+                        let sr_s = m.scratch_trk[fi * 2u64 + 1u64] * gr
+                        let out_idx = (done_frames + fi) * 2u64
+                        out_stereo[out_idx] = out_stereo[out_idx] + sl
+                        out_stereo[out_idx + 1u64] = out_stereo[out_idx + 1u64] + sr_s
+
+                        let sl64 = sl.to_f64()
+                        let sr64 = sr_s.to_f64()
+                        let al = std.f64.abs(sl64)
+                        let ar = std.f64.abs(sr64)
+                        if al > trk_pk_l[ti] { trk_pk_l[ti] = al }
+                        if ar > trk_pk_r[ti] { trk_pk_r[ti] = ar }
+                        trk_sq_l[ti] = trk_sq_l[ti] + sl64 * sl64
+                        trk_sq_r[ti] = trk_sq_r[ti] + sr64 * sr64
+                        fi = fi + 1u64
+                    }
+                } else {
+                    ensure_zeroed_buf(mut m.scratch_src, src_needed * 2u64)
+                    let filled = pull(trk_id, base_frame, src_needed, mut m.scratch_src.slice_mut(0u64, src_needed * 2u64))
+                    if filled > 0u64 {
+                        let fi: u64 = 0
+                        while fi < seg_out {
+                            let rel_pos = (start_pos_frac - base_frame.to_f64()) + fi.to_f64() * speed
+                            let i0 = std.f64.floor(rel_pos).to_u64()
+                            if i0 < filled {
+                                let frac = (rel_pos - i0.to_f64()).to_f32()
+                                let i1 = if i0 + 1u64 < filled { i0 + 1u64 } else { i0 }
+                                let l0 = m.scratch_src[i0 * 2u64]
+                                let r0 = m.scratch_src[i0 * 2u64 + 1u64]
+                                let l1 = m.scratch_src[i1 * 2u64]
+                                let r1 = m.scratch_src[i1 * 2u64 + 1u64]
+                                let sl = (l0 + (l1 - l0) * frac) * gl
+                                let sr_s = (r0 + (r1 - r0) * frac) * gr
+                                let out_idx = (done_frames + fi) * 2u64
+                                out_stereo[out_idx] = out_stereo[out_idx] + sl
+                                out_stereo[out_idx + 1u64] = out_stereo[out_idx + 1u64] + sr_s
+
+                                let sl64 = sl.to_f64()
+                                let sr64 = sr_s.to_f64()
+                                let al = std.f64.abs(sl64)
+                                let ar = std.f64.abs(sr64)
+                                if al > trk_pk_l[ti] { trk_pk_l[ti] = al }
+                                if ar > trk_pk_r[ti] { trk_pk_r[ti] = ar }
+                                trk_sq_l[ti] = trk_sq_l[ti] + sl64 * sl64
+                                trk_sq_r[ti] = trk_sq_r[ti] + sr64 * sr64
+                            }
+                            fi = fi + 1u64
+                        }
+                    }
+                }
+            }
+            ti = ti + 1u64
+        }
+
+        m.position_frac = m.position_frac + seg_out.to_f64() * speed
+        if loop_active && m.position_frac >= m.loop_end.to_f64() {
+            let span = (m.loop_end - m.loop_start).to_f64()
+            let rel = std.f64.rem_euclid(m.position_frac - m.loop_start.to_f64(), span)
+            m.position_frac = m.loop_start.to_f64() + rel
+        }
+        done_frames = done_frames + seg_out
+    }
+
+    // Update per-track meters
+    let denom = total_frames.to_f64()
+    let ti: u64 = 0
+    while ti < track_count {
+        let rms_l = std.f64.sqrt(trk_sq_l[ti] / denom)
+        let rms_r = std.f64.sqrt(trk_sq_r[ti] / denom)
+        m.tracks[ti].meter = MeterReading {
+            peak_l: trk_pk_l[ti].to_f32(),
+            peak_r: trk_pk_r[ti].to_f32(),
+            rms_l: rms_l.to_f32(),
+            rms_r: rms_r.to_f32(),
+            peak_l_dbfs: linear_to_dbfs(trk_pk_l[ti]),
+            peak_r_dbfs: linear_to_dbfs(trk_pk_r[ti]),
+            rms_l_dbfs: linear_to_dbfs(rms_l),
+            rms_r_dbfs: linear_to_dbfs(rms_r),
+            clipped: trk_pk_l[ti] >= 1.0 || trk_pk_r[ti] >= 1.0,
+        }
+        ti = ti + 1u64
+    }
+
+    // Apply master gain / mute and compute master meter
+    let mg = if m.master_mute { 0.0f32 } else { m.master_gain }
+    let j: u64 = 0
+    while j < total_frames * 2u64 {
+        out_stereo[j] = out_stereo[j] * mg
+        j = j + 1u64
+    }
+    m.master_meter = measure_stereo_meter(out_stereo[0..total_frames * 2u64])
+    total_frames
+}
+
+/// Convenience helper: render one stereo block from `TransportMixer` and push it to `PlaybackDevice`.
+pub fn TransportMixer.pump_to_playback(
+    mut m: TransportMixer,
+    mut block: [f32],
+    pull: (u64, u64, u64, mut [f32]) -> u64,
+) -> u64 needs { PlaybackDevice } {
+    let rendered = m.render_block(mut block, pull)
+    if rendered == 0u64 {
+        return 0u64
+    }
+    PlaybackDevice.write(block[0..rendered * 2u64], 2u8)
+}

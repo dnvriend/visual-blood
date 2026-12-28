@@ -1,0 +1,143 @@
+namespace visual_blood_daw_ui
+
+// Atomic Component #4: `TDualLevelMeters`
+// Dual Stereo Playback dBFS (-60..0 dB) + Recording Input dBFS meters
+// with segmented green/amber/red color zones, peak-hold ticks, clip LEDs, dB scale ticks, and Input Monitor toggle.
+
+priv fn db_x10_to_norm(db_x10: i64) -> i64 {
+    // Maps -600 (-60.0 dB) .. 0 (0.0 dB) -> 0..1000
+    let c = clamp_i64(db_x10, -600, 0)
+    ((c + 600) * 1000) / 600
+}
+
+priv fn draw_meter_bar(
+    mut b: DrawBuf,
+    x: i64,
+    y: i64,
+    w: i64,
+    h: i64,
+    ch_label: str,
+    peak_db_x10: i64,
+    hold_db_x10: i64,
+) {
+    draw_text(mut b, x, y + (h - 9) / 2, ch_label, COL_MUTED, 9, true)
+    let bx = x + 16
+    let clip_w: i64 = 8
+    let bw = max_i64(80, w - 28 - clip_w)
+    let segs = clamp_i64(bw / 9, 24, 60)
+    let gap: i64 = 2
+    let seg_w = max_i64(3, (bw - gap * (segs - 1)) / segs)
+
+    let peak_n = db_x10_to_norm(peak_db_x10)
+    let hold_n = db_x10_to_norm(hold_db_x10)
+    let lit = (peak_n * segs) / 1000
+    let hold_idx = (hold_n * segs) / 1000
+    // -12 dB = 80% of range, -3 dB = 95% of range
+    let amber_at = (segs * 75) / 100
+    let red_at = (segs * 92) / 100
+
+    let i: i64 = 0
+    while i < segs {
+        let sx = bx + i * (seg_w + gap)
+        let col = if i >= red_at { COL_RED } else if i >= amber_at { COL_AMBER } else { COL_GREEN }
+        if i < lit {
+            draw_rrect(mut b, sx, y, seg_w, h, 1, col)
+        } else if hold_idx > 0 && i == hold_idx - 1 {
+            draw_rrect(mut b, sx, y, seg_w, h, 1, COL_WHITE)
+        } else {
+            draw_rrect(mut b, sx, y, seg_w, h, 1, COL_METER_OFF)
+        }
+        i = i + 1
+    }
+
+    // Clip LED indicator (>= -0.5 dB -> >= -5)
+    let clipped = peak_db_x10 >= -5 || hold_db_x10 >= -5
+    let cx = bx + segs * (seg_w + gap) + 3
+    draw_rrect(mut b, cx, y, clip_w, h, 2, if clipped { COL_RED } else { COL_SURFACE_ALT })
+}
+
+priv fn draw_db_scale_row(mut b: DrawBuf, x: i64, y: i64, w: i64) {
+    let bx = x + 16
+    let bw = max_i64(80, w - 36)
+    let marks: Vec<i64> = [-60, -48, -36, -24, -12, -6, 0]
+    for db in marks {
+        let px = bx + ((db + 60) * bw) / 60
+        let lbl = if db == 0 { "0" } else { "${db}" }
+        draw_text(mut b, px - 6, y, lbl, COL_DIM, 8, false)
+    }
+}
+
+/// Render `TDualLevelMeters` at explicit width & height.
+pub fn render_meters_cmds_sized(s: DawState, w: i64, h: i64) -> str {
+    let b = draw_buf_new()
+    let half = w / 2
+
+    draw_rect(mut b, 0, 0, w, h, COL_BG)
+    draw_line(mut b, 0, h - 1, w, h - 1, COL_BORDER, 1)
+    draw_line(mut b, half, 4, half, h - 4, COL_BORDER, 1)
+
+    // Left half: Playback Output Level Meter (-60..0 dBFS)
+    draw_text(mut b, 12, 4, "PLAYBACK dBFS", COL_CYAN, 9, true)
+    let play_max = max_i64(s.play_peak_l, s.play_peak_r)
+    draw_text_right(mut b, half - 96, 4, 84, fmt_db_x10(play_max), if play_max >= -10 { COL_RED } else { COL_MUTED }, 9, true)
+
+    let bar_h = clamp_i64((h - 32) / 2, 7, 13)
+    let y_l: i64 = 18
+    let y_r = y_l + bar_h + 3
+    draw_meter_bar(mut b, 12, y_l, half - 22, bar_h, "L", s.play_peak_l, s.play_hold_l)
+    draw_meter_bar(mut b, 12, y_r, half - 22, bar_h, "R", s.play_peak_r, s.play_hold_r)
+    draw_db_scale_row(mut b, 12, y_r + bar_h + 2, half - 22)
+
+    // Right half: Recording Input Level Meter + Monitor Toggle
+    let rx = half + 12
+    let rw = w - half - 22
+    draw_text(mut b, rx, 4, "RECORDING INPUT dBFS", if s.recording { COL_RED } else { COL_AMBER }, 9, true)
+
+    // Clickable Monitor toggle pill
+    let mon_w: i64 = 74
+    let mon_x = w - mon_w - 10
+    draw_rrect(mut b, mon_x, 2, mon_w, 14, 3, if s.input_monitor { COL_GREEN } else { COL_SURFACE_ALT })
+    draw_text_center(mut b, mon_x, 2, mon_w, 14, if s.input_monitor { "MON ON" } else { "MON OFF" }, if s.input_monitor { COL_BG } else { COL_MUTED }, 8, true)
+
+    let rec_l = if s.input_monitor || s.recording { s.rec_peak_l } else { -600 }
+    let rec_r = if s.input_monitor || s.recording { s.rec_peak_r } else { -600 }
+    let rec_hl = if s.input_monitor || s.recording { s.rec_hold_l } else { -600 }
+    let rec_hr = if s.input_monitor || s.recording { s.rec_hold_r } else { -600 }
+    draw_meter_bar(mut b, rx, y_l, rw, bar_h, "L", rec_l, rec_hl)
+    draw_meter_bar(mut b, rx, y_r, rw, bar_h, "R", rec_r, rec_hr)
+    draw_db_scale_row(mut b, rx, y_r + bar_h + 2, rw)
+
+    draw_buf_finish(b)
+}
+
+/// Render `TDualLevelMeters` using `compute_daw_layout(s)`.
+pub fn render_meters_cmds(s: DawState) -> str {
+    let lo = compute_daw_layout(s)
+    render_meters_cmds_sized(s, lo.total_w, lo.meter_h)
+}
+
+/// Handle mouse click on `TDualLevelMeters` (toggle input monitor or reset peak-hold / clip LEDs).
+pub fn meters_mouse(mut s: DawState, x: i64, y: i64, phase: i64) {
+    let _ = y
+    if phase != 0 { return }
+    let lo = compute_daw_layout(s)
+    let w = lo.total_w
+    let half = w / 2
+    let mon_x = w - 84
+
+    if x >= mon_x {
+        s.input_monitor = !s.input_monitor
+        s.pending_action = "meters:toggle_monitor"
+        s.status_msg = if s.input_monitor { "Input monitoring ON" } else { "Input monitoring OFF" }
+        return
+    }
+    if x < half {
+        s.play_hold_l = s.play_peak_l
+        s.play_hold_r = s.play_peak_r
+        s.status_msg = "Reset playback peak-hold & clip LEDs"
+    } else {
+        s.rec_hold_l = s.rec_peak_l
+        s.rec_hold_r = s.rec_peak_r
+        s.status_msg = "Reset recording input peak-hold & clip LEDs"
+    }
+}

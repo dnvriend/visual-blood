@@ -1,0 +1,316 @@
+namespace visual_blood_audio_io
+
+/// Raw C-ABI device descriptor matching `AioDeviceInfo` in `c/audio_io_macos.c`.
+@repr(C) @derive(Copy)
+pub struct RawDeviceInfo {
+    pub device_id: u32 = 0
+    pub input_channels: u32 = 0
+    pub output_channels: u32 = 0
+    pub name_len: u32 = 0
+    pub nominal_sample_rate: f64 = 0.0
+    pub is_default_in: u32 = 0
+    pub is_default_out: u32 = 0
+}
+
+/// Native macOS CoreAudio + AudioToolbox (`AudioQueue` & `ExtAudioFile`) C FFI bindings.
+/// All raw FFI declarations live exclusively inside `src/ffi/`.
+pub shareable extern service MacosAudioIo {
+    // Device enumeration (CoreAudio HAL)
+    @target(os: "macos")
+    fn device_count() -> u32 = "aio_device_count";
+    @target(os: "macos")
+    fn device_info(index: u32, mut info: RawDeviceInfo, mut name_buf: [u8]) -> i32 = "aio_device_info";
+    @target(os: "macos")
+    fn default_output_device() -> u32 = "aio_default_output_device";
+    @target(os: "macos")
+    fn default_input_device() -> u32 = "aio_default_input_device";
+
+    // Full-duplex AudioQueue playback
+    @target(os: "macos")
+    fn out_open(device_id: u32, sample_rate: u32, channels: u8) -> i32 = "aio_out_open";
+    @target(os: "macos")
+    fn out_write(@ptr interleaved_f32: [f32], frame_count: u64) -> u64 = "aio_out_write";
+    @target(os: "macos")
+    fn out_buffered() -> u64 = "aio_out_buffered";
+    @target(os: "macos")
+    fn out_pause(paused: u8) -> i32 = "aio_out_pause";
+    @target(os: "macos")
+    fn out_flush() = "aio_out_flush";
+    @target(os: "macos")
+    fn out_close() = "aio_out_close";
+
+    // Full-duplex AudioQueue recording
+    @target(os: "macos")
+    fn in_open(device_id: u32, sample_rate: u32, channels: u8) -> i32 = "aio_in_open";
+    @target(os: "macos")
+    fn in_read(@ptr mut out_interleaved_f32: [f32], max_frames: u64) -> u64 = "aio_in_read";
+    @target(os: "macos")
+    fn in_available() -> u64 = "aio_in_available";
+    @target(os: "macos")
+    fn in_peaks(@ptr mut out_l: [f32], @ptr mut out_r: [f32]) = "aio_in_peaks";
+    @target(os: "macos")
+    fn in_close() = "aio_in_close";
+
+    // ExtAudioFile streaming decoder
+    @target(os: "macos")
+    fn file_open_read(path: [u8], target_sr: u32, target_ch: u8) -> i64 = "aio_file_open_read";
+    @target(os: "macos")
+    fn file_info(
+        handle: i64,
+        @ptr mut out_sr: [u32],
+        @ptr mut out_ch: [u32],
+        @ptr mut out_total_frames: [u64],
+    ) -> i32 = "aio_file_info";
+    @target(os: "macos")
+    fn file_read(handle: i64, @ptr mut out_f32: [f32], max_frames: u64) -> i64 = "aio_file_read";
+    @target(os: "macos")
+    fn file_close(handle: i64) = "aio_file_close";
+
+    // ExtAudioFile streaming encoder
+    @target(os: "macos")
+    fn file_open_write(
+        path: [u8],
+        fmt_id: u32,
+        sample_rate: u32,
+        channels: u8,
+        bit_depth: u8,
+    ) -> i64 = "aio_file_open_write";
+    @target(os: "macos")
+    fn file_write(handle: i64, @ptr in_f32: [f32], frames: u64) -> i32 = "aio_file_write";
+    @target(os: "macos")
+    fn file_close_write(handle: i64) -> i32 = "aio_file_close_write";
+}
+
+priv fn validate_path_bytes(path: str) -> [u8] fails { AudioIoError } {
+    if path.is_empty() {
+        fail AudioIoError { msg: "empty audio file path", code: -1 }
+    }
+    let b: [u8] = path
+    for byte in b {
+        if byte == 0u8 {
+            fail AudioIoError { msg: "audio file path contains interior NUL byte", code: -1 }
+        }
+    }
+    b
+}
+
+/// Safe wrapper for `aio_device_count`.
+pub fn ffi_device_count() -> u32 needs { MacosAudioIo } {
+    MacosAudioIo.device_count()
+}
+
+/// Safe wrapper for `aio_default_output_device`.
+pub fn ffi_default_output_device() -> u32 needs { MacosAudioIo } {
+    MacosAudioIo.default_output_device()
+}
+
+/// Safe wrapper for `aio_default_input_device`.
+pub fn ffi_default_input_device() -> u32 needs { MacosAudioIo } {
+    MacosAudioIo.default_input_device()
+}
+
+/// Safe wrapper for `aio_device_info` returning the descriptor and decoded UTF-8 device name.
+pub fn ffi_device_info(index: u32) -> Option<(RawDeviceInfo, str)> needs { MacosAudioIo } {
+    let info = RawDeviceInfo {}
+    let name_buf: [u8; 512] = [0u8; 512]
+    let rc = MacosAudioIo.device_info(index, mut info, mut name_buf)
+    if rc != 0 {
+        return .None
+    }
+    let n = info.name_len.to_u64()
+    let capped = if n > 512u64 { 512u64 } else { n }
+    let name = try {
+        std.text.from_utf8_slice(name_buf[0..capped])?
+    } catch {
+        std.Malformed { .. } => "Audio Device ${info.device_id}"
+    }
+    .Some((info, name))
+}
+
+/// Safe wrapper for `aio_out_open`.
+pub fn ffi_out_open(device_id: u32, sample_rate: u32, channels: u8) -> i32 needs { MacosAudioIo } {
+    MacosAudioIo.out_open(device_id, sample_rate, channels)
+}
+
+/// Safe bounds-checked wrapper for `aio_out_write`.
+pub fn ffi_out_write(interleaved: [f32], channels: u8) -> u64 needs { MacosAudioIo } {
+    let ch: u64 = if channels == 1u8 { 1u64 } else { 2u64 }
+    let frames = interleaved.len() / ch
+    if frames == 0u64 {
+        return 0u64
+    }
+    MacosAudioIo.out_write(interleaved, frames)
+}
+
+/// Safe wrapper for `aio_out_buffered`.
+pub fn ffi_out_buffered() -> u64 needs { MacosAudioIo } {
+    MacosAudioIo.out_buffered()
+}
+
+/// Safe wrapper for `aio_out_pause`.
+pub fn ffi_out_pause(paused: bool) -> i32 needs { MacosAudioIo } {
+    MacosAudioIo.out_pause(if paused { 1u8 } else { 0u8 })
+}
+
+/// Safe wrapper for `aio_out_flush`.
+pub fn ffi_out_flush() needs { MacosAudioIo } {
+    MacosAudioIo.out_flush()
+}
+
+/// Safe wrapper for `aio_out_close`.
+pub fn ffi_out_close() needs { MacosAudioIo } {
+    MacosAudioIo.out_close()
+}
+
+/// Safe wrapper for `aio_in_open`.
+pub fn ffi_in_open(device_id: u32, sample_rate: u32, channels: u8) -> i32 needs { MacosAudioIo } {
+    MacosAudioIo.in_open(device_id, sample_rate, channels)
+}
+
+/// Safe bounds-checked wrapper for `aio_in_read`.
+pub fn ffi_in_read(mut out_interleaved: [f32], channels: u8) -> u64 needs { MacosAudioIo } {
+    let ch: u64 = if channels == 1u8 { 1u64 } else { 2u64 }
+    let max_frames = out_interleaved.len() / ch
+    if max_frames == 0u64 {
+        return 0u64
+    }
+    MacosAudioIo.in_read(mut out_interleaved, max_frames)
+}
+
+/// Safe wrapper for `aio_in_available`.
+pub fn ffi_in_available() -> u64 needs { MacosAudioIo } {
+    MacosAudioIo.in_available()
+}
+
+/// Safe wrapper for `aio_in_peaks`.
+pub fn ffi_in_peaks() -> (f32, f32) needs { MacosAudioIo } {
+    let l: [f32; 1] = [0.0f32]
+    let r: [f32; 1] = [0.0f32]
+    MacosAudioIo.in_peaks(mut l, mut r)
+    (l[0], r[0])
+}
+
+/// Safe wrapper for `aio_in_close`.
+pub fn ffi_in_close() needs { MacosAudioIo } {
+    MacosAudioIo.in_close()
+}
+
+/// Safe wrapper for `aio_file_open_read`.
+pub fn ffi_file_open_read(
+    path: str,
+    target_sr: u32,
+    target_ch: u8,
+) -> i64 needs { MacosAudioIo } fails { AudioIoError } {
+    let bytes = validate_path_bytes(path)?
+    let handle = MacosAudioIo.file_open_read(bytes, target_sr, target_ch)
+    if handle <= 0 {
+        fail AudioIoError {
+            msg: "ExtAudioFile open read failed for '$path' (status $handle)",
+            code: handle.to_i32(),
+        }
+    }
+    handle
+}
+
+/// Safe wrapper for `aio_file_info`.
+pub fn ffi_file_info(handle: i64) -> (u32, u8, u64) needs { MacosAudioIo } fails { AudioIoError } {
+    let sr: [u32; 1] = [0u32]
+    let ch: [u32; 1] = [0u32]
+    let total: [u64; 1] = [0u64]
+    let rc = MacosAudioIo.file_info(handle, mut sr, mut ch, mut total)
+    if rc != 0 {
+        fail AudioIoError {
+            msg: "ExtAudioFile info failed for handle $handle",
+            code: rc,
+        }
+    }
+    (sr[0], ch[0].to_u8(), total[0])
+}
+
+/// Safe bounds-checked wrapper for `aio_file_read`.
+pub fn ffi_file_read(
+    handle: i64,
+    mut out_interleaved: [f32],
+    channels: u8,
+) -> u64 needs { MacosAudioIo } fails { AudioIoError } {
+    if channels == 0u8 {
+        fail AudioIoError { msg: "invalid channel count 0", code: -1 }
+    }
+    let ch = channels.to_u64()
+    let max_frames = out_interleaved.len() / ch
+    if max_frames == 0u64 {
+        return 0u64
+    }
+    let got = MacosAudioIo.file_read(handle, mut out_interleaved, max_frames)
+    if got < 0 {
+        fail AudioIoError {
+            msg: "ExtAudioFile read failed (status $got)",
+            code: got.to_i32(),
+        }
+    }
+    got.to_u64()
+}
+
+/// Safe wrapper for `aio_file_close`.
+pub fn ffi_file_close(handle: i64) needs { MacosAudioIo } {
+    if handle > 0 {
+        MacosAudioIo.file_close(handle)
+    }
+}
+
+/// Safe wrapper for `aio_file_open_write`.
+pub fn ffi_file_open_write(
+    path: str,
+    fmt_id: u32,
+    sample_rate: u32,
+    channels: u8,
+    bit_depth: u8,
+) -> i64 needs { MacosAudioIo } fails { AudioIoError } {
+    let bytes = validate_path_bytes(path)?
+    let handle = MacosAudioIo.file_open_write(bytes, fmt_id, sample_rate, channels, bit_depth)
+    if handle <= 0 {
+        fail AudioIoError {
+            msg: "ExtAudioFile open write failed for '$path' (status $handle)",
+            code: handle.to_i32(),
+        }
+    }
+    handle
+}
+
+/// Safe bounds-checked wrapper for `aio_file_write`.
+pub fn ffi_file_write(
+    handle: i64,
+    interleaved: [f32],
+    channels: u8,
+) -> u64 needs { MacosAudioIo } fails { AudioIoError } {
+    if channels == 0u8 {
+        fail AudioIoError { msg: "invalid channel count 0", code: -1 }
+    }
+    let ch = channels.to_u64()
+    let frames = interleaved.len() / ch
+    if frames == 0u64 {
+        return 0u64
+    }
+    let rc = MacosAudioIo.file_write(handle, interleaved, frames)
+    if rc != 0 {
+        fail AudioIoError {
+            msg: "ExtAudioFile write failed (status $rc)",
+            code: rc,
+        }
+    }
+    frames
+}
+
+/// Safe wrapper for `aio_file_close_write`.
+pub fn ffi_file_close_write(handle: i64) needs { MacosAudioIo } fails { AudioIoError } {
+    if handle <= 0 {
+        return
+    }
+    let rc = MacosAudioIo.file_close_write(handle)
+    if rc != 0 {
+        fail AudioIoError {
+            msg: "ExtAudioFile close write failed (status $rc)",
+            code: rc,
+        }
+    }
+}

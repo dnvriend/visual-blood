@@ -1,0 +1,706 @@
+namespace visual_blood_audio_store
+
+// Audacity 4.1-inspired Non-Linear Audio Editor (NLE) Core Domain Model.
+// Pure domain types, fade curves, envelopes, labels (.txt / .srt), tracks, and projects.
+// Zero capabilities required.
+
+pub const DEFAULT_SAMPLE_RATE: i64 = 48000
+pub const DEFAULT_BPM: f64 = 120.0
+pub const FADE_LOG_RANGE_DB: f64 = -40.0
+pub const FADE_FLOOR: f64 = 0.01
+pub const LN10: f64 = 2.302585092994046
+
+@derive(Copy, Eq, std.Json)
+pub enum TrackType {
+    Mono
+    Stereo
+    Label
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum SampleFormat {
+    Int16
+    Int24
+    Float32
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum TrackViewMode {
+    Waveform
+    Spectrogram
+    WaveformAndSpectrogram
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum TrackRulerType {
+    Linear
+    DbLinear
+    DbLog
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum FadeType {
+    Linear
+    Exponential
+    Logarithmic
+    SquareRoot
+    EqualPower
+    SCurve
+}
+
+/// Convert decibels to linear gain multiplier (`-inf` / `<= -120 dB` maps to `0.0`).
+pub fn db_to_linear(db: f64) -> f64 {
+    if db <= -120.0 {
+        return 0.0
+    }
+    std.f64.pow(10.0, db / 20.0)
+}
+
+/// Convert linear gain multiplier to decibels (clamped at `-120.0 dB` for `<= 0`).
+pub fn linear_to_db(gain: f64) -> f64 {
+    if gain <= 0.000001 {
+        return -120.0
+    }
+    20.0 * std.f64.log10(gain)
+}
+
+/// Audacity 4.1 fade curve evaluator supporting all 6 canonical curve shapes.
+@derive(Copy, Eq)
+pub struct FadeCurve {}
+
+/// Evaluate an Audacity fade curve at normalized position `t` in `[0.0, 1.0]`.
+/// For fade-in (`is_fade_out = false`): `0.0 -> 0.0`, `1.0 -> 1.0`.
+/// For fade-out (`is_fade_out = true`): `0.0 -> 1.0`, `1.0 -> 0.0`.
+pub fn FadeCurve.eval(kind: FadeType, t: f64, is_fade_out: bool) -> f64 {
+    let clamped = std.f64.clamp(t, 0.0, 1.0)
+    let u = if is_fade_out { 1.0 - clamped } else { clamped }
+    match kind {
+        FadeType.Linear => u,
+        FadeType.Exponential => {
+            let exponent = FADE_LOG_RANGE_DB * LN10 / 20.0
+            let raw = (std.f64.exp(exponent * (1.0 - u)) - FADE_FLOOR) / (1.0 - FADE_FLOOR)
+            std.f64.clamp(raw, 0.0, 1.0)
+        }
+        FadeType.Logarithmic => {
+            let v = FADE_FLOOR + u * (1.0 - FADE_FLOOR)
+            let raw = 1.0 - 20.0 * std.f64.log10(v) / FADE_LOG_RANGE_DB
+            std.f64.clamp(raw, 0.0, 1.0)
+        }
+        FadeType.SquareRoot => std.f64.sqrt(u),
+        FadeType.EqualPower => std.f64.sin(std.f64.HALF_PI * u),
+        FadeType.SCurve => 0.5 * (1.0 - std.f64.cos(std.f64.PI * u)),
+    }
+}
+
+/// A single control point on a clip's piecewise-linear gain envelope.
+@derive(Copy, Eq, std.Json)
+pub struct EnvelopePoint {
+    pub sample_pos: i64
+    pub gain: f64
+}
+
+/// Piecewise-linear automation envelope sorted ascending by `sample_pos`.
+@derive(Eq, std.Json)
+pub struct Envelope {
+    pub points: Vec<EnvelopePoint> = []
+}
+
+pub fn Envelope.new() -> Envelope {
+    Envelope { points: [] }
+}
+
+/// Evaluate piecewise-linear envelope gain at `sample_pos`.
+/// Empty envelopes return unity (`1.0`). Positions outside the point span clamp to boundary values.
+pub fn Envelope.eval_gain(env: Envelope, sample_pos: i64) -> f64 {
+    let n = env.points.len()
+    if n == 0 {
+        return 1.0
+    }
+    if sample_pos <= env.points[0].sample_pos {
+        return env.points[0].gain
+    }
+    if sample_pos >= env.points[n - 1].sample_pos {
+        return env.points[n - 1].gain
+    }
+    let i: u64 = 0
+    while i + 1 < n {
+        let a = env.points[i]
+        let b = env.points[i + 1]
+        if sample_pos >= a.sample_pos && sample_pos <= b.sample_pos {
+            let span = b.sample_pos - a.sample_pos
+            if span <= 0 {
+                return b.gain
+            }
+            let frac = (sample_pos - a.sample_pos).to_f64() / span.to_f64()
+            return a.gain + (b.gain - a.gain) * frac
+        }
+        i += 1
+    }
+    env.points[n - 1].gain
+}
+
+/// Insert or replace a control point at `sample_pos`, maintaining ascending sample order.
+pub fn Envelope.insert_point(mut env: Envelope, sample_pos: i64, gain: f64) {
+    let clamped_gain = std.f64.max(gain, 0.0)
+    let pt = EnvelopePoint { sample_pos: sample_pos, gain: clamped_gain }
+    let i: u64 = 0
+    while i < env.points.len() {
+        if env.points[i].sample_pos == sample_pos {
+            env.points[i] = pt
+            return
+        }
+        if env.points[i].sample_pos > sample_pos {
+            let next: Vec<EnvelopePoint> = Vec.with_capacity(env.points.len() + 1)
+            let j: u64 = 0
+            while j < i {
+                next.push(env.points[j])
+                j += 1
+            }
+            next.push(pt)
+            while j < env.points.len() {
+                next.push(env.points[j])
+                j += 1
+            }
+            env.points = move next
+            return
+        }
+        i += 1
+    }
+    env.points.push(pt)
+}
+
+/// Remove the control point at `index`. Returns `false` if out of bounds.
+pub fn Envelope.remove_point(mut env: Envelope, index: u64) -> bool {
+    if index >= env.points.len() {
+        return false
+    }
+    let next: Vec<EnvelopePoint> = Vec.with_capacity(env.points.len() - 1)
+    let i: u64 = 0
+    while i < env.points.len() {
+        if i != index {
+            next.push(env.points[i])
+        }
+        i += 1
+    }
+    env.points = move next
+    true
+}
+
+/// Move the control point at `index` to `(new_sample_pos, new_gain)` and keep sorted order.
+pub fn Envelope.move_point(mut env: Envelope, index: u64, new_sample_pos: i64, new_gain: f64) -> bool {
+    if !env.remove_point(index) {
+        return false
+    }
+    env.insert_point(new_sample_pos, new_gain)
+    true
+}
+
+/// Extract and rebase an envelope for sub-range `[start_offset, end_offset)`.
+pub fn Envelope.slice_range(env: Envelope, start_offset: i64, end_offset: i64) -> Envelope {
+    let out = Envelope.new()
+    if env.points.is_empty() || end_offset <= start_offset {
+        return out
+    }
+    let start_gain = env.eval_gain(start_offset)
+    let end_gain = env.eval_gain(end_offset)
+    out.insert_point(0, start_gain)
+    let i: u64 = 0
+    while i < env.points.len() {
+        let p = env.points[i]
+        if p.sample_pos > start_offset && p.sample_pos < end_offset {
+            out.insert_point(p.sample_pos - start_offset, p.gain)
+        }
+        i += 1
+    }
+    out.insert_point(end_offset - start_offset, end_gain)
+    out
+}
+
+/// Non-destructive audio clip referencing immutable sample blocks.
+@derive(Eq, std.Json)
+pub struct Clip {
+    pub id: i64
+    pub title: str
+    pub color_idx: i64 = 0
+    pub start_sample: i64 = 0
+    pub length_samples: i64 = 0
+    pub trim_left: i64 = 0
+    pub trim_right: i64 = 0
+    pub block_ids: Vec<i64> = []
+    pub gain_db: f64 = 0.0
+    pub fade_in_samples: i64 = 0
+    pub fade_out_samples: i64 = 0
+    pub fade_in_type: FadeType = FadeType.SCurve
+    pub fade_out_type: FadeType = FadeType.SCurve
+    pub pitch_semitones: f64 = 0.0
+    pub speed_ratio: f64 = 1.0
+    pub envelope: Envelope = Envelope { points: [] }
+}
+
+pub fn Clip.new(id: i64, title: str, start_sample: i64, length_samples: i64, move block_ids: Vec<i64>) -> Clip {
+    Clip {
+        id: id,
+        title: title.clone(),
+        color_idx: 0,
+        start_sample: std.num.max(start_sample, 0),
+        length_samples: std.num.max(length_samples, 0),
+        trim_left: 0,
+        trim_right: 0,
+        block_ids: move block_ids,
+        gain_db: 0.0,
+        fade_in_samples: 0,
+        fade_out_samples: 0,
+        fade_in_type: FadeType.SCurve,
+        fade_out_type: FadeType.SCurve,
+        pitch_semitones: 0.0,
+        speed_ratio: 1.0,
+        envelope: Envelope.new(),
+    }
+}
+
+/// Timeline sample where `clip` ends (exclusive).
+pub fn Clip.end_sample(clip: Clip) -> i64 {
+    clip.start_sample + clip.length_samples
+}
+
+/// Total untrimmed source duration backed by this clip's blocks.
+pub fn Clip.source_length(clip: Clip) -> i64 {
+    clip.trim_left + clip.length_samples + clip.trim_right
+}
+
+/// Evaluate combined fade-in and fade-out multiplier at clip-local sample offset.
+pub fn Clip.fade_gain_at(clip: Clip, local_sample: i64) -> f64 {
+    if clip.length_samples <= 0 {
+        return 1.0
+    }
+    let gain = 1.0
+    let fi = std.num.clamp(clip.fade_in_samples, 0, clip.length_samples)
+    if fi > 0 && local_sample < fi {
+        let t = local_sample.to_f64() / fi.to_f64()
+        gain = gain * FadeCurve.eval(clip.fade_in_type, t, false)
+    }
+    let fo = std.num.clamp(clip.fade_out_samples, 0, clip.length_samples - fi)
+    let fo_start = clip.length_samples - fo
+    if fo > 0 && local_sample >= fo_start {
+        let t = (local_sample - fo_start).to_f64() / fo.to_f64()
+        gain = gain * FadeCurve.eval(clip.fade_out_type, t, true)
+    }
+    gain
+}
+
+/// Evaluate total clip gain (clip dB gain * fade curve * envelope) at clip-local sample offset.
+pub fn Clip.effective_gain_at(clip: Clip, local_sample: i64) -> f64 {
+    db_to_linear(clip.gain_db) * clip.fade_gain_at(local_sample) * clip.envelope.eval_gain(local_sample)
+}
+
+/// Point or region label with optional spectral frequency bounds (Hz).
+@derive(Eq, std.Json)
+pub struct Label {
+    pub id: i64
+    pub title: str
+    pub start_sample: i64 = 0
+    pub end_sample: i64 = 0
+    pub low_freq_hz: f64 = 0.0
+    pub high_freq_hz: f64 = 0.0
+}
+
+pub fn Label.new(id: i64, title: str, start_sample: i64, end_sample: i64) -> Label {
+    let s = std.num.max(start_sample, 0)
+    let e = std.num.max(end_sample, s)
+    Label {
+        id: id,
+        title: title.clone(),
+        start_sample: s,
+        end_sample: e,
+        low_freq_hz: 0.0,
+        high_freq_hz: 0.0,
+    }
+}
+
+/// Format an `f64` cleanly with fixed decimal precision (6 fractional digits).
+priv fn format_fixed6(val: f64) -> str {
+    let neg = val < 0.0
+    let abs_v = std.f64.abs(val)
+    let scaled = std.f64.round(abs_v * 1000000.0).to_i64()
+    let whole = scaled / 1000000
+    let frac = scaled - whole * 1000000
+    let b = std.text.Builder.new()
+    if neg && scaled > 0 {
+        b.push_str("-")
+    }
+    b.push_i64(whole)
+    b.push_str(".")
+    // Zero-pad 6 digits
+    let div: i64 = 100000
+    while div >= 1 {
+        let digit = (frac / div) % 10
+        b.push_byte((48 + digit).to_u8())
+        div = div / 10
+    }
+    b.finish()
+}
+
+priv fn push_padded_int(mut b: std.text.Builder, val: i64, width: i64) {
+    let v = std.num.max(val, 0)
+    let div: i64 = 1
+    let i: i64 = 1
+    while i < width {
+        div = div * 10
+        i += 1
+    }
+    while div >= 1 {
+        let d = (v / div) % 10
+        b.push_byte((48 + d).to_u8())
+        div = div / 10
+    }
+}
+
+/// Format sample offset as SubRip timestamp `HH:MM:SS,mmm`.
+priv fn format_srt_time(sample: i64, sample_rate: i64) -> str {
+    let sr = std.num.max(sample_rate, 1)
+    let total_ms = std.f64.round(std.num.max(sample, 0).to_f64() * 1000.0 / sr.to_f64()).to_i64()
+    let ms = total_ms % 1000
+    let total_s = total_ms / 1000
+    let sec = total_s % 60
+    let total_m = total_s / 60
+    let min = total_m % 60
+    let hrs = total_m / 60
+    let b = std.text.Builder.new()
+    push_padded_int(mut b, hrs, 2)
+    b.push_str(":")
+    push_padded_int(mut b, min, 2)
+    b.push_str(":")
+    push_padded_int(mut b, sec, 2)
+    b.push_str(",")
+    push_padded_int(mut b, ms, 3)
+    b.finish()
+}
+
+/// Parse a SubRip timestamp `HH:MM:SS,mmm` (or `.mmm`) into sample offset.
+priv fn parse_srt_time(text: str, sample_rate: i64) -> i64 fails { std.Malformed } {
+    let trimmed = text.trim()
+    let norm = trimmed.replace(".", ",")
+    let comma_parts = norm.split(",")
+    if comma_parts.len() != 2 {
+        fail std.Malformed { at: 0 }
+    }
+    let hms_parts = comma_parts[0].split(":")
+    if hms_parts.len() != 3 {
+        fail std.Malformed { at: 0 }
+    }
+    let hrs = try { std.num.parse_i64(hms_parts[0].trim())? } catch { _ => fail std.Malformed { at: 0 } }
+    let min = try { std.num.parse_i64(hms_parts[1].trim())? } catch { _ => fail std.Malformed { at: 0 } }
+    let sec = try { std.num.parse_i64(hms_parts[2].trim())? } catch { _ => fail std.Malformed { at: 0 } }
+    let ms = try { std.num.parse_i64(comma_parts[1].trim())? } catch { _ => fail std.Malformed { at: 0 } }
+    let total_ms = ((hrs * 60 + min) * 60 + sec) * 1000 + ms
+    let sr = std.num.max(sample_rate, 1)
+    std.f64.round(total_ms.to_f64() * sr.to_f64() / 1000.0).to_i64()
+}
+
+/// Export labels in Audacity tab-separated `.txt` format.
+/// Labels with spectral bounds emit Audacity's `\<TAB>low_hz<TAB>high_hz` continuation line.
+pub fn export_labels_txt(labels: [Label], sample_rate: i64) -> str {
+    let sr = std.num.max(sample_rate, 1).to_f64()
+    let b = std.text.Builder.new()
+    let i: u64 = 0
+    while i < labels.len {
+        let lbl = labels[i]
+        let start_s = lbl.start_sample.to_f64() / sr
+        let end_s = lbl.end_sample.to_f64() / sr
+        b.push_str(format_fixed6(start_s))
+        b.push_str("\t")
+        b.push_str(format_fixed6(end_s))
+        b.push_str("\t")
+        b.push_str(lbl.title)
+        b.push_str("\n")
+        if lbl.low_freq_hz > 0.0 || lbl.high_freq_hz > 0.0 {
+            b.push_str("\\\t")
+            b.push_str(format_fixed6(lbl.low_freq_hz))
+            b.push_str("\t")
+            b.push_str(format_fixed6(lbl.high_freq_hz))
+            b.push_str("\n")
+        }
+        i += 1
+    }
+    b.finish()
+}
+
+/// Import labels from Audacity tab-separated `.txt` format.
+/// Supports `start<TAB>end<TAB>title`, `start<TAB>title` point labels, and `\<TAB>low<TAB>high` spectral lines.
+pub fn import_labels_txt(text: str, sample_rate: i64, start_id: i64) -> Vec<Label> fails { std.Malformed } {
+    let sr = std.num.max(sample_rate, 1).to_f64()
+    let out: Vec<Label> = []
+    let next_id = start_id
+    let lines = text.lines()
+    let i: u64 = 0
+    while i < lines.len() {
+        let raw_line = lines[i].trim_end()
+        if raw_line.is_empty() {
+            i += 1
+            continue
+        }
+        let cols = raw_line.split("\t")
+        if cols.len() >= 3 && cols[0] == "\\" {
+            if !out.is_empty() {
+                let low = std.num.parse_f64(cols[1].trim())?
+                let high = std.num.parse_f64(cols[2].trim())?
+                let last_idx = out.len() - 1
+                out[last_idx].low_freq_hz = low
+                out[last_idx].high_freq_hz = high
+            }
+            i += 1
+            continue
+        }
+        if cols.len() < 2 {
+            fail std.Malformed { at: i }
+        }
+        let start_sec = std.num.parse_f64(cols[0].trim())?
+        let start_samp = std.f64.round(std.f64.max(start_sec, 0.0) * sr).to_i64()
+        let end_samp = start_samp
+        let title = ""
+        if cols.len() >= 3 {
+            let end_sec = std.num.parse_f64(cols[1].trim())?
+            end_samp = std.f64.round(std.f64.max(end_sec, 0.0) * sr).to_i64()
+            title = cols[2].clone()
+        } else {
+            title = cols[1].clone()
+        }
+        let lbl = Label.new(next_id, title, start_samp, end_samp)
+        out.push(move lbl)
+        next_id += 1
+        i += 1
+    }
+    out
+}
+
+/// Export labels in SubRip `.srt` subtitle format.
+pub fn export_labels_srt(labels: [Label], sample_rate: i64) -> str {
+    let b = std.text.Builder.new()
+    let i: u64 = 0
+    while i < labels.len {
+        let lbl = labels[i]
+        b.push_i64((i + 1).to_i64())
+        b.push_str("\n")
+        b.push_str(format_srt_time(lbl.start_sample, sample_rate))
+        b.push_str(" --> ")
+        b.push_str(format_srt_time(lbl.end_sample, sample_rate))
+        b.push_str("\n")
+        b.push_str(lbl.title)
+        b.push_str("\n\n")
+        i += 1
+    }
+    b.finish()
+}
+
+/// Import labels from SubRip `.srt` subtitle format.
+pub fn import_labels_srt(text: str, sample_rate: i64, start_id: i64) -> Vec<Label> fails { std.Malformed } {
+    let out: Vec<Label> = []
+    let next_id = start_id
+    let lines = text.lines()
+    let n = lines.len()
+    let i: u64 = 0
+    while i < n {
+        // Skip blank lines
+        while i < n && lines[i].trim().is_empty() {
+            i += 1
+        }
+        if i >= n {
+            break
+        }
+        // Optional sequence index line before timestamp line
+        let time_line = lines[i].trim()
+        if !time_line.contains("-->") {
+            i += 1
+            if i >= n {
+                break
+            }
+            time_line = lines[i].trim()
+        }
+        let parts = time_line.split("-->")
+        if parts.len() != 2 {
+            fail std.Malformed { at: i }
+        }
+        let start_samp = parse_srt_time(parts[0], sample_rate)?
+        let end_samp = parse_srt_time(parts[1], sample_rate)?
+        i += 1
+        let text_lines: Vec<str> = []
+        while i < n && !lines[i].trim().is_empty() {
+            text_lines.push(lines[i].trim_end())
+            i += 1
+        }
+        let title = std.text.join(text_lines, "\n")
+        let lbl = Label.new(next_id, title, start_samp, end_samp)
+        out.push(move lbl)
+        next_id += 1
+    }
+    out
+}
+
+/// An audio or label track within a project.
+@derive(Eq, std.Json)
+pub struct Track {
+    pub id: i64
+    pub title: str
+    pub track_type: TrackType = TrackType.Stereo
+    pub format: SampleFormat = SampleFormat.Float32
+    pub sample_rate: i64 = DEFAULT_SAMPLE_RATE
+    pub gain_db: f64 = 0.0
+    pub pan: f64 = 0.0
+    pub mute: bool = false
+    pub solo: bool = false
+    pub view_mode: TrackViewMode = TrackViewMode.Waveform
+    pub ruler_type: TrackRulerType = TrackRulerType.Linear
+    pub clips: Vec<Clip> = []
+    pub labels: Vec<Label> = []
+}
+
+pub fn Track.new(id: i64, title: str, track_type: TrackType, format: SampleFormat, sample_rate: i64) -> Track {
+    Track {
+        id: id,
+        title: title.clone(),
+        track_type: track_type,
+        format: format,
+        sample_rate: std.num.max(sample_rate, 1),
+        gain_db: 0.0,
+        pan: 0.0,
+        mute: false,
+        solo: false,
+        view_mode: TrackViewMode.Waveform,
+        ruler_type: TrackRulerType.Linear,
+        clips: [],
+        labels: [],
+    }
+}
+
+/// Channel count for a track (`1` for Mono, `2` for Stereo, `0` for Label).
+pub fn Track.channels(track: Track) -> i64 {
+    match track.track_type {
+        TrackType.Mono => 1,
+        TrackType.Stereo => 2,
+        TrackType.Label => 0,
+    }
+}
+
+/// Active time and optional spectral frequency selection across tracks.
+@derive(Eq, std.Json)
+pub struct SelectionRange {
+    pub start_sample: i64 = 0
+    pub end_sample: i64 = 0
+    pub track_ids: Vec<i64> = []
+    pub low_freq_hz: f64 = 0.0
+    pub high_freq_hz: f64 = 0.0
+}
+
+pub fn SelectionRange.empty() -> SelectionRange {
+    SelectionRange {
+        start_sample: 0,
+        end_sample: 0,
+        track_ids: [],
+        low_freq_hz: 0.0,
+        high_freq_hz: 0.0,
+    }
+}
+
+pub fn SelectionRange.is_empty(sel: SelectionRange) -> bool {
+    sel.end_sample <= sel.start_sample
+}
+
+pub fn SelectionRange.length_samples(sel: SelectionRange) -> i64 {
+    std.num.max(sel.end_sample - sel.start_sample, 0)
+}
+
+/// Top-level Non-Linear Audio Editor project document (CoW snapshot unit).
+@derive(Eq, std.Json)
+pub struct Project {
+    pub title: str
+    pub sample_rate: i64 = DEFAULT_SAMPLE_RATE
+    pub bpm: f64 = DEFAULT_BPM
+    pub time_sig_num: i64 = 4
+    pub time_sig_den: i64 = 4
+    pub tracks: Vec<Track> = []
+    pub selection: SelectionRange = SelectionRange { start_sample: 0, end_sample: 0, track_ids: [], low_freq_hz: 0.0, high_freq_hz: 0.0 }
+    pub loop_start: i64 = 0
+    pub loop_end: i64 = 0
+    pub loop_active: bool = false
+    pub next_track_id: i64 = 1
+    pub next_clip_id: i64 = 1
+    pub next_label_id: i64 = 1
+}
+
+pub fn Project.new(title: str, sample_rate: i64) -> Project {
+    Project {
+        title: title.clone(),
+        sample_rate: std.num.max(sample_rate, 1),
+        bpm: DEFAULT_BPM,
+        time_sig_num: 4,
+        time_sig_den: 4,
+        tracks: [],
+        selection: SelectionRange.empty(),
+        loop_start: 0,
+        loop_end: 0,
+        loop_active: false,
+        next_track_id: 1,
+        next_clip_id: 1,
+        next_label_id: 1,
+    }
+}
+
+/// Allocate a monotonically increasing track ID on `proj`.
+pub fn Project.alloc_track_id(mut proj: Project) -> i64 {
+    let id = proj.next_track_id
+    proj.next_track_id += 1
+    id
+}
+
+/// Allocate a monotonically increasing clip ID on `proj`.
+pub fn Project.alloc_clip_id(mut proj: Project) -> i64 {
+    let id = proj.next_clip_id
+    proj.next_clip_id += 1
+    id
+}
+
+/// Allocate a monotonically increasing label ID on `proj`.
+pub fn Project.alloc_label_id(mut proj: Project) -> i64 {
+    let id = proj.next_label_id
+    proj.next_label_id += 1
+    id
+}
+
+/// Find the index of a track by ID.
+pub fn Project.find_track_index(proj: Project, track_id: i64) -> Option<u64> {
+    let i: u64 = 0
+    while i < proj.tracks.len() {
+        if proj.tracks[i].id == track_id {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+/// Total duration of the project in samples (furthest clip or label end).
+pub fn Project.duration_samples(proj: Project) -> i64 {
+    let max_end: i64 = 0
+    let ti: u64 = 0
+    while ti < proj.tracks.len() {
+        let tr = proj.tracks[ti]
+        let ci: u64 = 0
+        while ci < tr.clips.len() {
+            let e = tr.clips[ci].end_sample()
+            if e > max_end {
+                max_end = e
+            }
+            ci += 1
+        }
+        let li: u64 = 0
+        while li < tr.labels.len() {
+            let e = tr.labels[li].end_sample
+            if e > max_end {
+                max_end = e
+            }
+            li += 1
+        }
+        ti += 1
+    }
+    max_end
+}

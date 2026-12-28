@@ -1,0 +1,379 @@
+namespace visual_blood_daw_ui
+
+priv fn is_json_array(s: str) -> bool {
+    if !s.starts_with("[") || !s.ends_with("]") || s.len() <= 2 {
+        return false
+    }
+    try {
+        let _ = std.json.format_pretty(s)?
+        true
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+}
+
+test "Responsive DawLayout scaling and timecode/format helpers" {
+    let s = default_daw_state()
+    let lo_default = compute_daw_layout(s)
+    assert lo_default.total_w == 1280
+    assert lo_default.total_h == 800
+    assert lo_default.header_rail_w + lo_default.timeline_w == lo_default.total_w
+    assert lo_default.fx_rack_w + lo_default.spectrum_w + lo_default.history_w == lo_default.total_w
+    assert lo_default.transport_h + lo_default.meter_h + lo_default.timeline_h + lo_default.bottom_h + lo_default.status_h == lo_default.total_h
+
+    // Fullscreen 2560x1440 scaling
+    assert set_daw_viewport(mut s, 2560, 1440)
+    assert !set_daw_viewport(mut s, 2560, 1440)
+    let lo_4k = compute_daw_layout(s)
+    assert lo_4k.total_w == 2560
+    assert lo_4k.total_h == 1440
+    assert lo_4k.header_rail_w + lo_4k.timeline_w == 2560
+    assert lo_4k.fx_rack_w + lo_4k.spectrum_w + lo_4k.history_w == 2560
+    assert lo_4k.timeline_h > lo_default.timeline_h
+
+    // Timecode, dB, pan, and mouse number decoding
+    assert fmt_timecode_ms(0) == "00:00:00.000"
+    assert fmt_timecode_ms(3723456) == "01:02:03.456"
+    assert fmt_db_x10(15) == "+1.5 dB"
+    assert fmt_db_x10(-45) == "-4.5 dB"
+    assert fmt_db_x10(0) == "0.0 dB"
+    assert fmt_pan(0) == "C"
+    assert fmt_pan(-35) == "L35"
+    assert fmt_pan(42) == "R42"
+
+    // BSKDrawView modifier bitfield decoding: phase=3, shift(+10) + cmd(+20) + ctrl(+80) = 113
+    let (ph, sh, cm, op, ct) = decode_mouse_number(113)
+    assert ph == 3
+    assert sh
+    assert cm
+    assert !op
+    assert ct
+    assert cursor_for_tool(.Select) == "ibeam"
+    assert cursor_for_tool(.Envelope) == "resize_ns"
+    assert cursor_for_tool(.Draw) == "crosshair"
+}
+
+test "All 8 atomic DAW renderers emit valid BSKDrawView JSON with new primitives" {
+    let s = default_daw_state()
+
+    let tr_json = render_transport_cmds(s)
+    assert is_json_array(tr_json)
+    assert tr_json.contains("00:00:02.450")
+    assert tr_json.contains("F1 SEL")
+    assert tr_json.contains("SNAP ON")
+
+    let hdr_json = render_track_header_cmds(s)
+    assert is_json_array(hdr_json)
+    assert hdr_json.contains("Host Voice")
+    assert hdr_json.contains("Music Bed")
+    assert hdr_json.contains("Chapters")
+    assert hdr_json.contains("SPLIT")
+    assert hdr_json.contains("SPEC")
+
+    let tl_json = render_timeline_cmds(s)
+    assert is_json_array(tl_json)
+    assert tl_json.contains("\"op\":\"minmax_wave\"")
+    assert tl_json.contains("\"color2\":")
+    assert tl_json.contains("\"mins\":[")
+    assert tl_json.contains("\"maxs\":[")
+    assert tl_json.contains("\"rms\":[")
+    assert tl_json.contains("\"op\":\"heatmap\"")
+    assert tl_json.contains("\"palette\":\"roseus\"")
+    assert tl_json.contains("\"op\":\"polygon\"")
+    assert tl_json.contains("\"closed\":false")
+    assert tl_json.contains("Intro VO")
+    assert tl_json.contains("01 Intro")
+
+    let m_json = render_meters_cmds(s)
+    assert is_json_array(m_json)
+    assert m_json.contains("PLAYBACK dBFS")
+    assert m_json.contains("RECORDING INPUT dBFS")
+    assert m_json.contains("MON ON")
+
+    let fx_json = render_effect_rack_cmds(s)
+    assert is_json_array(fx_json)
+    assert fx_json.contains("Compressor")
+    assert fx_json.contains("Threshold")
+    assert fx_json.contains("APPLY")
+
+    let sp_json = render_spectrum_cmds(s)
+    assert is_json_array(sp_json)
+    assert sp_json.contains("PLOT SPECTRUM")
+    assert sp_json.contains("\"op\":\"polygon\"")
+    assert sp_json.contains("20k")
+
+    let hi_json = render_history_cmds(s)
+    assert is_json_array(hi_json)
+    assert hi_json.contains("HISTORY")
+    assert hi_json.contains("Insert Compressor FX")
+
+    let st_json = render_status_bar_cmds(s)
+    assert is_json_array(st_json)
+    assert st_json.contains("READY")
+}
+
+test "TAudacityTransport buttons, tool selector, zoom, ruler mode, and snap interactions" {
+    let s = default_daw_state()
+    assert !s.playing
+
+    // Click Play button (index 1 -> x = 12 + 38 + 15 = 65)
+    dispatch_daw_mouse(mut s, "transport", "65:24", 0)
+    assert s.playing
+    assert !s.paused
+
+    // Click Pause button (index 2 -> x = 12 + 76 + 15 = 103)
+    dispatch_daw_mouse(mut s, "transport", "103:24", 0)
+    assert s.paused
+
+    // Click Stop button (index 3 -> x = 12 + 114 + 15 = 141)
+    dispatch_daw_mouse(mut s, "transport", "141:24", 0)
+    assert !s.playing
+    assert !s.paused
+
+    // Click Skip Start (index 0 -> x = 20)
+    dispatch_daw_mouse(mut s, "transport", "20:24", 0)
+    assert s.playhead_ms == 0
+
+    // Click Skip End (index 4 -> x = 12 + 152 + 15 = 179)
+    dispatch_daw_mouse(mut s, "transport", "179:24", 0)
+    assert s.playhead_ms >= 14000
+
+    // Click Record (index 5 -> x = 12 + 190 + 15 = 217)
+    dispatch_daw_mouse(mut s, "transport", "217:24", 0)
+    assert s.recording
+    assert s.playing
+
+    // Click Loop (index 6 -> x = 12 + 228 + 15 = 255)
+    let before_loop = s.looping
+    dispatch_daw_mouse(mut s, "transport", "255:24", 0)
+    assert s.looping != before_loop
+
+    // Click Timecode LCD toggles Time <-> Beats
+    dispatch_daw_mouse(mut s, "transport", "340:24", 0)
+    assert s.ruler_mode == .Beats
+    assert render_transport_cmds(s).contains("BPM")
+
+    // Click F2 Envelope tool (tools_x = 464, tool 1 = 464 + 51 + 10 = 525)
+    dispatch_daw_mouse(mut s, "transport", "525:24", 0)
+    assert s.tool == .Envelope
+}
+
+test "TTrackHeaderRail mute, solo, arm, view mode cycle, gain/pan drag, and add track" {
+    let s = default_daw_state()
+    let lo = compute_daw_layout(s)
+    // Track 0 starts at y = lo.ruler_h (28). Row 2 buttons are at ly=26..44 -> y=60
+    dispatch_daw_mouse(mut s, "header", "20:60", 0)
+    assert s.tracks[0].mute
+    dispatch_daw_mouse(mut s, "header", "44:60", 0)
+    assert s.tracks[0].solo
+    dispatch_daw_mouse(mut s, "header", "70:60", 0)
+    assert !s.tracks[0].armed
+
+    // Cycle view mode WAVE -> SPEC -> SPLIT
+    assert s.tracks[0].view_mode == .Waveform
+    dispatch_daw_mouse(mut s, "header", "105:60", 0)
+    assert s.tracks[0].view_mode == .Spectrogram
+    dispatch_daw_mouse(mut s, "header", "105:60", 0)
+    assert s.tracks[0].view_mode == .Split
+
+    // Gain slider drag (ly=56 -> y=84)
+    let before_gain = s.tracks[0].gain_db_x10
+    dispatch_daw_mouse(mut s, "header", "160:84", 0)
+    dispatch_daw_mouse(mut s, "header", "40:84", 1)
+    dispatch_daw_mouse(mut s, "header", "40:84", 2)
+    assert s.tracks[0].gain_db_x10 != before_gain
+    assert s.drag_mode == 0
+
+    // Add track button in header corner
+    let before_tracks = s.tracks.len()
+    let ctrl_w = lo.header_rail_w - 30
+    dispatch_daw_mouse(mut s, "header", "${ctrl_w - 20}:14", 0)
+    assert s.tracks.len() == before_tracks + 1
+}
+
+test "TWaveformTimeline seek, selection, clip drag-move, split, fade drag, envelope drag, scroll & pinch" {
+    let s = default_daw_state()
+    s.snap_enabled = false
+
+    // Ruler click seeks playhead
+    dispatch_daw_mouse(mut s, "timeline", "252:12", 0)
+    assert s.playhead_ms == x_to_ms(s, 252)
+
+    // Clip #1 ("Intro VO") is on track 0 (y=28..136), start_ms=400, dur_ms=4800
+    // Clip header bar is y = 28 + 3 .. 28 + 21 (y=38), x = ms_to_x(s, 1000)
+    let start_x = ms_to_x(s, 1000)
+    let orig_start = s.tracks[0].clips[0].start_ms
+    dispatch_daw_mouse(mut s, "timeline", "${start_x}:38", 0)
+    assert s.drag_mode == 2
+    assert s.selected_clip_id == 1
+    dispatch_daw_mouse(mut s, "timeline", "${start_x + 84}:38", 1)
+    dispatch_daw_mouse(mut s, "timeline", "${start_x + 84}:38", 2)
+    assert s.tracks[0].clips[0].start_ms > orig_start
+    assert s.drag_mode == 0
+
+    // Fade-in handle drag on clip #1
+    let c0 = s.tracks[0].clips[0].clone()
+    let fi_x = ms_to_x(s, c0.start_ms) + (c0.fade_in_ms * s.px_per_sec) / 1000
+    let wy = 28 + 3 + CLIP_HEADER_H
+    dispatch_daw_mouse(mut s, "timeline", "${fi_x}:${wy + 4}", 0)
+    assert s.drag_mode == 3
+    dispatch_daw_mouse(mut s, "timeline", "${fi_x + 50}:${wy + 4}", 1)
+    dispatch_daw_mouse(mut s, "timeline", "${fi_x + 50}:${wy + 4}", 2)
+    assert s.tracks[0].clips[0].fade_in_ms > c0.fade_in_ms
+
+    // Envelope tool: insert & drag new node on clip #1
+    s.tool = .Envelope
+    let env_count_before = s.tracks[0].clips[0].envelope_pts.len()
+    let mid_x = ms_to_x(s, s.tracks[0].clips[0].start_ms + 2200)
+    dispatch_daw_mouse(mut s, "timeline", "${mid_x}:${wy + 36}", 0)
+    assert s.drag_mode == 5
+    assert s.tracks[0].clips[0].envelope_pts.len() == env_count_before + 1
+    dispatch_daw_mouse(mut s, "timeline", "${mid_x}:${wy + 60}", 1)
+    dispatch_daw_mouse(mut s, "timeline", "${mid_x}:${wy + 60}", 2)
+    assert s.drag_mode == 0
+
+    // Split clip at playhead (⌘I)
+    let clip_count_before = s.tracks[0].clips.len()
+    s.selected_track = 0
+    s.playhead_ms = s.tracks[0].clips[0].start_ms + 1500
+    let _ = dispatch_daw_key(mut s, "i", 2)
+    assert s.tracks[0].clips.len() == clip_count_before + 1
+
+    // Scroll right (`phase=6`, dx=-84 -> scrolls forward ~1000 ms)
+    dispatch_daw_mouse(mut s, "timeline", "-84:0", 6)
+    assert s.scroll_ms > 0
+
+    // Cmd+scroll zoom (`phase=6 + cmd=20 -> 26`, dy=10)
+    let pps_before = s.px_per_sec
+    dispatch_daw_mouse(mut s, "timeline", "0:10", 26)
+    assert s.px_per_sec > pps_before
+
+    // Pinch-to-zoom (`phase=7`, `delta_x1000:x:y`)
+    let pps_pinch = s.px_per_sec
+    dispatch_daw_mouse(mut s, "timeline", "250:300:80", 7)
+    assert s.px_per_sec > pps_pinch
+}
+
+test "TDualLevelMeters, TEffectRackPanel, TSpectrumPlotter, and TUndoHistoryPanel interactions" {
+    let s = default_daw_state()
+    let lo = compute_daw_layout(s)
+
+    // Toggle input monitor pill on right side of meters
+    assert s.input_monitor
+    dispatch_daw_mouse(mut s, "meters", "${lo.total_w - 30}:10", 0)
+    assert !s.input_monitor
+    assert render_meters_cmds(s).contains("MON OFF")
+
+    // Reset playback peak-hold
+    s.play_hold_l = -10
+    s.play_peak_l = -180
+    dispatch_daw_mouse(mut s, "meters", "120:24", 0)
+    assert s.play_hold_l == -180
+
+    // Effect rack: bypass toggle on slot 0, reorder slot 1 up, scrub param slider, add FX
+    assert s.fx_slots[0].enabled
+    dispatch_daw_mouse(mut s, "fx", "18:42", 0)
+    assert !s.fx_slots[0].enabled
+
+    let second_name = s.fx_slots[1].name.clone()
+    let split_x = clamp_i64((lo.fx_rack_w * 46) / 100, 148, 220)
+    // Click UP arrow on slot 1 (y = 28 + 4 + 30 + 10 = 72, x = split_x - 36)
+    dispatch_daw_mouse(mut s, "fx", "${split_x - 36}:72", 0)
+    assert s.fx_slots[0].name == second_name
+
+    // Scrub first parameter slider of selected FX (x = split_x + 40, y = 28 + 26 + 14 = 68)
+    let (_, before_val, _, _, _) = s.fx_slots[0].params[0]
+    dispatch_daw_mouse(mut s, "fx", "${split_x + 120}:68", 0)
+    dispatch_daw_mouse(mut s, "fx", "${split_x + 20}:68", 1)
+    dispatch_daw_mouse(mut s, "fx", "${split_x + 20}:68", 2)
+    let (_, after_val, _, _, _) = s.fx_slots[0].params[0]
+    assert after_val != before_val
+
+    // Add FX button in header
+    let fx_before = s.fx_slots.len()
+    dispatch_daw_mouse(mut s, "fx", "${lo.fx_rack_w - 90}:14", 0)
+    assert s.fx_slots.len() == fx_before + 1
+
+    // Spectrum plotter hover (`phase=5`) updates hover bin + note readout
+    assert hz_to_note_name(440) == "A4"
+    dispatch_daw_mouse(mut s, "spectrum", "180:90", 5)
+    assert s.spectrum_hover_bin >= 0
+    let sp_hover_json = render_spectrum_cmds(s)
+    assert sp_hover_json.contains("dB")
+
+    // Undo history panel: undo button, redo button, click row #1
+    let cur_before = s.undo_cursor
+    dispatch_daw_mouse(mut s, "history", "${lo.history_w - 80}:14", 0)
+    assert s.undo_cursor == cur_before - 1
+    dispatch_daw_mouse(mut s, "history", "${lo.history_w - 30}:14", 0)
+    assert s.undo_cursor == cur_before
+    dispatch_daw_mouse(mut s, "history", "40:40", 0)
+    assert s.undo_cursor < cur_before
+}
+
+test "Audacity keyboard shortcuts and tick_daw playback simulation" {
+    let s = default_daw_state()
+
+    // Space play/stop, R record, L loop, M mute, S solo, B add label
+    let _ = dispatch_daw_key(mut s, "Space", 0)
+    assert s.playing
+    let _ = dispatch_daw_key(mut s, "Space", 0)
+    assert !s.playing
+
+    let _ = dispatch_daw_key(mut s, "r", 0)
+    assert s.recording
+    let _ = dispatch_daw_key(mut s, "r", 0)
+    assert !s.recording
+
+    let loop_before = s.looping
+    let _ = dispatch_daw_key(mut s, "l", 0)
+    assert s.looping != loop_before
+
+    let _ = dispatch_daw_key(mut s, "m", 0)
+    assert s.tracks[0].mute
+    let _ = dispatch_daw_key(mut s, "s", 0)
+    assert s.tracks[0].solo
+
+    let labels_before = s.tracks[3].labels.len()
+    let _ = dispatch_daw_key(mut s, "b", 0)
+    assert s.tracks[3].labels.len() == labels_before + 1
+
+    // Tools 1..5
+    let _ = dispatch_daw_key(mut s, "2", 0)
+    assert s.tool == .Envelope
+    let _ = dispatch_daw_key(mut s, "3", 0)
+    assert s.tool == .Draw
+    let _ = dispatch_daw_key(mut s, "4", 0)
+    assert s.tool == .Zoom
+    let _ = dispatch_daw_key(mut s, "1", 0)
+    assert s.tool == .Select
+
+    // Cmd+1/2/3 zoom, Cmd+Z / Shift+Cmd+Z undo/redo
+    let _ = dispatch_daw_key(mut s, "1", 2)
+    assert s.px_per_sec > 84
+    let _ = dispatch_daw_key(mut s, "2", 2)
+    assert s.px_per_sec == 80
+    let _ = dispatch_daw_key(mut s, "3", 2)
+    assert s.px_per_sec < 80
+
+    let cur = s.undo_cursor
+    let _ = dispatch_daw_key(mut s, "z", 2)
+    assert s.undo_cursor == cur - 1
+    let _ = dispatch_daw_key(mut s, "z", 3)
+    assert s.undo_cursor == cur
+
+    // tick_daw playback simulation advances playhead, wraps loop, updates meters & spectrum
+    s.tracks[0].mute = false
+    s.tracks[0].solo = false
+    s.looping = true
+    s.loop_start_ms = 500
+    s.loop_end_ms = 2000
+    s.playhead_ms = 1900
+    s.playing = true
+    assert tick_daw(mut s, 150)
+    assert s.playhead_ms == 500
+    assert s.spectrum_db.len() == 64
+
+    // Cmd+Q returns true (quit request)
+    assert dispatch_daw_key(mut s, "q", 2)
+}

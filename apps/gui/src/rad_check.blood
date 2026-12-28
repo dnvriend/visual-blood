@@ -140,6 +140,11 @@ pub fn blood_completions_for(s: IdeState) -> Vec<str> {
             items.push(h.clone())
         }
     }
+    if project_has_daw_ui(s.project) {
+        for h in ["TDawControl", "visual_blood_daw_ui.DawState", "visual_blood_daw_ui.compute_daw_layout", "visual_blood_daw_ui.dispatch_daw_key", "visual_blood_daw_ui.dispatch_daw_mouse", "visual_blood_daw_ui.tick_daw"] {
+            items.push(h.clone())
+        }
+    }
     for f in s.project.forms {
         let fname = form_field_name(f.id)
         let is_main = f.id == main_id
@@ -231,14 +236,14 @@ pub fn run_blood_check_on_unit(mut s: IdeState) -> Vec<visual_blood_core.CodeDia
     let unit_file = "${active_fname}_unit.blood"
 
     try { std.sys.Fs.make_dir_all(src_dir)? } catch { _ => return [] }
-    let base_caps: Vec<str> = if project_has_audio_engine(s.project) {
+    let base_caps: Vec<str> = if project_has_audio_engine(s.project) || project_has_daw_io(s.project) {
         [".Fs", ".Clock", ".Stdio", ".Env", ".Process", ".Scheduler"]
     } else {
         [".Fs", ".Clock", ".Stdio", ".Env", ".Process"]
     }
     let eff_caps = visual_blood_core.emit_package_blood_caps(s.project, base_caps)
-    let extra_deps = "${visual_blood_core.emit_package_blood_deps(s.project)}${emit_audio_ui_pkg_dep(s.project)}"
-    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    test_caps: ${eff_caps}\n    deps: [\n${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.9.18\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+    let extra_deps = "${visual_blood_core.emit_package_blood_deps(s.project)}${emit_audio_ui_pkg_dep(s.project)}${emit_daw_pkg_deps(s.project)}"
+    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    test_caps: ${eff_caps}\n    deps: [\n${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.10.0\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
     try {
         std.sys.write_text("${root}/package.blood", pkg_manifest)?
     } catch {
@@ -248,6 +253,9 @@ pub fn run_blood_check_on_unit(mut s: IdeState) -> Vec<visual_blood_core.CodeDia
         return []
     }
     if !stage_audio_ui_workspace(s.project, root) {
+        return []
+    }
+    if !stage_daw_workspace(s.project, root) {
         return []
     }
 
@@ -297,20 +305,23 @@ pub fn run_blood_tests_on_project(mut s: IdeState) -> (bool, str) needs { std.sy
     let root = "/tmp/visual-blood-builds/${unit_ns}"
     let src_dir = "${root}/src"
     try { std.sys.Fs.make_dir_all(src_dir)? } catch { _ => return (false, "Failed to create staging dir") }
-    let base_caps: Vec<str> = if project_has_audio_engine(s.project) {
+    let base_caps: Vec<str> = if project_has_audio_engine(s.project) || project_has_daw_io(s.project) {
         [".Fs", ".Clock", ".Stdio", ".Env", ".Process", ".Scheduler"]
     } else {
         [".Fs", ".Clock", ".Stdio", ".Env", ".Process"]
     }
     let eff_caps = visual_blood_core.emit_package_blood_caps(s.project, base_caps)
-    let extra_deps = "${visual_blood_core.emit_package_blood_deps(s.project)}${emit_audio_ui_pkg_dep(s.project)}"
-    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    test_caps: ${eff_caps}\n    deps: [\n${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.9.18\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+    let extra_deps = "${visual_blood_core.emit_package_blood_deps(s.project)}${emit_audio_ui_pkg_dep(s.project)}${emit_daw_pkg_deps(s.project)}"
+    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    test_caps: ${eff_caps}\n    deps: [\n${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.10.0\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
     try { std.sys.write_text("${root}/package.blood", pkg_manifest)? } catch { _ => return (false, "Failed to write package.blood") }
     if !stage_project_sources(s, unit_ns, src_dir) {
         return (false, "Failed to stage project sources")
     }
     if !stage_audio_ui_workspace(s.project, root) {
         return (false, "Failed to stage visual_blood_audio_ui workspace")
+    }
+    if !stage_daw_workspace(s.project, root) {
+        return (false, "Failed to stage visual_blood_daw_ui workspace")
     }
     let _ = ensure_staged_pkg_ready(blood_bin, root)
     let (ok, out) = run_step(blood_bin, ["test", "--guard"], root)

@@ -196,6 +196,62 @@ fn render_component_node(c: visual_blood_core.Component, action_prefix: str) -> 
         | "TTrackMixerDeck" | "TStepLockDeck" | "TStudioStatusBar" | "TShortcutBar"
         | "TTransportBar" | "TAudioTimeline" | "TStereoMeterScope" | "TParamFaderDeck"
         | "TKeyHintBar" | "TTaktWorkbench" => preview_audio_ui_node(c),
+        "TAudacityTransport" | "TTrackHeaderRail" | "TWaveformTimeline"
+        | "TDualLevelMeters" | "TEffectRackPanel" | "TSpectrumPlotter"
+        | "TUndoHistoryPanel" | "TAudacityWorkbench" => preview_daw_ui_node(c),
+        "TViewport3D" => {
+            let vp_id = if c.text.trim().is_empty() { "main" } else { c.text.trim() }
+            blood_swift_kit.with_chrome(
+                blood_swift_kit.vstack(0.0, 0.0, [
+                    blood_swift_kit.with_chrome(
+                        blood_swift_kit.hstack(6.0, 6.0, [
+                            blood_swift_kit.symbol("cube.fill"),
+                            blood_swift_kit.text("3D Metal Viewport (${vp_id})", "bold"),
+                            blood_swift_kit.spacer(),
+                            blood_swift_kit.badge("Metal 3 · 4x MSAA · GPU Pick"),
+                        ]),
+                        "#161C26",
+                        "primary",
+                        "",
+                        0.0
+                    ),
+                    blood_swift_kit.metal_viewport(vp_id, act),
+                ]),
+                "#0F131B",
+                "primary",
+                "#2B384C",
+                6.0
+            )
+        },
+        "TMetalSurface" | "TBgpuViewport" => {
+            let sid = if c.text.trim().is_empty() { "surface" } else { c.text.trim() }
+            let tag = if c.kind == "TBgpuViewport" { "BGPU · CAMetalLayer" } else { "CAMetalLayer" }
+            blood_swift_kit.with_chrome(
+                blood_swift_kit.vstack(0.0, 0.0, [
+                    blood_swift_kit.with_chrome(
+                        blood_swift_kit.hstack(6.0, 6.0, [
+                            blood_swift_kit.symbol(if c.kind == "TBgpuViewport" { "cpu.fill" } else { "rectangle.3.group.fill" }),
+                            blood_swift_kit.text("${c.label} (${sid})", "bold"),
+                            blood_swift_kit.spacer(),
+                            blood_swift_kit.badge(tag),
+                        ]),
+                        "#161C26",
+                        "primary",
+                        "",
+                        0.0
+                    ),
+                    blood_swift_kit.metal_surface(sid, act),
+                ]),
+                "#0F131B",
+                "primary",
+                "#2B384C",
+                6.0
+            )
+        },
+        "TDirectorTimeline" => {
+            let cmds = "[{\"op\":\"rect\",\"x\":0,\"y\":0,\"w\":680,\"h\":140,\"fill\":\"#11151C\"},{\"op\":\"rect\",\"x\":0,\"y\":0,\"w\":680,\"h\":22,\"fill\":\"#18202B\"},{\"op\":\"text\",\"x\":10,\"y\":5,\"text\":\"AE DIRECTOR TIMELINE · 30 FPS\",\"color\":\"#8FA4BE\",\"size\":10},{\"op\":\"rect\",\"x\":140,\"y\":26,\"w\":530,\"h\":22,\"fill\":\"#221D15\"},{\"op\":\"text\",\"x\":10,\"y\":31,\"text\":\"Camera Cuts\",\"color\":\"#F6C36B\",\"size\":11},{\"op\":\"rect\",\"x\":156,\"y\":30,\"w\":280,\"h\":14,\"fill\":\"#E59A38\"},{\"op\":\"rect\",\"x\":140,\"y\":52,\"w\":530,\"h\":22,\"fill\":\"#131922\"},{\"op\":\"text\",\"x\":10,\"y\":57,\"text\":\"Ship 1\",\"color\":\"#DCE6F4\",\"size\":11},{\"op\":\"rect\",\"x\":170,\"y\":56,\"w\":340,\"h\":14,\"fill\":\"#28B8E8\"},{\"op\":\"rect\",\"x\":140,\"y\":78,\"w\":530,\"h\":22,\"fill\":\"#161D28\"},{\"op\":\"text\",\"x\":10,\"y\":83,\"text\":\"Look-At Target\",\"color\":\"#DCE6F4\",\"size\":11},{\"op\":\"rect\",\"x\":210,\"y\":82,\"w\":260,\"h\":14,\"fill\":\"#F26444\"},{\"op\":\"line\",\"x1\":320,\"y1\":0,\"x2\":320,\"y2\":140,\"stroke\":\"#FF4D4F\",\"width\":2}]"
+            blood_swift_kit.draw_view_interactive(cmds, 680.0, 140.0, act, "crosshair", false)
+        },
         _ => blood_swift_kit.heading(c.label),
     }
 }

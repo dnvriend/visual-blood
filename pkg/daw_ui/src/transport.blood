@@ -1,0 +1,290 @@
+namespace visual_blood_daw_ui
+
+// Atomic Component #1: `TAudacityTransport`
+// Play / Pause / Stop / Skip Start / Skip End / Record / Loop buttons,
+// HH:MM:SS.mmm timecode LCD, Edit Tool selector (F1..F5), Zoom -/Fit/+, Ruler Time/Beats, and Snap pills.
+
+priv fn transport_metrics(w: i64) -> (i64, i64, i64, i64, i64) {
+    // Returns (btn_x0, lcd_x, tools_x, zoom_x, right_x)
+    let btn_x0: i64 = 12
+    let lcd_x: i64 = 286
+    let tools_x: i64 = clamp_i64(lcd_x + 178, 464, max_i64(464, w - 500))
+    let zoom_x: i64 = tools_x + 258
+    let right_x: i64 = max_i64(zoom_x + 116, w - 160)
+    (btn_x0, lcd_x, tools_x, zoom_x, right_x)
+}
+
+/// Render `TAudacityTransport` at explicit width & height.
+pub fn render_transport_cmds_sized(s: DawState, w: i64, h: i64) -> str {
+    let b = draw_buf_new()
+    let cy = (h - 32) / 2
+    let (btn_x0, lcd_x, tools_x, zoom_x, right_x) = transport_metrics(w)
+
+    draw_rect(mut b, 0, 0, w, h, COL_SURFACE)
+    draw_line(mut b, 0, h - 1, w, h - 1, COL_BORDER, 1)
+
+    // 7 transport buttons: |<  ▶  ⏸  ■  >|  ●  ↻  (34px each, 4px gap)
+    let step: i64 = 38
+    // 0: Skip to start
+    draw_rrect(mut b, btn_x0, cy, 34, 32, 4, COL_SURFACE_ALT)
+    draw_rrect_stroke(mut b, btn_x0, cy, 34, 32, 4, COL_BORDER, 1)
+    draw_text_center(mut b, btn_x0, cy, 34, 32, "|<", COL_TEXT, 12, true)
+
+    // 1: Play
+    let px = btn_x0 + step
+    let play_active = s.playing && !s.paused
+    draw_rrect(mut b, px, cy, 36, 32, 4, if play_active { COL_GREEN } else { COL_SURFACE_ALT })
+    draw_rrect_stroke(mut b, px, cy, 36, 32, 4, if play_active { COL_GREEN } else { COL_BORDER }, 1)
+    draw_text_center(mut b, px, cy, 36, 32, "▶", if play_active { COL_BG } else { COL_GREEN }, 13, true)
+
+    // 2: Pause
+    let pax = btn_x0 + step * 2
+    draw_rrect(mut b, pax, cy, 34, 32, 4, if s.paused { COL_AMBER } else { COL_SURFACE_ALT })
+    draw_rrect_stroke(mut b, pax, cy, 34, 32, 4, if s.paused { COL_AMBER } else { COL_BORDER }, 1)
+    draw_text_center(mut b, pax, cy, 34, 32, "⏸", if s.paused { COL_BG } else { COL_TEXT }, 12, true)
+
+    // 3: Stop
+    let stx = btn_x0 + step * 3
+    let stopped = !s.playing && !s.recording
+    draw_rrect(mut b, stx, cy, 34, 32, 4, COL_SURFACE_ALT)
+    draw_rrect_stroke(mut b, stx, cy, 34, 32, 4, if stopped { COL_MUTED } else { COL_BORDER }, 1)
+    draw_text_center(mut b, stx, cy, 34, 32, "■", if stopped { COL_MUTED } else { COL_TEXT }, 12, true)
+
+    // 4: Skip to end
+    let enx = btn_x0 + step * 4
+    draw_rrect(mut b, enx, cy, 34, 32, 4, COL_SURFACE_ALT)
+    draw_rrect_stroke(mut b, enx, cy, 34, 32, 4, COL_BORDER, 1)
+    draw_text_center(mut b, enx, cy, 34, 32, ">|", COL_TEXT, 12, true)
+
+    // 5: Record
+    let rcx = btn_x0 + step * 5
+    draw_rrect(mut b, rcx, cy, 34, 32, 4, if s.recording { COL_RED } else { COL_SURFACE_ALT })
+    draw_rrect_stroke(mut b, rcx, cy, 34, 32, 4, if s.recording { COL_RED } else { COL_BORDER }, 1)
+    draw_circle(mut b, rcx + 17, cy + 16, 6, if s.recording { COL_WHITE } else { COL_RED })
+
+    // 6: Loop
+    let lpx = btn_x0 + step * 6
+    draw_rrect(mut b, lpx, cy, 34, 32, 4, if s.looping { COL_BLUE } else { COL_SURFACE_ALT })
+    draw_rrect_stroke(mut b, lpx, cy, 34, 32, 4, if s.looping { COL_CYAN } else { COL_BORDER }, 1)
+    draw_text_center(mut b, lpx, cy, 34, 32, "↻", if s.looping { COL_WHITE } else { COL_MUTED }, 14, true)
+
+    // Divider
+    draw_line(mut b, lcd_x - 10, 8, lcd_x - 10, h - 8, COL_BORDER, 1)
+
+    // HH:MM:SS.mmm Timecode LCD readout
+    draw_rrect(mut b, lcd_x, cy - 2, 162, 36, 5, COL_BG)
+    draw_rrect_stroke(mut b, lcd_x, cy - 2, 162, 36, 5, if s.recording { COL_RED } else { COL_BORDER }, 1)
+    let tc = fmt_timecode_ms(s.playhead_ms)
+    let tc_col = if s.recording { COL_RED } else if s.playing { COL_CYAN } else { COL_TEXT }
+    draw_text_center(mut b, lcd_x, cy - 2, 162, 24, tc, tc_col, 15, true)
+    let sub_lbl = if s.ruler_mode == .Beats {
+        let beat = (s.playhead_ms * clamp_i64(s.bpm, 40, 240)) / 60000 + 1
+        let bar = ((beat - 1) / 4) + 1
+        let b_in_bar = ((beat - 1) % 4) + 1
+        "${s.bpm} BPM · BAR ${bar}.${b_in_bar}"
+    } else if s.sel_start_ms >= 0 && s.sel_end_ms > s.sel_start_ms {
+        "SEL ${s.sel_end_ms - s.sel_start_ms} ms"
+    } else {
+        "48.0 kHz · 32f"
+    }
+    draw_text_center(mut b, lcd_x, cy + 20, 162, 13, sub_lbl, COL_DIM, 9, true)
+
+    // Divider
+    draw_line(mut b, tools_x - 10, 8, tools_x - 10, h - 8, COL_BORDER, 1)
+
+    // Edit Tools Selector (F1..F5: Select, Envelope, Draw, Zoom, Multi)
+    let tool_labels: Vec<str> = ["F1 SEL", "F2 ENV", "F3 DRW", "F4 ZOM", "F5 MLT"]
+    let tool_w: i64 = 48
+    let ti: i64 = 0
+    while ti < 5 {
+        let tx = tools_x + ti * (tool_w + 3)
+        let active = (ti == 0 && s.tool == .Select)
+            || (ti == 1 && s.tool == .Envelope)
+            || (ti == 2 && s.tool == .Draw)
+            || (ti == 3 && s.tool == .Zoom)
+            || (ti == 4 && s.tool == .Multi)
+        draw_rrect(mut b, tx, cy + 2, tool_w, 28, 4, if active { COL_BLUE } else { COL_SURFACE_ALT })
+        draw_rrect_stroke(mut b, tx, cy + 2, tool_w, 28, 4, if active { COL_CYAN } else { COL_BORDER }, 1)
+        draw_text_center(mut b, tx, cy + 2, tool_w, 28, tool_labels[ti.to_u64()], if active { COL_WHITE } else { COL_MUTED }, 9, true)
+        ti = ti + 1
+    }
+
+    // Zoom controls (- / FIT / +)
+    if zoom_x + 102 <= right_x {
+        draw_line(mut b, zoom_x - 8, 8, zoom_x - 8, h - 8, COL_BORDER, 1)
+        draw_rrect(mut b, zoom_x, cy + 2, 26, 28, 4, COL_SURFACE_ALT)
+        draw_rrect_stroke(mut b, zoom_x, cy + 2, 26, 28, 4, COL_BORDER, 1)
+        draw_text_center(mut b, zoom_x, cy + 2, 26, 28, "−", COL_TEXT, 13, true)
+
+        draw_rrect(mut b, zoom_x + 29, cy + 2, 42, 28, 4, COL_SURFACE_ALT)
+        draw_rrect_stroke(mut b, zoom_x + 29, cy + 2, 42, 28, 4, COL_BORDER, 1)
+        draw_text_center(mut b, zoom_x + 29, cy + 2, 42, 28, "FIT", COL_MUTED, 10, true)
+
+        draw_rrect(mut b, zoom_x + 74, cy + 2, 26, 28, 4, COL_SURFACE_ALT)
+        draw_rrect_stroke(mut b, zoom_x + 74, cy + 2, 26, 28, 4, COL_BORDER, 1)
+        draw_text_center(mut b, zoom_x + 74, cy + 2, 26, 28, "+", COL_TEXT, 13, true)
+    }
+
+    // Right-side Ruler Mode (TIME / BEATS) & SNAP pills
+    if right_x + 144 <= w {
+        let is_beats = s.ruler_mode == .Beats
+        draw_rrect(mut b, right_x, cy + 2, 66, 28, 4, if is_beats { COL_PURPLE } else { COL_SURFACE_ALT })
+        draw_rrect_stroke(mut b, right_x, cy + 2, 66, 28, 4, if is_beats { COL_PURPLE } else { COL_BORDER }, 1)
+        draw_text_center(mut b, right_x, cy + 2, 66, 28, if is_beats { "BEATS" } else { "TIME" }, if is_beats { COL_WHITE } else { COL_TEXT }, 10, true)
+
+        let sx = right_x + 72
+        draw_rrect(mut b, sx, cy + 2, 68, 28, 4, if s.snap_enabled { COL_TEAL } else { COL_SURFACE_ALT })
+        draw_rrect_stroke(mut b, sx, cy + 2, 68, 28, 4, if s.snap_enabled { COL_CYAN } else { COL_BORDER }, 1)
+        draw_text_center(mut b, sx, cy + 2, 68, 28, if s.snap_enabled { "SNAP ON" } else { "SNAP" }, if s.snap_enabled { COL_BG } else { COL_MUTED }, 9, true)
+    }
+
+    draw_buf_finish(b)
+}
+
+/// Render `TAudacityTransport` using `compute_daw_layout(s)`.
+pub fn render_transport_cmds(s: DawState) -> str {
+    let lo = compute_daw_layout(s)
+    render_transport_cmds_sized(s, lo.total_w, lo.transport_h)
+}
+
+/// Compute total project duration across all clips/labels (minimum 12000 ms).
+pub fn project_end_ms(s: DawState) -> i64 {
+    let end_ms: i64 = 12000
+    for tr in s.tracks {
+        for c in tr.clips {
+            let ce = c.start_ms + c.dur_ms
+            if ce > end_ms { end_ms = ce }
+        }
+        for lb in tr.labels {
+            if lb.end_ms > end_ms { end_ms = lb.end_ms }
+            if lb.start_ms > end_ms { end_ms = lb.start_ms }
+        }
+    }
+    end_ms
+}
+
+/// Handle mouse click on `TAudacityTransport`.
+pub fn transport_mouse(mut s: DawState, x: i64, y: i64, phase: i64) {
+    let _ = y
+    if phase != 0 { return }
+    let lo = compute_daw_layout(s)
+    let w = lo.total_w
+    let (btn_x0, lcd_x, tools_x, zoom_x, right_x) = transport_metrics(w)
+    let step: i64 = 38
+
+    // Transport buttons
+    if x >= btn_x0 && x < btn_x0 + step * 7 {
+        let idx = (x - btn_x0) / step
+        match idx {
+            0 => {
+                s.playhead_ms = 0
+                s.scroll_ms = 0
+                s.pending_action = "transport:skip_start"
+                s.status_msg = "Rewound playhead to 00:00:00.000"
+            },
+            1 => {
+                s.playing = true
+                s.paused = false
+                s.pending_action = "transport:play"
+                s.status_msg = "Playing from ${fmt_timecode_ms(s.playhead_ms)}"
+            },
+            2 => {
+                if s.playing || s.recording {
+                    s.paused = !s.paused
+                    s.pending_action = "transport:pause"
+                    s.status_msg = if s.paused { "Paused at ${fmt_timecode_ms(s.playhead_ms)}" } else { "Resumed playback" }
+                }
+            },
+            3 => {
+                s.playing = false
+                s.paused = false
+                s.recording = false
+                s.pending_action = "transport:stop"
+                s.status_msg = "Stopped at ${fmt_timecode_ms(s.playhead_ms)}"
+            },
+            4 => {
+                s.playhead_ms = project_end_ms(s)
+                s.pending_action = "transport:skip_end"
+                s.status_msg = "Jumped to project end (${fmt_timecode_ms(s.playhead_ms)})"
+            },
+            5 => {
+                s.recording = !s.recording
+                if s.recording {
+                    s.playing = true
+                    s.paused = false
+                    s.pending_action = "transport:record_start"
+                    s.status_msg = "Recording armed tracks at ${fmt_timecode_ms(s.playhead_ms)}"
+                } else {
+                    s.pending_action = "transport:record_stop"
+                    s.status_msg = "Stopped recording"
+                }
+            },
+            6 => {
+                s.looping = !s.looping
+                if s.looping && s.loop_end_ms <= s.loop_start_ms {
+                    s.loop_start_ms = 0
+                    s.loop_end_ms = 8000
+                }
+                s.pending_action = "transport:loop"
+                s.status_msg = if s.looping { "Loop playback ON (${fmt_timecode_ms(s.loop_start_ms)} – ${fmt_timecode_ms(s.loop_end_ms)})" } else { "Loop playback OFF" }
+            },
+            _ => (),
+        }
+        return
+    }
+
+    // Timecode LCD click toggles Time / Beats display
+    if x >= lcd_x && x <= lcd_x + 162 {
+        s.ruler_mode = match s.ruler_mode {
+            .Time => .Beats,
+            .Beats => .Time,
+        }
+        s.status_msg = if s.ruler_mode == .Beats { "Ruler: Bars & Beats (${s.bpm} BPM)" } else { "Ruler: Hours:Minutes:Seconds" }
+        return
+    }
+
+    // Edit tools (F1..F5)
+    let tool_w: i64 = 48
+    if x >= tools_x && x < tools_x + 5 * (tool_w + 3) {
+        let ti = (x - tools_x) / (tool_w + 3)
+        s.tool = match ti {
+            0 => .Select,
+            1 => .Envelope,
+            2 => .Draw,
+            3 => .Zoom,
+            _ => .Multi,
+        }
+        s.status_msg = "Tool: ${edit_tool_name(s.tool)} (F${ti + 1})"
+        return
+    }
+
+    // Zoom controls
+    if x >= zoom_x && x < zoom_x + 104 {
+        if x < zoom_x + 28 {
+            s.px_per_sec = clamp_i64((s.px_per_sec * 75) / 100, MIN_PX_PER_SEC, MAX_PX_PER_SEC)
+            s.status_msg = "Zoomed out (${s.px_per_sec} px/s)"
+        } else if x < zoom_x + 72 {
+            let end_ms = max_i64(4000, project_end_ms(s))
+            let fit_pps = (lo.timeline_w * 920) / end_ms
+            s.px_per_sec = clamp_i64(fit_pps, MIN_PX_PER_SEC, MAX_PX_PER_SEC)
+            s.scroll_ms = 0
+            s.status_msg = "Fit project to window (${s.px_per_sec} px/s)"
+        } else {
+            s.px_per_sec = clamp_i64((s.px_per_sec * 135) / 100, MIN_PX_PER_SEC, MAX_PX_PER_SEC)
+            s.status_msg = "Zoomed in (${s.px_per_sec} px/s)"
+        }
+        return
+    }
+
+    // Right-side Ruler Mode & Snap pills
+    if x >= right_x && x < right_x + 68 {
+        s.ruler_mode = match s.ruler_mode {
+            .Time => .Beats,
+            .Beats => .Time,
+        }
+        s.status_msg = if s.ruler_mode == .Beats { "Ruler: Beats (${s.bpm} BPM)" } else { "Ruler: Time (HH:MM:SS)" }
+    } else if x >= right_x + 70 && x < right_x + 144 {
+        s.snap_enabled = !s.snap_enabled
+        s.status_msg = if s.snap_enabled { "Snap to grid ON" } else { "Snap to grid OFF" }
+    }
+}

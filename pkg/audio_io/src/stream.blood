@@ -1,0 +1,273 @@
+namespace visual_blood_audio_io
+
+/// Common configuration for opening a playback or capture audio stream.
+@derive(Copy, Eq, Show)
+pub struct StreamConfig {
+    pub device_id: u32 = 0
+    pub sample_rate: u32 = 44100
+    pub channels: u8 = 2
+}
+
+/// Abstract audio playback service so real-time output can run on macOS CoreAudio (`PlaybackDevice.Live`)
+/// or in-memory/headless (`PlaybackDevice.Null` / `PlaybackDevice.Mock`) during tests.
+pub shareable service PlaybackDevice {
+    fn open(device_id: u32, sample_rate: u32, channels: u8) -> i32;
+    fn write(interleaved: [f32], channels: u8) -> u64;
+    fn buffered() -> u64;
+    fn pause(paused: bool) -> i32;
+    fn flush();
+    fn close();
+}
+
+/// Production macOS CoreAudio AudioQueue playback layer.
+pub layer PlaybackDevice.Live: PlaybackDevice needs { MacosAudioIo } {
+    fn open(device_id: u32, sample_rate: u32, channels: u8) -> i32 {
+        ffi_out_open(device_id, sample_rate, channels)
+    }
+    fn write(interleaved: [f32], channels: u8) -> u64 {
+        ffi_out_write(interleaved, channels)
+    }
+    fn buffered() -> u64 {
+        ffi_out_buffered()
+    }
+    fn pause(paused: bool) -> i32 {
+        ffi_out_pause(paused)
+    }
+    fn flush() {
+        ffi_out_flush()
+    }
+    fn close() {
+        ffi_out_close()
+    }
+}
+
+/// Silent no-op playback layer for headless tests and dry runs.
+pub layer PlaybackDevice.Null: PlaybackDevice {
+    fn open(_device_id: u32, _sample_rate: u32, _channels: u8) -> i32 { 0 }
+    fn write(interleaved: [f32], channels: u8) -> u64 {
+        let ch: u64 = if channels == 1u8 { 1u64 } else { 2u64 }
+        interleaved.len() / ch
+    }
+    fn buffered() -> u64 { 0u64 }
+    fn pause(_paused: bool) -> i32 { 0 }
+    fn flush() { () }
+    fn close() { () }
+}
+
+/// Mutable in-memory state backing `PlaybackDevice.Mock` for deterministic testing.
+pub struct MockPlaybackState {
+    pub opened: bool = false
+    pub paused: bool = false
+    pub device_id: u32 = 0
+    pub sample_rate: u32 = 44100
+    pub channels: u8 = 2
+    pub written_samples: Vec<f32> = []
+    pub buffered_frames: u64 = 0
+    pub flush_count: u64 = 0
+    pub close_count: u64 = 0
+}
+
+/// Stateful in-memory playback layer that records all written frames for assertions.
+pub layer PlaybackDevice.Mock(
+    state: std.sync.Shared<std.sync.Mutex<MockPlaybackState>>,
+): PlaybackDevice {
+    fn open(device_id: u32, sample_rate: u32, channels: u8) -> i32 {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            s.opened = true
+            s.paused = false
+            s.device_id = device_id
+            s.sample_rate = if sample_rate > 0u32 { sample_rate } else { 44100u32 }
+            s.channels = if channels == 1u8 { 1u8 } else { 2u8 }
+            s.buffered_frames = 0u64
+        }
+        0
+    }
+    fn write(interleaved: [f32], channels: u8) -> u64 {
+        let ch: u64 = if channels == 1u8 { 1u64 } else { 2u64 }
+        let frames = interleaved.len() / ch
+        if frames == 0u64 {
+            return 0u64
+        }
+        std.sync.Shared.with_mutex(state) { mut s =>
+            if !s.opened {
+                return 0u64
+            }
+            for smp in interleaved[0..frames * ch] {
+                s.written_samples.push(smp)
+            }
+            s.buffered_frames = s.buffered_frames + frames
+            frames
+        }
+    }
+    fn buffered() -> u64 {
+        std.sync.Shared.with_mutex(state) { s => s.buffered_frames }
+    }
+    fn pause(paused: bool) -> i32 {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            if !s.opened {
+                return -1
+            }
+            s.paused = paused
+            0
+        }
+    }
+    fn flush() {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            s.buffered_frames = 0u64
+            s.flush_count = s.flush_count + 1u64
+        }
+    }
+    fn close() {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            s.opened = false
+            s.buffered_frames = 0u64
+            s.close_count = s.close_count + 1u64
+        }
+    }
+}
+
+/// Abstract audio capture (recording) service so microphone/line-in input can run on macOS
+/// CoreAudio (`CaptureDevice.Live`) or deterministic in-memory fixtures (`CaptureDevice.Null` / `Mock`).
+pub shareable service CaptureDevice {
+    fn open(device_id: u32, sample_rate: u32, channels: u8) -> i32;
+    fn read(mut out_interleaved: [f32], channels: u8) -> u64;
+    fn available() -> u64;
+    fn peaks() -> (f32, f32);
+    fn close();
+}
+
+/// Production macOS CoreAudio AudioQueue recording layer.
+pub layer CaptureDevice.Live: CaptureDevice needs { MacosAudioIo } {
+    fn open(device_id: u32, sample_rate: u32, channels: u8) -> i32 {
+        ffi_in_open(device_id, sample_rate, channels)
+    }
+    fn read(mut out_interleaved: [f32], channels: u8) -> u64 {
+        ffi_in_read(mut out_interleaved, channels)
+    }
+    fn available() -> u64 {
+        ffi_in_available()
+    }
+    fn peaks() -> (f32, f32) {
+        ffi_in_peaks()
+    }
+    fn close() {
+        ffi_in_close()
+    }
+}
+
+/// Silent no-op capture layer for headless tests.
+pub layer CaptureDevice.Null: CaptureDevice {
+    fn open(_device_id: u32, _sample_rate: u32, _channels: u8) -> i32 { 0 }
+    fn read(mut _out_interleaved: [f32], _channels: u8) -> u64 { 0u64 }
+    fn available() -> u64 { 0u64 }
+    fn peaks() -> (f32, f32) { (0.0f32, 0.0f32) }
+    fn close() { () }
+}
+
+/// Mutable in-memory fixture backing `CaptureDevice.Mock` for headless recording & loopback tests.
+pub struct MockCaptureState {
+    pub opened: bool = false
+    pub device_id: u32 = 0
+    pub sample_rate: u32 = 44100
+    pub channels: u8 = 2
+    pub source_samples: Vec<f32> = []
+    pub read_cursor: u64 = 0
+    pub peak_l: f32 = 0.0
+    pub peak_r: f32 = 0.0
+    pub close_count: u64 = 0
+}
+
+/// Push interleaved samples into a `MockCaptureState`, updating tracked peaks.
+pub fn MockCaptureState.push_samples(mut s: MockCaptureState, samples: [f32], channels: u8) {
+    let ch: u64 = if channels == 1u8 { 1u64 } else { 2u64 }
+    let frames = samples.len() / ch
+    let fi: u64 = 0
+    while fi < frames {
+        if ch == 2u64 {
+            let l = samples[fi * 2u64]
+            let r = samples[fi * 2u64 + 1u64]
+            s.source_samples.push(l)
+            s.source_samples.push(r)
+            let al = std.f64.abs(l.to_f64()).to_f32()
+            let ar = std.f64.abs(r.to_f64()).to_f32()
+            if al > s.peak_l { s.peak_l = al }
+            if ar > s.peak_r { s.peak_r = ar }
+        } else {
+            let v = samples[fi]
+            s.source_samples.push(v)
+            let a = std.f64.abs(v.to_f64()).to_f32()
+            if a > s.peak_l { s.peak_l = a }
+            if a > s.peak_r { s.peak_r = a }
+        }
+        fi = fi + 1u64
+    }
+}
+
+/// Stateful in-memory capture layer that serves queued samples and peak readings in headless tests.
+pub layer CaptureDevice.Mock(
+    state: std.sync.Shared<std.sync.Mutex<MockCaptureState>>,
+): CaptureDevice {
+    fn open(device_id: u32, sample_rate: u32, channels: u8) -> i32 {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            s.opened = true
+            s.device_id = device_id
+            s.sample_rate = if sample_rate > 0u32 { sample_rate } else { 44100u32 }
+            s.channels = if channels == 1u8 { 1u8 } else { 2u8 }
+        }
+        0
+    }
+    fn read(mut out_interleaved: [f32], channels: u8) -> u64 {
+        let ch: u64 = if channels == 1u8 { 1u64 } else { 2u64 }
+        let max_frames = out_interleaved.len() / ch
+        if max_frames == 0u64 {
+            return 0u64
+        }
+        std.sync.Shared.with_mutex(state) { mut s =>
+            if !s.opened {
+                return 0u64
+            }
+            let avail_samples = if s.source_samples.len() > s.read_cursor {
+                s.source_samples.len() - s.read_cursor
+            } else {
+                0u64
+            }
+            let avail_frames = avail_samples / ch
+            let take_frames = if max_frames < avail_frames { max_frames } else { avail_frames }
+            let count = take_frames * ch
+            let i: u64 = 0
+            while i < count {
+                out_interleaved[i] = s.source_samples[s.read_cursor + i]
+                i = i + 1u64
+            }
+            s.read_cursor = s.read_cursor + count
+            take_frames
+        }
+    }
+    fn available() -> u64 {
+        std.sync.Shared.with_mutex(state) { s =>
+            if !s.opened {
+                return 0u64
+            }
+            let ch: u64 = if s.channels == 1u8 { 1u64 } else { 2u64 }
+            if s.source_samples.len() > s.read_cursor {
+                (s.source_samples.len() - s.read_cursor) / ch
+            } else {
+                0u64
+            }
+        }
+    }
+    fn peaks() -> (f32, f32) {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            let res = (s.peak_l, s.peak_r)
+            s.peak_l = 0.0f32
+            s.peak_r = 0.0f32
+            res
+        }
+    }
+    fn close() {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            s.opened = false
+            s.close_count = s.close_count + 1u64
+        }
+    }
+}

@@ -4,6 +4,9 @@ All example projects live under [`projects/`](../projects/) and can be opened di
 
 | Project | Path | Focus & Featured Components |
 |---|---|---|
+| **Audacity Studio** | [`projects/audacity-studio/app.vbf.json`](../projects/audacity-studio/app.vbf.json) | Composable multi-track Audacity-style DAW using `TFrame` sub-frames (`TAudacityTransport`, `TDualLevelMeters`, `TTrackHeaderRail`, `TWaveformTimeline`, `TEffectRackPanel`, `TSpectrumPlotter`, `TUndoHistoryPanel`) bound to `TAudioProject`, `TAudioDspRack`, `TAudioIoEngine`, and `TAudioRecorder` ([README](../projects/audacity-studio/README.md)). |
+| **Takt Studio** | [`projects/takt-studio/app.vbf.json`](../projects/takt-studio/app.vbf.json) | Polyrhythmic groovebox & waveform workbench composed from 13 atomic Audio UI controls in 5 `TFrame` sub-frames bound to `TAudioEngine` ([README](../projects/takt-studio/README.md)). |
+| **Bedrock Chat Studio** | [`projects/bedrock-chat-studio/app.vbf.json`](../projects/bedrock-chat-studio/app.vbf.json) | Streaming native macOS LLM chat studio pairing `TChatView` with `TAwsBedrock`. |
 | **Palette Gallery** | [`projects/palette-gallery/app.vbf.json`](../projects/palette-gallery/app.vbf.json) | Showcases native macOS controls across Standard, Choices, Values, and Display categories. |
 | **AWS S3 Explorer** | [`projects/aws-s3-explorer/app.vbf.json`](../projects/aws-s3-explorer/app.vbf.json) | Multi-form pure-Blood S3 browser (`TAwsS3`, AWS profile picker, folder navigation, inline image/text preview modal, upload/download). |
 | **JSONPlaceholder Explorer** | [`projects/jsonplaceholder-explorer/app.vbf.json`](../projects/jsonplaceholder-explorer/app.vbf.json) | 3-level live REST master-detail cascade (`TRestConnection`, `TRestQuery`, `TDataSource`, `TDataGrid`, `TFilterBar`). |
@@ -20,5 +23,6 @@ All example projects live under [`projects/`](../projects/) and can be opened di
 make run-gui
 
 # Or drive any example project from an AI agent over stdio MCP
+./dist/visual-blood mcp projects/audacity-studio/app.vbf.json
 ./dist/visual-blood mcp projects/enterprise-ai-workflow/app.vbf.json
 ```

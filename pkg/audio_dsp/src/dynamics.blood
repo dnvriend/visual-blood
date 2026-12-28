@@ -1,0 +1,448 @@
+namespace visual_blood_audio_dsp
+
+/// Amplifies samples by `gain_db`, optionally clamping to `[-1.0, 1.0]`.
+pub fn amplify(samples: [f32], gain_db: f64, allow_clipping: bool) -> Vec<f32> {
+    let g = db_to_linear(gain_db)
+    let n = samples.len()
+    let out = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        let y = samples[i].to_f64() * g
+        let v = if allow_clipping { y } else { std.f64.clamp(y, -1.0, 1.0) }
+        out.push(v.to_f32())
+    }
+    out
+}
+
+/// Removes the arithmetic mean (DC offset) from a mono buffer.
+pub fn remove_dc_offset(samples: [f32]) -> Vec<f32> {
+    let n = samples.len()
+    if n == 0 {
+        return Vec.new<f32>()
+    }
+    let sum = 0.0
+    for i in 0..n {
+        sum = sum + samples[i].to_f64()
+    }
+    let dc = sum / n.to_f64()
+    let out = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        out.push((samples[i].to_f64() - dc).to_f32())
+    }
+    out
+}
+
+/// Normalizes peak amplitude to `target_db` (e.g. `-1.0` dBFS), optionally removing DC offset first.
+pub fn normalize_peak(samples: [f32], target_db: f64, remove_dc: bool) -> Vec<f32> {
+    let n = samples.len()
+    if n == 0 {
+        return Vec.new<f32>()
+    }
+    let dc = 0.0
+    if remove_dc {
+        let sum = 0.0
+        for i in 0..n {
+            sum = sum + samples[i].to_f64()
+        }
+        dc = sum / n.to_f64()
+    }
+    let peak = 0.0
+    for i in 0..n {
+        let a = std.f64.abs(samples[i].to_f64() - dc)
+        if a > peak {
+            peak = a
+        }
+    }
+    let target_lin = db_to_linear(target_db)
+    let gain = if peak <= 1.0e-12 { 1.0 } else { target_lin / peak }
+    let out = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        out.push(((samples[i].to_f64() - dc) * gain).to_f32())
+    }
+    out
+}
+
+/// Normalizes stereo (or mono when `samples_r` is empty) loudness to `target_lufs` using K-weighted LUFS.
+pub fn normalize_loudness(
+    samples_l: [f32],
+    samples_r: [f32],
+    sample_rate: u32,
+    target_lufs: f64,
+) -> (Vec<f32>, Vec<f32>) {
+    let stats = measure_stats(samples_l, samples_r, sample_rate)
+    let gain_lin = if stats.lufs_approx <= DB_FLOOR + 1.0 {
+        1.0
+    } else {
+        let delta_db = std.f64.clamp(target_lufs - stats.lufs_approx, -60.0, 60.0)
+        db_to_linear(delta_db)
+    }
+
+    let out_l = Vec.with_capacity<f32>(samples_l.len())
+    for i in 0..samples_l.len() {
+        out_l.push((samples_l[i].to_f64() * gain_lin).to_f32())
+    }
+    let out_r = Vec.with_capacity<f32>(samples_r.len())
+    for i in 0..samples_r.len() {
+        out_r.push((samples_r[i].to_f64() * gain_lin).to_f32())
+    }
+    (out_l, out_r)
+}
+
+/// Six Audacity fade envelope curve shapes.
+@derive(Copy, Eq)
+pub enum FadeCurve {
+    Linear,
+    Exponential,
+    Logarithmic,
+    Sqrt,
+    EqualPower,
+    SCurve,
+}
+
+/// Evaluates fade gain at normalized position `t in [0.0, 1.0]`.
+pub fn fade_gain(t: f64, curve: FadeCurve, fade_in: bool) -> f64 {
+    let clamped = std.f64.clamp(t, 0.0, 1.0)
+    let u = if fade_in { clamped } else { 1.0 - clamped }
+    match curve {
+        FadeCurve.Linear => u,
+        FadeCurve.Exponential => {
+            let denom = std.f64.exp(3.0) - 1.0
+            (std.f64.exp(3.0 * u) - 1.0) / denom
+        },
+        FadeCurve.Logarithmic => {
+            std.f64.ln(1.0 + 9.0 * u) / std.f64.ln(10.0)
+        },
+        FadeCurve.Sqrt => std.f64.sqrt(u),
+        FadeCurve.EqualPower => std.f64.sin(u * std.f64.HALF_PI),
+        FadeCurve.SCurve => 0.5 * (1.0 - std.f64.cos(u * std.f64.PI)),
+    }
+}
+
+/// Applies a fade-in (`fade_in == true`) or fade-out (`fade_in == false`) across `samples`.
+pub fn apply_fade(samples: [f32], curve: FadeCurve, fade_in: bool) -> Vec<f32> {
+    let n = samples.len()
+    if n == 0 {
+        return Vec.new<f32>()
+    }
+    let denom = if n > 1 { (n - 1).to_f64() } else { 1.0 }
+    let out = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        let t = i.to_f64() / denom
+        let g = fade_gain(t, curve, fade_in)
+        out.push((samples[i].to_f64() * g).to_f32())
+    }
+    out
+}
+
+priv fn time_coeff(ms: f64, sample_rate: u32) -> f64 {
+    let sr = if sample_rate == 0 { 44100.0 } else { sample_rate.to_f64() }
+    let secs = std.f64.max(ms, 0.05) * 0.001
+    std.f64.exp(-1.0 / (secs * sr))
+}
+
+/// Dynamic range compressor with soft knee, attack/release envelope, and makeup gain.
+@derive(Copy)
+pub struct Compressor {
+    pub threshold_db: f64 = -18.0
+    pub ratio: f64 = 4.0
+    pub attack_ms: f64 = 10.0
+    pub release_ms: f64 = 120.0
+    pub makeup_db: f64 = 0.0
+    pub knee_db: f64 = 6.0
+    priv env_gr_db: f64 = 0.0
+}
+
+pub fn Compressor.new(
+    threshold_db: f64,
+    ratio: f64,
+    attack_ms: f64,
+    release_ms: f64,
+    makeup_db: f64,
+    knee_db: f64,
+) -> Compressor {
+    Compressor {
+        threshold_db: std.f64.clamp(threshold_db, -80.0, 0.0),
+        ratio: std.f64.clamp(ratio, 1.0, 100.0),
+        attack_ms: std.f64.clamp(attack_ms, 0.1, 1000.0),
+        release_ms: std.f64.clamp(release_ms, 5.0, 5000.0),
+        makeup_db: std.f64.clamp(makeup_db, -24.0, 36.0),
+        knee_db: std.f64.clamp(knee_db, 0.0, 24.0),
+        env_gr_db: 0.0,
+    }
+}
+
+pub fn Compressor.reset(mut c: Compressor) {
+    c.env_gr_db = 0.0
+}
+
+priv fn compute_compressor_gr_db(in_db: f64, thr: f64, ratio: f64, knee: f64) -> f64 {
+    let over = in_db - thr
+    let slope = 1.0 / ratio - 1.0
+    if knee > 1.0e-6 && 2.0 * over > -knee && 2.0 * over < knee {
+        let x = over + knee * 0.5
+        slope * (x * x) / (2.0 * knee)
+    } else if over > 0.0 {
+        slope * over
+    } else {
+        0.0
+    }
+}
+
+/// Processes a single stereo frame through the compressor (zero heap allocations).
+pub fn Compressor.process_sample_stereo(
+    mut c: Compressor,
+    l: f64,
+    r: f64,
+    sample_rate: u32,
+) -> (f64, f64) {
+    let det = std.f64.max(std.f64.abs(l), std.f64.abs(r))
+    let in_db = linear_to_db(det)
+    let target_gr_db = compute_compressor_gr_db(in_db, c.threshold_db, c.ratio, c.knee_db)
+
+    // target_gr_db is <= 0.0; more negative means deeper gain reduction (attack)
+    let coeff = if target_gr_db < c.env_gr_db {
+        time_coeff(c.attack_ms, sample_rate)
+    } else {
+        time_coeff(c.release_ms, sample_rate)
+    }
+    c.env_gr_db = coeff * c.env_gr_db + (1.0 - coeff) * target_gr_db
+
+    let gain = db_to_linear(c.env_gr_db + c.makeup_db)
+    (l * gain, r * gain)
+}
+
+/// Processes a stereo audio block in place through the compressor.
+pub fn Compressor.process_stereo(
+    mut c: Compressor,
+    mut left: [f32],
+    mut right: [f32],
+    sample_rate: u32,
+) {
+    let n = std.num.min(left.len(), right.len())
+    for i in 0..n {
+        let (yl, yr) = c.process_sample_stereo(left[i].to_f64(), right[i].to_f64(), sample_rate)
+        left[i] = yl.to_f32()
+        right[i] = yr.to_f32()
+    }
+}
+
+/// Applies the compressor offline to a mono `f32` buffer.
+pub fn apply_compressor(
+    samples: [f32],
+    threshold_db: f64,
+    ratio: f64,
+    attack_ms: f64,
+    release_ms: f64,
+    makeup_db: f64,
+    knee_db: f64,
+    sample_rate: u32,
+) -> Vec<f32> {
+    let c = Compressor.new(threshold_db, ratio, attack_ms, release_ms, makeup_db, knee_db)
+    let n = samples.len()
+    let out = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        let x = samples[i].to_f64()
+        let (y, _) = c.process_sample_stereo(x, x, sample_rate)
+        out.push(y.to_f32())
+    }
+    out
+}
+
+/// Limiting ceiling behavior.
+@derive(Copy, Eq)
+pub enum LimiterMode {
+    Soft,
+    Hard,
+}
+
+/// Lookahead-free brickwall limiter with smooth release and soft/hard ceiling protection.
+@derive(Copy)
+pub struct Limiter {
+    pub threshold_db: f64 = -1.0
+    pub release_ms: f64 = 60.0
+    pub makeup_db: f64 = 0.0
+    pub mode: LimiterMode = LimiterMode.Soft
+    priv env_peak: f64 = 0.0
+}
+
+pub fn Limiter.new(threshold_db: f64, release_ms: f64, makeup_db: f64, mode: LimiterMode) -> Limiter {
+    Limiter {
+        threshold_db: std.f64.clamp(threshold_db, -40.0, 0.0),
+        release_ms: std.f64.clamp(release_ms, 5.0, 2000.0),
+        makeup_db: std.f64.clamp(makeup_db, -12.0, 24.0),
+        mode: mode,
+        env_peak: 0.0,
+    }
+}
+
+pub fn Limiter.reset(mut lim: Limiter) {
+    lim.env_peak = 0.0
+}
+
+priv fn soft_ceiling(x: f64, ceil: f64) -> f64 {
+    if ceil <= 1.0e-9 {
+        return 0.0
+    }
+    let ax = std.f64.abs(x)
+    let knee_start = ceil * 0.85
+    if ax <= knee_start {
+        return x
+    }
+    let span = ceil - knee_start
+    let excess = (ax - knee_start) / span
+    let shaped = knee_start + span * std.f64.tanh(excess)
+    if x < 0.0 { -shaped } else { shaped }
+}
+
+/// Processes a stereo audio block in place through the brickwall limiter.
+pub fn Limiter.process_stereo(
+    mut lim: Limiter,
+    mut left: [f32],
+    mut right: [f32],
+    sample_rate: u32,
+) {
+    let n = std.num.min(left.len(), right.len())
+    let ceil = db_to_linear(lim.threshold_db)
+    let makeup = db_to_linear(lim.makeup_db)
+    let rel = time_coeff(lim.release_ms, sample_rate)
+
+    for i in 0..n {
+        let xl = left[i].to_f64() * makeup
+        let xr = right[i].to_f64() * makeup
+        let pk = std.f64.max(std.f64.abs(xl), std.f64.abs(xr))
+        if pk > lim.env_peak {
+            lim.env_peak = pk
+        } else {
+            lim.env_peak = rel * lim.env_peak + (1.0 - rel) * pk
+        }
+        let gain = if lim.env_peak > ceil && lim.env_peak > 1.0e-12 {
+            ceil / lim.env_peak
+        } else {
+            1.0
+        }
+        let yl = xl * gain
+        let yr = xr * gain
+        match lim.mode {
+            LimiterMode.Soft => {
+                left[i] = soft_ceiling(yl, ceil).to_f32()
+                right[i] = soft_ceiling(yr, ceil).to_f32()
+            },
+            LimiterMode.Hard => {
+                left[i] = std.f64.clamp(yl, -ceil, ceil).to_f32()
+                right[i] = std.f64.clamp(yr, -ceil, ceil).to_f32()
+            },
+        }
+    }
+}
+
+/// Applies the limiter offline to a mono `f32` buffer.
+pub fn apply_limiter(
+    samples: [f32],
+    threshold_db: f64,
+    release_ms: f64,
+    makeup_db: f64,
+    mode: LimiterMode,
+    sample_rate: u32,
+) -> Vec<f32> {
+    let lim = Limiter.new(threshold_db, release_ms, makeup_db, mode)
+    let n = samples.len()
+    let left = Vec.with_capacity<f32>(n)
+    let right = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        left.push(samples[i])
+        right.push(samples[i])
+    }
+    lim.process_stereo(mut left, mut right, sample_rate)
+    left
+}
+
+/// Stereo-linked Noise Gate with attack, hold, release, and floor reduction.
+@derive(Copy)
+pub struct NoiseGate {
+    pub threshold_db: f64 = -40.0
+    pub reduction_db: f64 = -24.0
+    pub attack_ms: f64 = 5.0
+    pub hold_ms: f64 = 50.0
+    pub release_ms: f64 = 150.0
+    priv gate_gain: f64 = 1.0
+    priv hold_remaining: u64 = 0
+}
+
+pub fn NoiseGate.new(
+    threshold_db: f64,
+    reduction_db: f64,
+    attack_ms: f64,
+    hold_ms: f64,
+    release_ms: f64,
+) -> NoiseGate {
+    let floor_db = if reduction_db > 0.0 { -reduction_db } else { reduction_db }
+    NoiseGate {
+        threshold_db: std.f64.clamp(threshold_db, -96.0, 0.0),
+        reduction_db: std.f64.clamp(floor_db, -96.0, 0.0),
+        attack_ms: std.f64.clamp(attack_ms, 0.1, 500.0),
+        hold_ms: std.f64.clamp(hold_ms, 0.0, 2000.0),
+        release_ms: std.f64.clamp(release_ms, 5.0, 4000.0),
+        gate_gain: 1.0,
+        hold_remaining: 0,
+    }
+}
+
+pub fn NoiseGate.reset(mut g: NoiseGate) {
+    g.gate_gain = 1.0
+    g.hold_remaining = 0
+}
+
+/// Processes a stereo audio block in place through the noise gate.
+pub fn NoiseGate.process_stereo(
+    mut g: NoiseGate,
+    mut left: [f32],
+    mut right: [f32],
+    sample_rate: u32,
+) {
+    let n = std.num.min(left.len(), right.len())
+    let sr = if sample_rate == 0 { 44100u32 } else { sample_rate }
+    let thr_lin = db_to_linear(g.threshold_db)
+    let floor_lin = db_to_linear(g.reduction_db)
+    let atk = time_coeff(g.attack_ms, sr)
+    let rel = time_coeff(g.release_ms, sr)
+    let hold_samples = std.f64.round(g.hold_ms * sr.to_f64() / 1000.0).to_u64()
+
+    for i in 0..n {
+        let pk = std.f64.max(std.f64.abs(left[i].to_f64()), std.f64.abs(right[i].to_f64()))
+        let target = if pk >= thr_lin {
+            g.hold_remaining = hold_samples
+            1.0
+        } else if g.hold_remaining > 0 {
+            g.hold_remaining = g.hold_remaining - 1
+            1.0
+        } else {
+            floor_lin
+        }
+
+        let coeff = if target > g.gate_gain { atk } else { rel }
+        g.gate_gain = coeff * g.gate_gain + (1.0 - coeff) * target
+        left[i] = (left[i].to_f64() * g.gate_gain).to_f32()
+        right[i] = (right[i].to_f64() * g.gate_gain).to_f32()
+    }
+}
+
+/// Applies the noise gate offline to a mono `f32` buffer.
+pub fn apply_noise_gate(
+    samples: [f32],
+    threshold_db: f64,
+    reduction_db: f64,
+    attack_ms: f64,
+    hold_ms: f64,
+    release_ms: f64,
+    sample_rate: u32,
+) -> Vec<f32> {
+    let g = NoiseGate.new(threshold_db, reduction_db, attack_ms, hold_ms, release_ms)
+    let n = samples.len()
+    let left = Vec.with_capacity<f32>(n)
+    let right = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        left.push(samples[i])
+        right.push(samples[i])
+    }
+    g.process_stereo(mut left, mut right, sample_rate)
+    left
+}

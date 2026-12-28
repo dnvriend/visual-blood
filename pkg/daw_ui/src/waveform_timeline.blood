@@ -1,0 +1,723 @@
+namespace visual_blood_daw_ui
+
+// Atomic Component #3: `TWaveformTimeline`
+// Multi-track clip timeline with Time/Beats ruler, dual-tone peak+RMS waveforms (`minmax_wave`),
+// clip header bars, fade-in/out shaded curves (`polygon`), envelope spline overlay + handles,
+// Spectrogram heatmap mode (`heatmap`) + 2D spectral selection box, Label track flags,
+// time selection highlight, loop bracket, full-height playhead, and full mouse/scroll/pinch interaction.
+
+pub const CLIP_HEADER_H: i64 = 18
+
+priv fn flatten_spec_heatmap(spec_cols: Vec<Vec<i64>>) -> (i64, i64, Vec<i64>) {
+    let cols = spec_cols.len().to_i64()
+    if cols == 0 { return (0, 0, []) }
+    let rows = spec_cols[0].len().to_i64()
+    if rows == 0 { return (0, 0, []) }
+    // Row-major top-to-bottom (`row = 0` is highest frequency bin, matching BSKDrawView `heatmap`).
+    let cells: Vec<i64> = []
+    let r: i64 = 0
+    while r < rows {
+        let bin = rows - 1 - r
+        let c: i64 = 0
+        while c < cols {
+            let col_vec = spec_cols[c.to_u64()]
+            let val = if bin < col_vec.len().to_i64() { clamp_i64(col_vec[bin.to_u64()], 0, 255) } else { 0 }
+            cells.push(val)
+            c = c + 1
+        }
+        r = r + 1
+    }
+    (cols, rows, cells)
+}
+
+priv fn draw_ruler(mut b: DrawBuf, s: DawState, w: i64, rh: i64) {
+    draw_rect(mut b, 0, 0, w, rh, COL_HEADER)
+    draw_line(mut b, 0, rh - 1, w, rh - 1, COL_BORDER, 1)
+
+    // Loop bracket inside ruler
+    if s.looping && s.loop_end_ms > s.loop_start_ms {
+        let lx1 = clamp_i64(ms_to_x(s, s.loop_start_ms), 0, w)
+        let lx2 = clamp_i64(ms_to_x(s, s.loop_end_ms), 0, w)
+        if lx2 > lx1 {
+            draw_rect_alpha(mut b, lx1, 1, lx2 - lx1, 9, COL_LOOP, 45)
+            draw_line(mut b, lx1, 2, lx2, 2, COL_LOOP, 2)
+            draw_rect(mut b, lx1, 1, 3, 10, COL_LOOP)
+            draw_rect(mut b, lx2 - 3, 1, 3, 10, COL_LOOP)
+        }
+    }
+
+    let pps = clamp_i64(s.px_per_sec, MIN_PX_PER_SEC, MAX_PX_PER_SEC)
+    match s.ruler_mode {
+        .Time => {
+            let step_ms: i64 = if pps >= 180 { 500 } else if pps >= 65 { 1000 } else { 2000 }
+            let start_tick = (s.scroll_ms / step_ms) * step_ms
+            let vis_ms = (w * 1000) / pps + step_ms
+            let t = start_tick
+            while t <= s.scroll_ms + vis_ms {
+                let tx = ms_to_x(s, t)
+                if tx >= -20 && tx <= w + 20 {
+                    draw_line(mut b, tx, rh - 9, tx, rh - 1, COL_MUTED, 1)
+                    let sec = t / 1000
+                    let half = (t % 1000) / 100
+                    let lbl = if half > 0 { "${sec}.${half}s" } else { "${sec}s" }
+                    draw_text(mut b, tx + 3, 11, lbl, COL_MUTED, 9, false)
+                    // Sub-tick midpoint
+                    let sub_x = ms_to_x(s, t + step_ms / 2)
+                    if sub_x >= 0 && sub_x <= w {
+                        draw_line(mut b, sub_x, rh - 5, sub_x, rh - 1, COL_DIM, 1)
+                    }
+                }
+                t = t + step_ms
+            }
+        },
+        .Beats => {
+            let bpm = clamp_i64(s.bpm, 40, 240)
+            let beat_ms = max_i64(100, 60000 / bpm)
+            let start_beat = s.scroll_ms / beat_ms
+            let vis_beats = (w * 1000) / (pps * beat_ms) + 2
+            let bi = start_beat
+            while bi <= start_beat + vis_beats {
+                let tx = ms_to_x(s, bi * beat_ms)
+                if tx >= -20 && tx <= w + 20 {
+                    let is_bar = (bi % 4) == 0
+                    draw_line(mut b, tx, if is_bar { 10 } else { rh - 6 }, tx, rh - 1, if is_bar { COL_TEXT } else { COL_DIM }, 1)
+                    if is_bar {
+                        let bar = (bi / 4) + 1
+                        draw_text(mut b, tx + 3, 11, "B${bar}", COL_TEXT, 9, true)
+                    }
+                }
+                bi = bi + 1
+            }
+        },
+    }
+}
+
+priv fn draw_clip_waveform(
+    mut b: DrawBuf,
+    clip: DawClipView,
+    cx: i64,
+    wy: i64,
+    cw: i64,
+    wh: i64,
+    muted: bool,
+    peak_col: str,
+    rms_col: str,
+    is_stereo: bool,
+) {
+    if wh < 12 || cw < 4 { return }
+    let p_col = if muted { COL_DIM } else { peak_col }
+    let r_col = if muted { COL_SURFACE_ALT } else { rms_col }
+    if is_stereo && wh >= 44 {
+        let half = wh / 2
+        draw_line(mut b, cx, wy + half / 2, cx + cw, wy + half / 2, COL_BORDER, 1)
+        draw_line(mut b, cx, wy + half, cx + cw, wy + half, COL_BG, 1)
+        draw_line(mut b, cx, wy + half + half / 2, cx + cw, wy + half + half / 2, COL_BORDER, 1)
+        if !clip.peaks_min.is_empty() && !clip.peaks_max.is_empty() {
+            draw_minmax_wave_milli(mut b, cx + 1, wy + 1, cw - 2, half - 2, p_col, r_col, clip.peaks_min, clip.peaks_max, clip.peaks_rms)
+            draw_minmax_wave_milli(mut b, cx + 1, wy + half + 1, cw - 2, wh - half - 2, p_col, r_col, clip.peaks_min, clip.peaks_max, clip.peaks_rms)
+        }
+    } else {
+        draw_line(mut b, cx, wy + wh / 2, cx + cw, wy + wh / 2, COL_BORDER, 1)
+        if !clip.peaks_min.is_empty() && !clip.peaks_max.is_empty() {
+            draw_minmax_wave_milli(mut b, cx + 1, wy + 1, cw - 2, wh - 2, p_col, r_col, clip.peaks_min, clip.peaks_max, clip.peaks_rms)
+        }
+    }
+}
+
+priv fn draw_clip_fades_and_envelope(
+    mut b: DrawBuf,
+    s: DawState,
+    clip: DawClipView,
+    cx: i64,
+    wy: i64,
+    cw: i64,
+    wh: i64,
+) {
+    if cw < 6 || wh < 12 { return }
+    let pps = clamp_i64(s.px_per_sec, MIN_PX_PER_SEC, MAX_PX_PER_SEC)
+
+    // Fade-in shaded triangle wedge + drag handle
+    if clip.fade_in_ms > 0 {
+        let fw = clamp_i64((clip.fade_in_ms * pps) / 1000, 4, cw / 2)
+        let tri: Vec<(i64, i64)> = [(cx, wy), (cx + fw, wy), (cx, wy + wh)]
+        draw_polygon_fill(mut b, tri, COL_FADE, 58)
+        draw_line(mut b, cx, wy + wh, cx + fw, wy, COL_CYAN, 1)
+        draw_rrect(mut b, cx + fw - 4, wy + 1, 8, 8, 2, COL_CYAN)
+    }
+
+    // Fade-out shaded triangle wedge + drag handle
+    if clip.fade_out_ms > 0 {
+        let fw = clamp_i64((clip.fade_out_ms * pps) / 1000, 4, cw / 2)
+        let fx = cx + cw - fw
+        let tri: Vec<(i64, i64)> = [(fx, wy), (cx + cw, wy), (cx + cw, wy + wh)]
+        draw_polygon_fill(mut b, tri, COL_FADE, 58)
+        draw_line(mut b, fx, wy, cx + cw, wy + wh, COL_CYAN, 1)
+        draw_rrect(mut b, fx - 4, wy + 1, 8, 8, 2, COL_CYAN)
+    }
+
+    // Envelope automation spline + control nodes
+    if clip.envelope_pts.len() >= 2 {
+        let pts: Vec<(i64, i64)> = []
+        let i: u64 = 0
+        while i < clip.envelope_pts.len() {
+            let (rel_ms, gain_pct) = clip.envelope_pts[i]
+            let px = cx + clamp_i64((rel_ms * pps) / 1000, 0, cw)
+            let py = wy + wh - (clamp_i64(gain_pct, 0, 120) * wh) / 120
+            pts.push((px, py))
+            i = i + 1
+        }
+        let show_nodes = s.tool == .Envelope || s.tool == .Multi || clip.id == s.selected_clip_id
+        draw_polygon_stroke(mut b, pts, COL_ENVELOPE, if show_nodes { 92 } else { 45 }, if show_nodes { 2 } else { 1 }, false)
+        if show_nodes {
+            for pt in pts {
+                let (nx, ny) = pt
+                draw_circle(mut b, nx, ny, 4, COL_BG)
+                draw_circle_stroke(mut b, nx, ny, 4, COL_ENVELOPE, 2)
+            }
+        }
+    }
+}
+
+priv fn draw_label_track(mut b: DrawBuf, s: DawState, tr: DawTrackView, ty: i64, th: i64, w: i64) {
+    draw_rect(mut b, 0, ty, w, th - 1, COL_LABEL_BG)
+    draw_line(mut b, 0, ty + th / 2, w, ty + th / 2, COL_BORDER, 1)
+    for lb in tr.labels {
+        let x1 = ms_to_x(s, lb.start_ms)
+        let x2 = ms_to_x(s, max_i64(lb.start_ms, lb.end_ms))
+        if x2 < -80 || x1 > w + 80 { continue }
+        let is_region = lb.end_ms > lb.start_ms
+        if is_region {
+            let rw = max_i64(6, x2 - x1)
+            draw_rect_alpha(mut b, x1, ty + 6, rw, th - 12, COL_LABEL_FLAG, 20)
+            draw_line(mut b, x1, ty + 8, x2, ty + 8, COL_LABEL_FLAG, 2)
+            draw_line(mut b, x2, ty + 6, x2, ty + th - 8, COL_LABEL_FLAG, 1)
+        }
+        draw_line(mut b, x1, ty + 4, x1, ty + th - 6, COL_LABEL_FLAG, 2)
+        // Label flag pill
+        let flag_w = clamp_i64(lb.text.len().to_i64() * 7 + 16, 48, 160)
+        draw_rrect(mut b, x1 + 2, ty + 14, flag_w, 22, 4, COL_SURFACE_ALT)
+        draw_rrect_stroke(mut b, x1 + 2, ty + 14, flag_w, 22, 4, COL_LABEL_FLAG, 1)
+        draw_text_sans(mut b, x1 + 8, ty + 19, lb.text, COL_TEXT, 10, true)
+    }
+}
+
+/// Render `TWaveformTimeline` at explicit width & height.
+pub fn render_timeline_cmds_sized(s: DawState, w: i64, h: i64) -> str {
+    let b = draw_buf_new()
+    let lo = compute_daw_layout(s)
+    let rh = lo.ruler_h
+
+    draw_rect(mut b, 0, 0, w, h, COL_BG)
+    draw_ruler(mut b, s, w, rh)
+
+    // Subtle vertical second/beat grid lines behind tracks
+    let pps = clamp_i64(s.px_per_sec, MIN_PX_PER_SEC, MAX_PX_PER_SEC)
+    let grid_ms: i64 = if s.ruler_mode == .Beats {
+        max_i64(250, 60000 / clamp_i64(s.bpm, 40, 240))
+    } else if pps >= 160 {
+        500
+    } else {
+        1000
+    }
+    let gt = (s.scroll_ms / grid_ms) * grid_ms
+    let vis_ms = (w * 1000) / pps + grid_ms
+    while gt <= s.scroll_ms + vis_ms {
+        let gx = ms_to_x(s, gt)
+        if gx > 0 && gx < w {
+            draw_line(mut b, gx, rh, gx, h, COL_SURFACE, 1)
+        }
+        gt = gt + grid_ms
+    }
+
+    // Track lanes & clips
+    let palette_name = color_scheme_name(s.color_scheme)
+    let cur_y = rh
+    let ti: i64 = 0
+    while ti < s.tracks.len().to_i64() {
+        let tr = s.tracks[ti.to_u64()]
+        let th = clamp_i64(tr.height_px, 44, 240)
+        if cur_y < h {
+            let lane_bg = if ti == s.selected_track { "#151C28" } else { COL_BG }
+            draw_rect(mut b, 0, cur_y, w, th - 1, lane_bg)
+            draw_line(mut b, 0, cur_y + th - 1, w, cur_y + th - 1, COL_BORDER, 1)
+
+            if tr.is_label {
+                draw_label_track(mut b, s, tr, cur_y, th, w)
+            } else {
+                for clip in tr.clips {
+                    let cx = ms_to_x(s, clip.start_ms)
+                    let cx_end = ms_to_x(s, clip.start_ms + clip.dur_ms)
+                    if cx_end < 0 || cx > w { continue }
+                    let cw = max_i64(12, cx_end - cx)
+                    let cy = cur_y + 3
+                    let ch = max_i64(24, th - 7)
+                    let is_sel = clip.id == s.selected_clip_id
+                    let (hdr_col, peak_col, rms_col) = clip_palette(clip.color_idx)
+
+                    // Clip body container
+                    draw_rrect(mut b, cx, cy, cw, ch, 4, COL_SURFACE)
+                    // Clip header bar
+                    draw_rrect(mut b, cx, cy, cw, CLIP_HEADER_H, 4, if tr.mute { COL_SURFACE_ALT } else { hdr_col })
+                    let gain_tag = if clip.gain_db != 0 {
+                        if clip.gain_db > 0 { " (+${clip.gain_db}dB)" } else { " (${clip.gain_db}dB)" }
+                    } else {
+                        ""
+                    }
+                    draw_text_sans(mut b, cx + 6, cy + 3, "${clip.title}${gain_tag}", if tr.mute { COL_MUTED } else { COL_WHITE }, 10, true)
+
+                    let wy = cy + CLIP_HEADER_H
+                    let wh = max_i64(10, ch - CLIP_HEADER_H)
+
+                    match tr.view_mode {
+                        .Waveform => {
+                            draw_clip_waveform(mut b, clip, cx, wy, cw, wh, tr.mute, peak_col, rms_col, tr.is_stereo)
+                        },
+                        .Spectrogram => {
+                            let (cols, rows, cells) = flatten_spec_heatmap(clip.spec_cols)
+                            if cols > 0 && rows > 0 {
+                                draw_heatmap(mut b, cx + 1, wy + 1, cw - 2, wh - 2, cols, rows, cells, palette_name)
+                            }
+                        },
+                        .Split => {
+                            let half = wh / 2
+                            draw_clip_waveform(mut b, clip, cx, wy, cw, half, tr.mute, peak_col, rms_col, false)
+                            let (cols, rows, cells) = flatten_spec_heatmap(clip.spec_cols)
+                            if cols > 0 && rows > 0 {
+                                draw_heatmap(mut b, cx + 1, wy + half + 1, cw - 2, wh - half - 2, cols, rows, cells, palette_name)
+                            }
+                            draw_line(mut b, cx, wy + half, cx + cw, wy + half, COL_BORDER, 1)
+                        },
+                    }
+
+                    // Fade wedges + envelope spline overlay
+                    draw_clip_fades_and_envelope(mut b, s, clip, cx, wy, cw, wh)
+
+                    // Clip border (bright white/cyan when selected)
+                    draw_rrect_stroke(mut b, cx, cy, cw, ch, 4, if is_sel { COL_WHITE } else { COL_BORDER }, if is_sel { 2 } else { 1 })
+                }
+
+                // 2D Spectral selection box overlay on Spectrogram / Split tracks
+                if (tr.view_mode == .Spectrogram || tr.view_mode == .Split) && s.sel_start_ms >= 0 && s.sel_end_ms > s.sel_start_ms && s.sel_high_hz > s.sel_low_hz {
+                    let sx1 = clamp_i64(ms_to_x(s, s.sel_start_ms), 0, w)
+                    let sx2 = clamp_i64(ms_to_x(s, s.sel_end_ms), 0, w)
+                    if sx2 > sx1 {
+                        let spec_top = if tr.view_mode == .Split { cur_y + CLIP_HEADER_H + (th - CLIP_HEADER_H) / 2 } else { cur_y + CLIP_HEADER_H + 3 }
+                        let spec_h = max_i64(16, (cur_y + th - 4) - spec_top)
+                        let y_hi = spec_top + ((20000 - clamp_i64(s.sel_high_hz, 0, 20000)) * spec_h) / 20000
+                        let y_lo = spec_top + ((20000 - clamp_i64(s.sel_low_hz, 0, 20000)) * spec_h) / 20000
+                        let box_y = min_i64(y_hi, y_lo)
+                        let box_h = max_i64(8, abs_i64(y_lo - y_hi))
+                        draw_rect_alpha(mut b, sx1, box_y, sx2 - sx1, box_h, COL_SPEC_SEL, 22)
+                        draw_rect_stroke(mut b, sx1, box_y, sx2 - sx1, box_h, COL_SPEC_SEL, 1)
+                        // Center frequency dashed/highlight guide
+                        draw_line(mut b, sx1, box_y + box_h / 2, sx2, box_y + box_h / 2, COL_SPEC_SEL, 1)
+                    }
+                }
+            }
+        }
+        cur_y = cur_y + th
+        ti = ti + 1
+    }
+
+    // Time selection translucent overlay across tracks
+    if s.sel_start_ms >= 0 && s.sel_end_ms >= 0 && s.sel_start_ms != s.sel_end_ms {
+        let lo_ms = min_i64(s.sel_start_ms, s.sel_end_ms)
+        let hi_ms = max_i64(s.sel_start_ms, s.sel_end_ms)
+        let x1 = clamp_i64(ms_to_x(s, lo_ms), 0, w)
+        let x2 = clamp_i64(ms_to_x(s, hi_ms), 0, w)
+        if x2 > x1 {
+            draw_rect_alpha(mut b, x1, rh, x2 - x1, h - rh, COL_SEL, 16)
+            draw_line(mut b, x1, rh, x1, h, COL_SEL, 1)
+            draw_line(mut b, x2, rh, x2, h, COL_SEL, 1)
+        }
+    }
+
+    // Full-height Playhead cursor + top triangle cap
+    let ph_x = ms_to_x(s, s.playhead_ms)
+    if ph_x >= 0 && ph_x <= w {
+        let ph_col = if s.recording { COL_RED } else { COL_PLAYHEAD }
+        draw_line(mut b, ph_x, 0, ph_x, h, ph_col, 2)
+        let cap: Vec<(i64, i64)> = [(ph_x - 6, 0), (ph_x + 6, 0), (ph_x, 10)]
+        draw_polygon_fill(mut b, cap, ph_col, 100)
+    }
+
+    draw_buf_finish(b)
+}
+
+/// Render `TWaveformTimeline` using `compute_daw_layout(s)`.
+pub fn render_timeline_cmds(s: DawState) -> str {
+    let lo = compute_daw_layout(s)
+    render_timeline_cmds_sized(s, lo.timeline_w, lo.timeline_h)
+}
+
+/// Split the clip containing `s.playhead_ms` on the selected track (Audacity `⌘I`).
+pub fn split_clip_at_playhead(mut s: DawState) -> bool {
+    let ti = clamp_i64(s.selected_track, 0, max_i64(0, s.tracks.len().to_i64() - 1))
+    if ti >= s.tracks.len().to_i64() { return false }
+    if s.tracks[ti.to_u64()].is_label {
+        s.status_msg = "Cannot split clips on a label track"
+        return false
+    }
+    let split_ms = s.playhead_ms
+    let ci: u64 = 0
+    while ci < s.tracks[ti.to_u64()].clips.len() {
+        let c = s.tracks[ti.to_u64()].clips[ci].clone()
+        if split_ms > c.start_ms + 100 && split_ms < c.start_ms + c.dur_ms - 100 {
+            let left_dur = split_ms - c.start_ms
+            let right_dur = c.dur_ms - left_dur
+            let total_peaks = c.peaks_min.len().to_i64()
+            let split_idx = clamp_i64((left_dur * total_peaks) / max_i64(1, c.dur_ms), 1, max_i64(1, total_peaks - 1))
+
+            let l_min: Vec<i64> = []
+            let l_max: Vec<i64> = []
+            let l_rms: Vec<i64> = []
+            let r_min: Vec<i64> = []
+            let r_max: Vec<i64> = []
+            let r_rms: Vec<i64> = []
+            let pi: i64 = 0
+            while pi < total_peaks {
+                let u = pi.to_u64()
+                if pi < split_idx {
+                    l_min.push(c.peaks_min[u])
+                    if u < c.peaks_max.len() { l_max.push(c.peaks_max[u]) }
+                    if u < c.peaks_rms.len() { l_rms.push(c.peaks_rms[u]) }
+                } else {
+                    r_min.push(c.peaks_min[u])
+                    if u < c.peaks_max.len() { r_max.push(c.peaks_max[u]) }
+                    if u < c.peaks_rms.len() { r_rms.push(c.peaks_rms[u]) }
+                }
+                pi = pi + 1
+            }
+
+            let new_id = s.next_clip_id
+            s.next_clip_id = s.next_clip_id + 1
+
+            let right_clip = DawClipView {
+                id: new_id,
+                title: "${c.title} (R)",
+                start_ms: split_ms,
+                dur_ms: right_dur,
+                fade_in_ms: 0,
+                fade_out_ms: min_i64(c.fade_out_ms, right_dur / 2),
+                gain_db: c.gain_db,
+                color_idx: c.color_idx,
+                peaks_min: r_min,
+                peaks_max: r_max,
+                peaks_rms: r_rms,
+                envelope_pts: [(0, 100), (right_dur, 100)],
+                spec_cols: c.spec_cols.clone(),
+            }
+
+            s.tracks[ti.to_u64()].clips[ci].dur_ms = left_dur
+            s.tracks[ti.to_u64()].clips[ci].fade_out_ms = 0
+            s.tracks[ti.to_u64()].clips[ci].fade_in_ms = min_i64(c.fade_in_ms, left_dur / 2)
+            s.tracks[ti.to_u64()].clips[ci].peaks_min = l_min
+            s.tracks[ti.to_u64()].clips[ci].peaks_max = l_max
+            s.tracks[ti.to_u64()].clips[ci].peaks_rms = l_rms
+            s.tracks[ti.to_u64()].clips[ci].envelope_pts = [(0, 100), (left_dur, 100)]
+            s.tracks[ti.to_u64()].clips.push(right_clip)
+            s.selected_clip_id = new_id
+            push_undo_label(mut s, "Split '${c.title}' at ${fmt_timecode_ms(split_ms)}")
+            s.pending_action = "clip:split:${c.id}:${split_ms}"
+            s.status_msg = "Split '${c.title}' at ${fmt_timecode_ms(split_ms)}"
+            return true
+        }
+        ci = ci + 1
+    }
+    s.status_msg = "No clip under playhead (${fmt_timecode_ms(split_ms)}) on selected track"
+    false
+}
+
+/// Add a marker/region label on the first label track (or create one if none exists).
+pub fn add_label_at_playhead(mut s: DawState) {
+    let label_ti: i64 = -1
+    let i: i64 = 0
+    while i < s.tracks.len().to_i64() {
+        if s.tracks[i.to_u64()].is_label {
+            label_ti = i
+            break
+        }
+        i = i + 1
+    }
+    if label_ti < 0 {
+        let next_tid = s.tracks.len().to_i64() + 1
+        s.tracks.push(DawTrackView {
+            id: next_tid,
+            title: "Labels",
+            is_label: true,
+            height_px: 52,
+        })
+        label_ti = s.tracks.len().to_i64() - 1
+    }
+    let lid = s.next_label_id
+    s.next_label_id = s.next_label_id + 1
+    let has_sel = s.sel_start_ms >= 0 && s.sel_end_ms > s.sel_start_ms
+    let st = if has_sel { s.sel_start_ms } else { s.playhead_ms }
+    let en = if has_sel { s.sel_end_ms } else { s.playhead_ms }
+    let idx_num = s.tracks[label_ti.to_u64()].labels.len().to_i64() + 1
+    s.tracks[label_ti.to_u64()].labels.push(DawLabelView {
+        id: lid,
+        text: "Marker ${idx_num}",
+        start_ms: st,
+        end_ms: en,
+    })
+    push_undo_label(mut s, "Add Label 'Marker ${idx_num}'")
+    s.pending_action = "label:add:${st}:${en}"
+    s.status_msg = "Added label 'Marker ${idx_num}' at ${fmt_timecode_ms(st)}"
+}
+
+/// Handle mouse down (`0`), drag (`1`), up (`2`), right-click (`3`), double-click (`4`) on `TWaveformTimeline`.
+/// `mods` uses bitfield: bit0=Shift, bit1=Cmd, bit2=Opt, bit3=Ctrl.
+pub fn timeline_mouse(mut s: DawState, x: i64, y: i64, phase: i64, mods: i64) {
+    let shift = (mods & 1) != 0
+    let opt = (mods & 4) != 0
+    let lo = compute_daw_layout(s)
+    let pps = clamp_i64(s.px_per_sec, MIN_PX_PER_SEC, MAX_PX_PER_SEC)
+    let raw_ms = x_to_ms(s, x)
+
+    if phase == 2 {
+        if s.drag_mode == 2 {
+            push_undo_label(mut s, "Move Clip #${s.drag_clip_id}")
+        } else if s.drag_mode == 3 || s.drag_mode == 4 {
+            push_undo_label(mut s, "Adjust Fade on Clip #${s.drag_clip_id}")
+        } else if s.drag_mode == 5 {
+            push_undo_label(mut s, "Edit Envelope on Clip #${s.drag_clip_id}")
+        }
+        s.drag_mode = 0
+        s.drag_track_idx = -1
+        s.drag_clip_id = -1
+        s.drag_sub_idx = -1
+        return
+    }
+
+    // Active drag continuation
+    if phase == 1 && s.drag_mode != 0 {
+        if s.drag_mode == 1 {
+            // Time selection drag
+            let cur_ms = snap_ms(s, raw_ms)
+            s.sel_end_ms = cur_ms
+            let lo_m = min_i64(s.sel_start_ms, s.sel_end_ms)
+            let hi_m = max_i64(s.sel_start_ms, s.sel_end_ms)
+            s.status_msg = "Selection: ${fmt_timecode_ms(lo_m)} – ${fmt_timecode_ms(hi_m)} (${hi_m - lo_m} ms)"
+            return
+        }
+        let ti = s.drag_track_idx
+        if ti < 0 || ti >= s.tracks.len().to_i64() { return }
+        let ci: u64 = 0
+        while ci < s.tracks[ti.to_u64()].clips.len() {
+            if s.tracks[ti.to_u64()].clips[ci].id == s.drag_clip_id {
+                if s.drag_mode == 2 {
+                    // Clip horizontal move
+                    let delta = raw_ms - s.drag_anchor_ms
+                    let next_start = snap_ms(s, max_i64(0, s.drag_orig_ms + delta))
+                    s.tracks[ti.to_u64()].clips[ci].start_ms = next_start
+                    s.dirty = true
+                    s.status_msg = "Moved '${s.tracks[ti.to_u64()].clips[ci].title}' -> ${fmt_timecode_ms(next_start)}"
+                } else if s.drag_mode == 3 {
+                    // Fade-in handle drag
+                    let c = s.tracks[ti.to_u64()].clips[ci]
+                    let nf = clamp_i64(raw_ms - c.start_ms, 0, c.dur_ms / 2)
+                    s.tracks[ti.to_u64()].clips[ci].fade_in_ms = nf
+                    s.dirty = true
+                    s.status_msg = "Fade In -> ${nf} ms"
+                } else if s.drag_mode == 4 {
+                    // Fade-out handle drag
+                    let c = s.tracks[ti.to_u64()].clips[ci]
+                    let nf = clamp_i64((c.start_ms + c.dur_ms) - raw_ms, 0, c.dur_ms / 2)
+                    s.tracks[ti.to_u64()].clips[ci].fade_out_ms = nf
+                    s.dirty = true
+                    s.status_msg = "Fade Out -> ${nf} ms"
+                } else if s.drag_mode == 5 {
+                    // Envelope point drag
+                    let c = s.tracks[ti.to_u64()].clips[ci]
+                    let pi = s.drag_sub_idx
+                    if pi >= 0 && pi < c.envelope_pts.len().to_i64() {
+                        let ty = track_y_offset(s, ti)
+                        let th = clamp_i64(s.tracks[ti.to_u64()].height_px, 44, 240)
+                        let wy = ty + 3 + CLIP_HEADER_H
+                        let wh = max_i64(16, th - 7 - CLIP_HEADER_H)
+                        let rel_ms = clamp_i64(raw_ms - c.start_ms, 0, c.dur_ms)
+                        let gain_pct = clamp_i64(((wy + wh - y) * 120) / wh, 0, 120)
+                        s.tracks[ti.to_u64()].clips[ci].envelope_pts[pi.to_u64()] = (rel_ms, gain_pct)
+                        s.dirty = true
+                        s.status_msg = "Envelope node #${pi + 1}: ${gain_pct}% at +${rel_ms} ms"
+                    }
+                }
+                return
+            }
+            ci = ci + 1
+        }
+        return
+    }
+
+    // Zoom tool click: left-click zooms in, Shift/Opt zooms out around pointer
+    if phase == 0 && s.tool == .Zoom {
+        let factor = if shift || opt { 75 } else { 135 }
+        let next_pps = clamp_i64((s.px_per_sec * factor) / 100, MIN_PX_PER_SEC, MAX_PX_PER_SEC)
+        let anchor_ms = raw_ms
+        s.px_per_sec = next_pps
+        s.scroll_ms = max_i64(0, anchor_ms - (x * 1000) / next_pps)
+        s.status_msg = "Zoom ${next_pps} px/s"
+        return
+    }
+
+    // Ruler click: seek playhead (or Shift-click to set loop end)
+    if y < lo.ruler_h {
+        if phase == 0 {
+            let ms = snap_ms(s, raw_ms)
+            if shift {
+                s.loop_end_ms = max_i64(s.loop_start_ms + 500, ms)
+                s.looping = true
+                s.status_msg = "Loop range: ${fmt_timecode_ms(s.loop_start_ms)} – ${fmt_timecode_ms(s.loop_end_ms)}"
+            } else {
+                s.playhead_ms = ms
+                s.pending_action = "timeline:seek:${ms}"
+                s.status_msg = "Playhead -> ${fmt_timecode_ms(ms)}"
+            }
+        }
+        return
+    }
+
+    // Track lane hit test
+    let ti = track_at_y(s, y)
+    if ti < 0 { return }
+    s.selected_track = ti
+    let ty = track_y_offset(s, ti)
+    let th = clamp_i64(s.tracks[ti.to_u64()].height_px, 44, 240)
+    let ly = y - ty
+
+    // Double-click selects entire clip under cursor
+    if phase == 4 {
+        for clip in s.tracks[ti.to_u64()].clips {
+            if raw_ms >= clip.start_ms && raw_ms <= clip.start_ms + clip.dur_ms {
+                s.selected_clip_id = clip.id
+                s.sel_start_ms = clip.start_ms
+                s.sel_end_ms = clip.start_ms + clip.dur_ms
+                s.status_msg = "Selected full clip '${clip.title}' (${clip.dur_ms} ms)"
+                return
+            }
+        }
+        return
+    }
+
+    if phase != 0 { return }
+
+    // Check clips on this track for header move, fade handles, or envelope node grabs
+    let tr_is_label = s.tracks[ti.to_u64()].is_label
+    let tr_title = s.tracks[ti.to_u64()].title.clone()
+    if !tr_is_label {
+        let wy = ty + 3 + CLIP_HEADER_H
+        let wh = max_i64(16, th - 7 - CLIP_HEADER_H)
+        let n_clips = s.tracks[ti.to_u64()].clips.len()
+        let ci: u64 = 0
+        while ci < n_clips {
+            let clip = s.tracks[ti.to_u64()].clips[ci].clone()
+            let cx = ms_to_x(s, clip.start_ms)
+            let cx_end = ms_to_x(s, clip.start_ms + clip.dur_ms)
+            if x >= cx - 6 && x <= cx_end + 6 {
+                s.selected_clip_id = clip.id
+
+                // 1. Clip header bar -> drag to move clip
+                if ly >= 3 && ly <= 3 + CLIP_HEADER_H {
+                    s.drag_mode = 2
+                    s.drag_track_idx = ti
+                    s.drag_clip_id = clip.id
+                    s.drag_anchor_ms = raw_ms
+                    s.drag_orig_ms = clip.start_ms
+                    s.status_msg = "Dragging clip '${clip.title}'"
+                    return
+                }
+
+                // 2. Fade-in / Fade-out top-corner handles
+                let fi_x = cx + clamp_i64((clip.fade_in_ms * pps) / 1000, 0, max_i64(1, (cx_end - cx) / 2))
+                let fo_x = cx_end - clamp_i64((clip.fade_out_ms * pps) / 1000, 0, max_i64(1, (cx_end - cx) / 2))
+                if y >= wy - 2 && y <= wy + 14 {
+                    if abs_i64(x - fi_x) <= 9 {
+                        s.drag_mode = 3
+                        s.drag_track_idx = ti
+                        s.drag_clip_id = clip.id
+                        s.status_msg = "Adjusting Fade In on '${clip.title}'"
+                        return
+                    }
+                    if abs_i64(x - fo_x) <= 9 {
+                        s.drag_mode = 4
+                        s.drag_track_idx = ti
+                        s.drag_clip_id = clip.id
+                        s.status_msg = "Adjusting Fade Out on '${clip.title}'"
+                        return
+                    }
+                }
+
+                // 3. Envelope tool or Multi tool: grab nearest envelope node or insert one
+                if s.tool == .Envelope || s.tool == .Multi {
+                    let cw = max_i64(12, cx_end - cx)
+                    let best_idx: i64 = -1
+                    let pi: i64 = 0
+                    while pi < clip.envelope_pts.len().to_i64() {
+                        let (rel_ms, gain_pct) = clip.envelope_pts[pi.to_u64()]
+                        let nx = cx + clamp_i64((rel_ms * pps) / 1000, 0, cw)
+                        let ny = wy + wh - (clamp_i64(gain_pct, 0, 120) * wh) / 120
+                        if abs_i64(x - nx) <= 10 && abs_i64(y - ny) <= 10 {
+                            best_idx = pi
+                            break
+                        }
+                        pi = pi + 1
+                    }
+                    if best_idx >= 0 {
+                        s.drag_mode = 5
+                        s.drag_track_idx = ti
+                        s.drag_clip_id = clip.id
+                        s.drag_sub_idx = best_idx
+                        s.status_msg = "Dragging envelope node #${best_idx + 1}"
+                        return
+                    } else if s.tool == .Envelope {
+                        let rel_ms = clamp_i64(raw_ms - clip.start_ms, 0, clip.dur_ms)
+                        let gain_pct = clamp_i64(((wy + wh - y) * 120) / wh, 0, 120)
+                        s.tracks[ti.to_u64()].clips[ci].envelope_pts.push((rel_ms, gain_pct))
+                        let new_idx = s.tracks[ti.to_u64()].clips[ci].envelope_pts.len().to_i64() - 1
+                        s.drag_mode = 5
+                        s.drag_track_idx = ti
+                        s.drag_clip_id = clip.id
+                        s.drag_sub_idx = new_idx
+                        s.dirty = true
+                        s.status_msg = "Added envelope node (${gain_pct}% at +${rel_ms} ms)"
+                        return
+                    }
+                }
+            }
+            ci = ci + 1
+        }
+    }
+
+    // Default Select / Multi behavior: set playhead + start time selection drag
+    let ms = snap_ms(s, raw_ms)
+    s.playhead_ms = ms
+    s.sel_start_ms = ms
+    s.sel_end_ms = ms
+    s.drag_mode = 1
+    s.status_msg = "Cursor at ${fmt_timecode_ms(ms)} on '${tr_title}'"
+}
+
+/// Handle horizontal/vertical trackpad scroll or Cmd+scroll zoom on `TWaveformTimeline`.
+pub fn timeline_scroll(mut s: DawState, dx: i64, dy: i64, cmd: bool) {
+    if cmd {
+        let next_pps = clamp_i64(s.px_per_sec + dy * 4, MIN_PX_PER_SEC, MAX_PX_PER_SEC)
+        s.px_per_sec = next_pps
+        s.status_msg = "Timeline zoom ${next_pps} px/s"
+        return
+    }
+    let delta_px = if dx != 0 { -dx } else { -dy }
+    let pps = clamp_i64(s.px_per_sec, MIN_PX_PER_SEC, MAX_PX_PER_SEC)
+    let delta_ms = (delta_px * 1000) / pps
+    s.scroll_ms = max_i64(0, s.scroll_ms + delta_ms)
+}
+
+/// Handle macOS trackpad pinch-to-zoom (`delta_x1000:x:y`) anchored at cursor X.
+pub fn timeline_pinch(mut s: DawState, delta_x1000: i64, x: i64) {
+    let anchor_ms = x_to_ms(s, x)
+    let scale = clamp_i64(1000 + delta_x1000, 600, 1600)
+    let next_pps = clamp_i64((s.px_per_sec * scale) / 1000, MIN_PX_PER_SEC, MAX_PX_PER_SEC)
+    s.px_per_sec = next_pps
+    s.scroll_ms = max_i64(0, anchor_ms - (x * 1000) / next_pps)
+    s.status_msg = "Pinch zoom ${next_pps} px/s"
+}

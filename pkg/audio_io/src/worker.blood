@@ -1,0 +1,1010 @@
+namespace visual_blood_audio_io
+
+pub const DAW_BLOCK_FRAMES: u64 = 256
+pub const DAW_TARGET_BUFFER_FRAMES: u64 = 2048
+pub const DAW_SPECTRUM_SAMPLES: u64 = 2048
+
+/// Playable audio clip owned by the real-time DAW audio worker.
+pub struct DawAudioClip {
+    pub id: i64 = 0
+    pub start_frame: u64 = 0
+    pub length_frames: u64 = 0
+    pub trim_left: u64 = 0
+    pub gain: f32 = 1.0
+    pub fade_in_frames: u64 = 0
+    pub fade_out_frames: u64 = 0
+    pub channels: u8 = 2
+    pub pcm: Vec<f32> = []
+}
+
+/// Playable multi-clip track owned by the real-time DAW audio worker.
+pub struct DawAudioTrack {
+    pub id: i64 = 1
+    pub gain: f32 = 1.0
+    pub pan: f32 = 0.0
+    pub mute: bool = false
+    pub solo: bool = false
+    pub armed: bool = false
+    pub clips: Vec<DawAudioClip> = []
+}
+
+/// Lightweight per-track mixer update (zero PCM cloning).
+@derive(Copy)
+pub struct DawTrackParam {
+    pub id: i64 = 1
+    pub gain: f32 = 1.0
+    pub pan: f32 = 0.0
+    pub mute: bool = false
+    pub solo: bool = false
+    pub armed: bool = false
+}
+
+/// Lightweight clip timing/fade update (zero PCM cloning).
+@derive(Copy)
+pub struct DawClipTiming {
+    pub track_id: i64 = 1
+    pub clip_id: i64 = 0
+    pub start_frame: u64 = 0
+    pub length_frames: u64 = 0
+    pub fade_in_frames: u64 = 0
+    pub fade_out_frames: u64 = 0
+    pub gain: f32 = 1.0
+}
+
+/// Real-time master insert FX parameters synced from the UI Effect Rack.
+@derive(Copy)
+pub struct DawMasterFx {
+    pub comp_on: bool = false
+    pub comp_thresh_db: f32 = -18.0
+    pub comp_ratio: f32 = 4.0
+    pub comp_makeup_db: f32 = 0.0
+    pub eq_on: bool = false
+    pub eq_hp_hz: f32 = 85.0
+    pub eq_presence_db: f32 = 0.0
+    pub eq_air_db: f32 = 0.0
+    pub lim_on: bool = false
+    pub lim_ceiling_db: f32 = -1.0
+    pub reverb_on: bool = false
+    pub reverb_mix: f32 = 0.22
+    pub echo_on: bool = false
+    pub echo_delay_ms: f32 = 240.0
+    pub echo_decay: f32 = 0.35
+}
+
+/// Command channel messages sent from the UI thread to `run_daw_audio_worker`.
+pub enum DawWorkerCmd {
+    SyncControl {
+        playing: bool
+        paused: bool
+        looping: bool
+        loop_start_frame: u64
+        loop_end_frame: u64
+        project_end_frames: u64
+        input_monitor: bool
+        track_params: Vec<DawTrackParam>
+        clip_timings: Vec<DawClipTiming>
+        master_fx: DawMasterFx
+    }
+    Seek {
+        frame: u64
+        gen: u64
+    }
+    SetTracks {
+        tracks: Vec<DawAudioTrack>
+        project_end_frames: u64
+    }
+    StartRecord {
+        track_id: i64
+        start_frame: u64
+    }
+    StopRecord
+    Audition {
+        pcm: Vec<f32>
+        channels: u8
+    }
+    StopWorker
+}
+
+/// Mutex-protected telemetry snapshot shared between the audio worker and UI thread.
+pub struct DawTelemetrySnapshot {
+    pub spectrum_mono: Vec<f32> = []
+    pub spectrum_seq: u64 = 0
+    pub applied_seek_gen: u64 = 0
+    pub recorded_ready: bool = false
+    pub recorded_track_id: i64 = 1
+    pub recorded_start_frame: u64 = 0
+    pub recorded_pcm: Vec<f32> = []
+    pub frames_written: u64 = 0
+}
+
+pub fn daw_atomic_load(s: std.sync.Shared<std.sync.Atomic<u64>>) -> u64 {
+    std.sync.Shared.with(s) { a => a.load(std.sync.Ordering.Acquire) }
+}
+
+pub fn daw_atomic_store(s: std.sync.Shared<std.sync.Atomic<u64>>, val: u64) {
+    std.sync.Shared.with(s) { a => a.store(val, std.sync.Ordering.Release) }
+}
+
+/// Transport state flags packed alongside the playhead millisecond clock.
+@derive(Copy)
+pub struct DawTransportFlags {
+    pub playing: bool = false
+    pub paused: bool = false
+    pub recording: bool = false
+}
+
+/// Pack transport flags and `playhead_ms` into a single lock-free `u64`.
+pub fn daw_pack_transport(flags: DawTransportFlags, playhead_ms: u64) -> u64 {
+    let p_bit: u64 = if flags.playing { 1u64 << 63 } else { 0u64 }
+    let pa_bit: u64 = if flags.paused { 1u64 << 62 } else { 0u64 }
+    let r_bit: u64 = if flags.recording { 1u64 << 61 } else { 0u64 }
+    let ms_mask: u64 = (1u64 << 60) - 1u64
+    p_bit | pa_bit | r_bit | (playhead_ms & ms_mask)
+}
+
+/// Unpack `(playing, paused, recording, playhead_ms)` from a packed atomic `u64`.
+pub fn daw_unpack_transport(v: u64) -> (bool, bool, bool, u64) {
+    let playing = ((v >> 63) & 1u64) != 0u64
+    let paused = ((v >> 62) & 1u64) != 0u64
+    let recording = ((v >> 61) & 1u64) != 0u64
+    let ms_mask: u64 = (1u64 << 60) - 1u64
+    (playing, paused, recording, v & ms_mask)
+}
+
+priv fn enc_db10(db_x10: i64) -> u64 {
+    let c = std.num.clamp(db_x10, -600, 0)
+    (c + 600).to_u64()
+}
+
+priv fn dec_db10(raw: u64) -> i64 {
+    let v = (raw & 0xffffu64).to_i64() - 600
+    std.num.clamp(v, -600, 0)
+}
+
+/// Pack 4 dBFS x10 meter levels (`-600..=0`) into one lock-free `u64`.
+pub fn daw_pack_meters(play_l: i64, play_r: i64, rec_l: i64, rec_r: i64) -> u64 {
+    let a = enc_db10(play_l)
+    let b = enc_db10(play_r)
+    let c = enc_db10(rec_l)
+    let d = enc_db10(rec_r)
+    (a << 48) | (b << 32) | (c << 16) | d
+}
+
+/// Unpack `(play_l, play_r, rec_l, rec_r)` dBFS x10 readings (`-600..=0`).
+pub fn daw_unpack_meters(v: u64) -> (i64, i64, i64, i64) {
+    (
+        dec_db10(v >> 48),
+        dec_db10(v >> 32),
+        dec_db10(v >> 16),
+        dec_db10(v),
+    )
+}
+
+/// Compute `num_cols` min/max/RMS milli-scale (`-1000..=1000`) waveform peaks from PCM.
+pub fn compute_pcm_peaks(pcm: [f32], channels: u8, num_cols: u64) -> (Vec<i64>, Vec<i64>, Vec<i64>) {
+    let ch: u64 = if channels == 1u8 { 1u64 } else { 2u64 }
+    let cols = if num_cols == 0u64 { 64u64 } else { num_cols }
+    let frames = pcm.len() / ch
+    let pmin = Vec.with_capacity<i64>(cols)
+    let pmax = Vec.with_capacity<i64>(cols)
+    let prms = Vec.with_capacity<i64>(cols)
+    if frames == 0u64 {
+        return (pmin, pmax, prms)
+    }
+    let ci: u64 = 0
+    while ci < cols {
+        let f0 = (ci * frames) / cols
+        let f1 = ((ci + 1u64) * frames) / cols
+        let end_f = if f1 > f0 { f1 } else if f0 < frames { f0 + 1u64 } else { f0 }
+        let lo_v: f64 = 0.0
+        let hi_v: f64 = 0.0
+        let sq: f64 = 0.0
+        let cnt: u64 = 0
+        let fi = f0
+        while fi < end_f && fi * ch < pcm.len() {
+            let v = if ch == 2u64 && fi * 2u64 + 1u64 < pcm.len() {
+                0.5 * (pcm[fi * 2u64].to_f64() + pcm[fi * 2u64 + 1u64].to_f64())
+            } else {
+                pcm[fi * ch].to_f64()
+            }
+            if v < lo_v { lo_v = v }
+            if v > hi_v { hi_v = v }
+            sq = sq + v * v
+            cnt = cnt + 1u64
+            fi = fi + 1u64
+        }
+        let rms_v = if cnt > 0u64 { std.f64.sqrt(sq / cnt.to_f64()) } else { 0.0 }
+        pmin.push(std.num.clamp((lo_v * 1000.0).to_i64(), -1000, 1000))
+        pmax.push(std.num.clamp((hi_v * 1000.0).to_i64(), -1000, 1000))
+        prms.push(std.num.clamp((rms_v * 1000.0).to_i64(), 0, 1000))
+        ci = ci + 1u64
+    }
+    (pmin, pmax, prms)
+}
+
+/// Mix all clips of `track_id` covering `[start_frame, start_frame + frame_count)` into `out_stereo`.
+pub fn pull_daw_track_block(
+    tracks: [DawAudioTrack],
+    track_id: u64,
+    start_frame: u64,
+    frame_count: u64,
+    mut out_stereo: [f32],
+) -> u64 {
+    let tid = track_id.to_i64()
+    let ti: u64 = 0
+    while ti < tracks.len() {
+        if tracks[ti].id == tid {
+            let req_end = start_frame + frame_count
+            let any_hit = false
+            for clip in tracks[ti].clips {
+                let clip_end = clip.start_frame + clip.length_frames
+                if clip.length_frames == 0u64 || clip.pcm.is_empty() { continue }
+                if req_end <= clip.start_frame || start_frame >= clip_end { continue }
+
+                let ov_start = if start_frame > clip.start_frame { start_frame } else { clip.start_frame }
+                let ov_end = if req_end < clip_end { req_end } else { clip_end }
+                let ch: u64 = if clip.channels == 1u8 { 1u64 } else { 2u64 }
+                let pcm_frames = clip.pcm.len() / ch
+                let fi = ov_start
+                while fi < ov_end {
+                    let clip_rel = fi - clip.start_frame
+                    let src_f = clip.trim_left + clip_rel
+                    if src_f < pcm_frames {
+                        let env: f64 = clip.gain.to_f64()
+                        if clip.fade_in_frames > 0u64 && clip_rel < clip.fade_in_frames {
+                            env = env * (clip_rel.to_f64() / clip.fade_in_frames.to_f64())
+                        }
+                        if clip.fade_out_frames > 0u64 && clip_rel + clip.fade_out_frames >= clip.length_frames {
+                            let rem = clip.length_frames - clip_rel
+                            env = env * (rem.to_f64() / clip.fade_out_frames.to_f64())
+                        }
+                        let g = env.to_f32()
+                        let dst_i = (fi - start_frame) * 2u64
+                        if ch == 2u64 {
+                            out_stereo[dst_i] = out_stereo[dst_i] + clip.pcm[src_f * 2u64] * g
+                            out_stereo[dst_i + 1u64] = out_stereo[dst_i + 1u64] + clip.pcm[src_f * 2u64 + 1u64] * g
+                        } else {
+                            let s = clip.pcm[src_f] * g
+                            out_stereo[dst_i] = out_stereo[dst_i] + s
+                            out_stereo[dst_i + 1u64] = out_stereo[dst_i + 1u64] + s
+                        }
+                        any_hit = true
+                    }
+                    fi = fi + 1u64
+                }
+            }
+            return if any_hit { frame_count } else { 0u64 }
+        }
+        ti = ti + 1u64
+    }
+    0u64
+}
+
+/// Offline stereo mixdown of `tracks` through `TransportMixer` (used for WAV/FLAC/M4A export & startup FFT).
+pub fn mix_tracks_offline(tracks: [DawAudioTrack], sample_rate: u32, total_frames: u64) -> Vec<f32> {
+    let sr = if sample_rate > 0u32 { sample_rate } else { 48000u32 }
+    if total_frames == 0u64 || tracks.is_empty() {
+        return []
+    }
+    let m = TransportMixer.new(sr)
+    for tr in tracks {
+        let tid = tr.id.to_u64()
+        let _ = m.add_track(tid)
+        m.set_track_gain(tid, tr.gain)
+        m.set_track_pan(tid, tr.pan)
+        m.set_track_mute(tid, tr.mute)
+        m.set_track_solo(tid, tr.solo)
+    }
+    m.play()
+    let out = Vec.with_capacity<f32>(total_frames * 2u64)
+    let blk: [f32; 512] = [0.0f32; 512]
+    let done: u64 = 0
+    while done < total_frames {
+        let want = if total_frames - done < 256u64 { total_frames - done } else { 256u64 }
+        let rendered = m.render_block(mut blk[0..want * 2u64]) { tid, st_f, n_f, mut dst =>
+            pull_daw_track_block(tracks, tid, st_f, n_f, mut dst)
+        }
+        let k: u64 = 0
+        while k < rendered * 2u64 {
+            out.push(std.f64.clamp(blk[k].to_f64(), -1.0, 1.0).to_f32())
+            k = k + 1u64
+        }
+        if rendered == 0u64 { break }
+        done = done + rendered
+    }
+    out
+}
+
+priv struct MasterFxRuntime {
+    hp_prev_in_l: f64 = 0.0
+    hp_prev_out_l: f64 = 0.0
+    hp_prev_in_r: f64 = 0.0
+    hp_prev_out_r: f64 = 0.0
+    lp_l: f64 = 0.0
+    lp_r: f64 = 0.0
+    comp_env: f64 = 0.0
+    delay_l: Vec<f32> = []
+    delay_r: Vec<f32> = []
+    delay_pos: u64 = 0
+}
+
+priv fn MasterFxRuntime.new() -> MasterFxRuntime {
+    MasterFxRuntime {
+        delay_l: Vec.filled<f32>(32768u64, 0.0f32),
+        delay_r: Vec.filled<f32>(32768u64, 0.0f32),
+    }
+}
+
+priv fn MasterFxRuntime.process(mut rt: MasterFxRuntime, fx: DawMasterFx, mut block: [f32], sr: u32) {
+    let frames = block.len() / 2u64
+    if frames == 0u64 { return }
+    let srf = if sr > 0u32 { sr.to_f64() } else { 48000.0 }
+    let rc_hp = 1.0 / (std.f64.TAU * std.f64.clamp(fx.eq_hp_hz.to_f64(), 20.0, 400.0))
+    let dt = 1.0 / srf
+    let hp_a = rc_hp / (rc_hp + dt)
+    let pres_gain = dbfs_to_linear(std.f64.clamp(fx.eq_presence_db.to_f64(), -12.0, 12.0)) - 1.0
+    let air_gain = dbfs_to_linear(std.f64.clamp(fx.eq_air_db.to_f64(), -12.0, 12.0)) - 1.0
+    let comp_thr = dbfs_to_linear(std.f64.clamp(fx.comp_thresh_db.to_f64(), -60.0, 0.0))
+    let comp_ratio = std.f64.clamp(fx.comp_ratio.to_f64(), 1.0, 20.0)
+    let comp_mk = dbfs_to_linear(std.f64.clamp(fx.comp_makeup_db.to_f64(), -6.0, 18.0))
+    let lim_ceil = dbfs_to_linear(std.f64.clamp(fx.lim_ceiling_db.to_f64(), -12.0, 0.0))
+    let d_len = rt.delay_l.len()
+    let echo_d = std.num.clamp(((std.f64.clamp(fx.echo_delay_ms.to_f64(), 20.0, 600.0) * srf) / 1000.0).to_u64(), 64u64, d_len - 1u64)
+    let rev_d1: u64 = 1583u64
+    let rev_d2: u64 = 2477u64
+    let fi: u64 = 0
+    while fi < frames {
+        let l = block[fi * 2u64].to_f64()
+        let r = block[fi * 2u64 + 1u64].to_f64()
+        if fx.eq_on {
+            let yl = hp_a * (rt.hp_prev_out_l + l - rt.hp_prev_in_l)
+            let yr = hp_a * (rt.hp_prev_out_r + r - rt.hp_prev_in_r)
+            rt.hp_prev_in_l = l
+            rt.hp_prev_out_l = yl
+            rt.hp_prev_in_r = r
+            rt.hp_prev_out_r = yr
+            rt.lp_l = rt.lp_l + 0.14 * (yl - rt.lp_l)
+            rt.lp_r = rt.lp_r + 0.14 * (yr - rt.lp_r)
+            let hi_l = yl - rt.lp_l
+            let hi_r = yr - rt.lp_r
+            l = yl + hi_l * (0.45 * pres_gain + 0.35 * air_gain)
+            r = yr + hi_r * (0.45 * pres_gain + 0.35 * air_gain)
+        }
+        if fx.comp_on {
+            let peak = std.f64.max(std.f64.abs(l), std.f64.abs(r))
+            let coeff = if peak > rt.comp_env { 0.04 } else { 0.002 }
+            rt.comp_env = rt.comp_env + coeff * (peak - rt.comp_env)
+            let gr: f64 = 1.0
+            if rt.comp_env > comp_thr && comp_thr > 0.0001 {
+                let over = rt.comp_env / comp_thr
+                gr = std.f64.pow(over, (1.0 / comp_ratio) - 1.0)
+            }
+            let cg = gr * comp_mk
+            l = l * cg
+            r = r * cg
+        }
+        if (fx.echo_on || fx.reverb_on) && d_len > 4096u64 {
+            let pos = rt.delay_pos
+            let dl_in = l
+            let dr_in = r
+            if fx.echo_on {
+                let ri = (pos + d_len - echo_d) % d_len
+                let dec = std.f64.clamp(fx.echo_decay.to_f64(), 0.0, 0.85)
+                let el = rt.delay_l[ri].to_f64() * dec
+                let er = rt.delay_r[ri].to_f64() * dec
+                l = l + el
+                r = r + er
+                dl_in = dl_in + el * 0.65
+                dr_in = dr_in + er * 0.65
+            }
+            if fx.reverb_on {
+                let r1 = (pos + d_len - rev_d1) % d_len
+                let r2 = (pos + d_len - rev_d2) % d_len
+                let wet = std.f64.clamp(fx.reverb_mix.to_f64(), 0.0, 0.8)
+                let wl = 0.55 * rt.delay_l[r1].to_f64() + 0.45 * rt.delay_r[r2].to_f64()
+                let wr = 0.55 * rt.delay_r[r1].to_f64() + 0.45 * rt.delay_l[r2].to_f64()
+                l = l * (1.0 - 0.3 * wet) + wl * wet
+                r = r * (1.0 - 0.3 * wet) + wr * wet
+                dl_in = dl_in + wl * 0.42
+                dr_in = dr_in + wr * 0.42
+            }
+            rt.delay_l[pos] = std.f64.clamp(dl_in, -1.5, 1.5).to_f32()
+            rt.delay_r[pos] = std.f64.clamp(dr_in, -1.5, 1.5).to_f32()
+            rt.delay_pos = (pos + 1u64) % d_len
+        }
+        if fx.lim_on && lim_ceil > 0.01 {
+            if std.f64.abs(l) > lim_ceil {
+                let sgn = if l >= 0.0 { 1.0 } else { -1.0 }
+                l = sgn * (lim_ceil + 0.05 * std.f64.tanh((std.f64.abs(l) - lim_ceil) * 6.0))
+            }
+            if std.f64.abs(r) > lim_ceil {
+                let sgn = if r >= 0.0 { 1.0 } else { -1.0 }
+                r = sgn * (lim_ceil + 0.05 * std.f64.tanh((std.f64.abs(r) - lim_ceil) * 6.0))
+            }
+        }
+        block[fi * 2u64] = std.f64.clamp(l, -1.0, 1.0).to_f32()
+        block[fi * 2u64 + 1u64] = std.f64.clamp(r, -1.0, 1.0).to_f32()
+        fi = fi + 1u64
+    }
+}
+
+priv struct DawWorkerState {
+    sr: u32
+    tracks: Vec<DawAudioTrack>
+    mixer: TransportMixer
+    project_end_frames: u64
+    paused: bool = false
+    recording: bool = false
+    input_monitor: bool = false
+    capture_open: bool = false
+    rec_track_id: i64 = 1
+    rec_start_frame: u64 = 0
+    rec_pcm: Vec<f32> = []
+    audition_pcm: Vec<f32> = []
+    audition_ch: u8 = 2
+    audition_pos: u64 = 0
+    master_fx: DawMasterFx = DawMasterFx {}
+    fx_rt: MasterFxRuntime
+    applied_seek_gen: u64 = 0
+    spec_ring: Vec<f32>
+    spec_pos: u64 = 0
+    frames_written: u64 = 0
+}
+
+priv fn sync_mixer_tracks(mut mixer: TransportMixer, tracks: [DawAudioTrack]) {
+    for tr in tracks {
+        let tid = tr.id.to_u64()
+        let _ = mixer.add_track(tid)
+        mixer.set_track_gain(tid, tr.gain)
+        mixer.set_track_pan(tid, tr.pan)
+        mixer.set_track_mute(tid, tr.mute)
+        mixer.set_track_solo(tid, tr.solo)
+    }
+}
+
+priv fn ensure_capture_state(mut st: DawWorkerState) needs { CaptureDevice } {
+    let want_cap = st.recording || st.input_monitor
+    if want_cap && !st.capture_open {
+        st.capture_open = CaptureDevice.open(0u32, st.sr, 2u8) == 0
+    } else if !want_cap && st.capture_open {
+        CaptureDevice.close()
+        st.capture_open = false
+    }
+}
+
+priv fn apply_daw_cmd(
+    mut st: DawWorkerState,
+    move cmd: DawWorkerCmd,
+    telemetry_shared: std.sync.Shared<std.sync.Mutex<DawTelemetrySnapshot>>,
+) -> bool needs { PlaybackDevice, CaptureDevice } {
+    match move cmd {
+        .SyncControl {
+            playing,
+            paused,
+            looping,
+            loop_start_frame,
+            loop_end_frame,
+            project_end_frames,
+            input_monitor,
+            track_params,
+            clip_timings,
+            master_fx,
+        } => {
+            let was_playing = st.mixer.state == TransportState.Playing
+            st.paused = paused
+            st.project_end_frames = if project_end_frames > 0u64 { project_end_frames } else { st.project_end_frames }
+            st.input_monitor = input_monitor
+            st.master_fx = master_fx
+            st.mixer.set_loop(looping, loop_start_frame, loop_end_frame)
+            if playing && !paused {
+                st.mixer.play()
+            } else if playing && paused {
+                st.mixer.pause()
+                if was_playing { PlaybackDevice.flush() }
+            } else {
+                st.mixer.state = TransportState.Stopped
+                if was_playing { PlaybackDevice.flush() }
+            }
+            for tp in track_params {
+                let tid = tp.id.to_u64()
+                let _ = st.mixer.add_track(tid)
+                st.mixer.set_track_gain(tid, tp.gain)
+                st.mixer.set_track_pan(tid, tp.pan)
+                st.mixer.set_track_mute(tid, tp.mute)
+                st.mixer.set_track_solo(tid, tp.solo)
+                let ti: u64 = 0
+                while ti < st.tracks.len() {
+                    if st.tracks[ti].id == tp.id {
+                        st.tracks[ti].gain = tp.gain
+                        st.tracks[ti].pan = tp.pan
+                        st.tracks[ti].mute = tp.mute
+                        st.tracks[ti].solo = tp.solo
+                        st.tracks[ti].armed = tp.armed
+                    }
+                    ti = ti + 1u64
+                }
+            }
+            for ct in clip_timings {
+                let ti: u64 = 0
+                while ti < st.tracks.len() {
+                    if st.tracks[ti].id == ct.track_id {
+                        let ci: u64 = 0
+                        while ci < st.tracks[ti].clips.len() {
+                            if st.tracks[ti].clips[ci].id == ct.clip_id {
+                                st.tracks[ti].clips[ci].start_frame = ct.start_frame
+                                st.tracks[ti].clips[ci].length_frames = ct.length_frames
+                                st.tracks[ti].clips[ci].fade_in_frames = ct.fade_in_frames
+                                st.tracks[ti].clips[ci].fade_out_frames = ct.fade_out_frames
+                                st.tracks[ti].clips[ci].gain = ct.gain
+                            }
+                            ci = ci + 1u64
+                        }
+                    }
+                    ti = ti + 1u64
+                }
+            }
+            ensure_capture_state(mut st)
+            true
+        },
+        .Seek { frame, gen } => {
+            st.mixer.seek(frame)
+            st.applied_seek_gen = gen
+            PlaybackDevice.flush()
+            std.sync.Shared.with_mutex(telemetry_shared) { mut snap =>
+                snap.applied_seek_gen = gen
+            }
+            true
+        },
+        .SetTracks { tracks, project_end_frames } => {
+            st.tracks = move tracks
+            if project_end_frames > 0u64 { st.project_end_frames = project_end_frames }
+            sync_mixer_tracks(mut st.mixer, st.tracks.view_of())
+            true
+        },
+        .StartRecord { track_id, start_frame } => {
+            st.recording = true
+            st.rec_track_id = track_id
+            st.rec_start_frame = start_frame
+            st.rec_pcm = []
+            ensure_capture_state(mut st)
+            true
+        },
+        .StopRecord => {
+            st.recording = false
+            let captured = std.mem.take(mut st.rec_pcm)
+            if !captured.is_empty() {
+                std.sync.Shared.with_mutex(telemetry_shared) { mut snap =>
+                    snap.recorded_track_id = st.rec_track_id
+                    snap.recorded_start_frame = st.rec_start_frame
+                    snap.recorded_pcm = move captured
+                    snap.recorded_ready = true
+                }
+            }
+            ensure_capture_state(mut st)
+            true
+        },
+        .Audition { pcm, channels } => {
+            st.audition_pcm = move pcm
+            st.audition_ch = if channels == 1u8 { 1u8 } else { 2u8 }
+            st.audition_pos = 0u64
+            true
+        },
+        .StopWorker => false,
+    }
+}
+
+priv fn mix_audition_into(mut st: DawWorkerState, mut block: [f32]) -> bool {
+    let ch: u64 = if st.audition_ch == 1u8 { 1u64 } else { 2u64 }
+    let total_f = st.audition_pcm.len() / ch
+    if st.audition_pos >= total_f {
+        return false
+    }
+    let frames = block.len() / 2u64
+    let rem = total_f - st.audition_pos
+    let n = if frames < rem { frames } else { rem }
+    let fi: u64 = 0
+    while fi < n {
+        let src_f = st.audition_pos + fi
+        if ch == 2u64 {
+            block[fi * 2u64] = block[fi * 2u64] + st.audition_pcm[src_f * 2u64]
+            block[fi * 2u64 + 1u64] = block[fi * 2u64 + 1u64] + st.audition_pcm[src_f * 2u64 + 1u64]
+        } else {
+            let s = st.audition_pcm[src_f]
+            block[fi * 2u64] = block[fi * 2u64] + s
+            block[fi * 2u64 + 1u64] = block[fi * 2u64 + 1u64] + s
+        }
+        fi = fi + 1u64
+    }
+    st.audition_pos = st.audition_pos + n
+    if st.audition_pos >= total_f {
+        st.audition_pcm = []
+        st.audition_pos = 0u64
+    }
+    true
+}
+
+priv fn poll_capture_input(mut st: DawWorkerState, mut cap_buf: [f32]) -> (i64, i64) needs { CaptureDevice } {
+    if !st.capture_open {
+        return (-600, -600)
+    }
+    let drained = CaptureDevice.read(mut cap_buf, 2u8)
+    if st.recording && drained > 0u64 {
+        let k: u64 = 0
+        while k < drained * 2u64 {
+            st.rec_pcm.push(cap_buf[k])
+            k = k + 1u64
+        }
+    }
+    let (pl, pr) = CaptureDevice.peaks()
+    let rl = std.num.clamp((linear_to_dbfs(pl.to_f64()) * 10.0).to_i64(), -600, 0)
+    let rr = std.num.clamp((linear_to_dbfs(pr.to_f64()) * 10.0).to_i64(), -600, 0)
+    (rl, rr)
+}
+
+/// Dedicated real-time DAW CoreAudio playback & recording worker.
+/// Runs inside `scope { let t = fork { run_daw_audio_worker(...) }; ... }`, mixes multi-track clips
+/// through `TransportMixer`, applies live Master FX, pumps stereo `f32` PCM to `PlaybackDevice`,
+/// captures live audio from `CaptureDevice`, and publishes lock-free playhead/meter/FFT telemetry.
+pub fn run_daw_audio_worker(
+    sample_rate: u32,
+    initial_playhead_frame: u64,
+    initial_loop: (bool, u64, u64),
+    initial_end_frames: u64,
+    cmd_ch: std.sync.Channel<DawWorkerCmd>,
+    move transport_atom: std.sync.Shared<std.sync.Atomic<u64>>,
+    move meter_atom: std.sync.Shared<std.sync.Atomic<u64>>,
+    move telemetry_shared: std.sync.Shared<std.sync.Mutex<DawTelemetrySnapshot>>,
+    move audio_ready: std.sync.Shared<std.sync.Atomic<u64>>,
+) needs { PlaybackDevice, CaptureDevice, std.tasks.Tasks } {
+    let sr = if sample_rate > 0u32 { sample_rate } else { 48000u32 }
+    let opened = PlaybackDevice.open(0u32, sr, 2u8) == 0
+    daw_atomic_store(audio_ready, if opened { 1u64 } else { 2u64 })
+
+    let mixer = TransportMixer.new(sr)
+    mixer.seek(initial_playhead_frame)
+    let (lp_on, lp_st, lp_en) = initial_loop
+    mixer.set_loop(lp_on, lp_st, lp_en)
+
+    let st = DawWorkerState {
+        sr: sr,
+        tracks: [],
+        mixer: move mixer,
+        project_end_frames: if initial_end_frames > 0u64 { initial_end_frames } else { sr.to_u64() * 14u64 },
+        fx_rt: MasterFxRuntime.new(),
+        spec_ring: Vec.filled<f32>(DAW_SPECTRUM_SAMPLES, 0.0f32),
+    }
+
+    let block: [f32; 512] = [0.0f32; 512]
+    let cap_buf: [f32; 1024] = [0.0f32; 1024]
+    let tick_div: u64 = 0
+    let running = true
+
+    while running {
+        while true {
+            let got = cmd_ch.try_recv()
+            if got is .Err(.Empty) { break }
+            if got is .Err(.Closed) { running = false; break }
+            let .Some(cmd) = got.ok() else { break }
+            if !apply_daw_cmd(mut st, move cmd, telemetry_shared) { running = false }
+        }
+        if !running { break }
+
+        if opened && PlaybackDevice.buffered() >= DAW_TARGET_BUFFER_FRAMES {
+            try { std.tasks.sleep(std.time.millis(2))? } catch { std.tasks.Cancelled { .. } => { running = false; break } }
+            continue
+        }
+
+        let tracks_ref = st.tracks.view_of()
+        let rendered = st.mixer.render_block(mut block) { tid, start_f, n_f, mut dst =>
+            pull_daw_track_block(tracks_ref, tid, start_f, n_f, mut dst)
+        }
+        let has_aud = mix_audition_into(mut st, mut block)
+
+        if rendered > 0u64 || has_aud {
+            st.fx_rt.process(st.master_fx, mut block, sr)
+        }
+
+        // Wrap non-looping playback cleanly at project end
+        if st.mixer.state == TransportState.Playing && !st.mixer.loop_enabled && !st.recording {
+            if st.mixer.position_frames() >= st.project_end_frames && st.project_end_frames > 0u64 {
+                st.mixer.seek(0u64)
+            }
+        }
+
+        if opened {
+            let wrote = PlaybackDevice.write(block, 2u8)
+            st.frames_written = st.frames_written + wrote
+            if wrote == 0u64 {
+                try { std.tasks.sleep(std.time.millis(2))? } catch { std.tasks.Cancelled { .. } => { running = false; break } }
+            }
+        } else {
+            st.frames_written = st.frames_written + DAW_BLOCK_FRAMES
+            try { std.tasks.sleep(std.time.millis(5))? } catch { std.tasks.Cancelled { .. } => { running = false; break } }
+        }
+
+        let mtr = measure_stereo_meter(block)
+        let pl_db = std.num.clamp((mtr.peak_l_dbfs * 10.0).to_i64(), -600, 0)
+        let pr_db = std.num.clamp((mtr.peak_r_dbfs * 10.0).to_i64(), -600, 0)
+        let (rl_db, rr_db) = poll_capture_input(mut st, mut cap_buf)
+
+        let ph_ms = (st.mixer.position_frames() * 1000u64) / sr.to_u64()
+        let is_play = st.mixer.state == TransportState.Playing
+        daw_atomic_store(transport_atom, daw_pack_transport(DawTransportFlags { playing: is_play, paused: st.paused, recording: st.recording }, ph_ms))
+        daw_atomic_store(meter_atom, daw_pack_meters(pl_db, pr_db, rl_db, rr_db))
+
+        // Update rolling 2048-sample mono buffer for live FFT spectrum
+        let fi: u64 = 0
+        while fi < DAW_BLOCK_FRAMES {
+            let mono = 0.5f32 * (block[fi * 2u64] + block[fi * 2u64 + 1u64])
+            st.spec_ring[st.spec_pos] = mono
+            st.spec_pos = (st.spec_pos + 1u64) % DAW_SPECTRUM_SAMPLES
+            fi = fi + 1u64
+        }
+
+        tick_div = tick_div + 1u64
+        if tick_div % 4u64 == 0u64 {
+            let _ = std.sync.Shared.try_with_mutex(telemetry_shared) { mut snap =>
+                snap.frames_written = st.frames_written
+                snap.applied_seek_gen = st.applied_seek_gen
+                if is_play || has_aud {
+                    let ordered = Vec.with_capacity<f32>(DAW_SPECTRUM_SAMPLES)
+                    let k: u64 = 0
+                    while k < DAW_SPECTRUM_SAMPLES {
+                        ordered.push(st.spec_ring[(st.spec_pos + k) % DAW_SPECTRUM_SAMPLES])
+                        k = k + 1u64
+                    }
+                    snap.spectrum_mono = move ordered
+                    snap.spectrum_seq = snap.spectrum_seq + 1u64
+                }
+            }
+        }
+    }
+
+    if st.capture_open {
+        CaptureDevice.close()
+    }
+    if opened {
+        PlaybackDevice.close()
+    }
+    std.sync.Shared.release_atomic(move transport_atom)
+    std.sync.Shared.release_atomic(move meter_atom)
+    std.sync.Shared.release_mutex(move telemetry_shared)
+    std.sync.Shared.release_atomic(move audio_ready)
+}
+
+// =========================================================================
+// Fast LUT Musical Demo Track Synthesizer (populates AudacityStudio startup)
+// =========================================================================
+
+const LUT_SIZE: u64 = 2048
+
+priv fn make_sine_lut() -> Vec<f32> {
+    let lut = Vec.with_capacity<f32>(LUT_SIZE)
+    let i: u64 = 0
+    while i < LUT_SIZE {
+        let ang = (std.f64.TAU * i.to_f64()) / LUT_SIZE.to_f64()
+        lut.push(std.f64.sin(ang).to_f32())
+        i = i + 1u64
+    }
+    lut
+}
+
+priv fn lut_sin(lut: [f32], phase: f64) -> f64 {
+    let frac = phase - std.f64.floor(phase)
+    let idx = (frac * LUT_SIZE.to_f64()).to_u64() % LUT_SIZE
+    lut[idx].to_f64()
+}
+
+priv fn synth_vocal_phrase(lut: [f32], sr: u32, dur_ms: u64, notes: [f64], amp: f64) -> Vec<f32> {
+    let total = (dur_ms * sr.to_u64()) / 1000u64
+    let out = Vec.with_capacity<f32>(total)
+    let n_notes = if notes.is_empty() { 1u64 } else { notes.len() }
+    let note_len = if total / n_notes > 0u64 { total / n_notes } else { 1u64 }
+    let inv_sr = 1.0 / sr.to_f64()
+    let ph1: f64 = 0.0
+    let ph2: f64 = 0.0
+    let ph3: f64 = 0.0
+    let vib_ph: f64 = 0.0
+    let i: u64 = 0
+    while i < total {
+        let ni = (i / note_len) % n_notes
+        let pos = i % note_len
+        let freq = notes[ni]
+        if freq <= 1.0 {
+            out.push(0.0f32)
+        } else {
+            let vib = 1.0 + 0.006 * lut_sin(lut, vib_ph)
+            let f = freq * vib
+            let rel = pos.to_f64() / note_len.to_f64()
+            let env = if rel < 0.08 {
+                rel / 0.08
+            } else if rel > 0.78 {
+                std.f64.max(0.0, (1.0 - rel) / 0.22)
+            } else {
+                1.0 - 0.18 * (rel - 0.08)
+            }
+            let s = (0.62 * lut_sin(lut, ph1) + 0.26 * lut_sin(lut, ph2) + 0.12 * lut_sin(lut, ph3)) * env * amp
+            out.push(s.to_f32())
+            ph1 = ph1 + f * inv_sr
+            ph2 = ph2 + (f * 2.0) * inv_sr
+            ph3 = ph3 + (f * 3.0) * inv_sr
+            vib_ph = vib_ph + 5.2 * inv_sr
+        }
+        i = i + 1u64
+    }
+    out
+}
+
+priv fn synth_lofi_bed_stereo(lut: [f32], sr: u32, dur_ms: u64) -> Vec<f32> {
+    let total = (dur_ms * sr.to_u64()) / 1000u64
+    let out = Vec.with_capacity<f32>(total * 2u64)
+    let inv_sr = 1.0 / sr.to_f64()
+    let beat_f = (sr.to_u64() * 60u64) / 120u64
+    let chord_f = beat_f * 4u64
+    // Cm9 -> Abmaj7 -> Fm9 -> G7sus4 roots/thirds/fifths/sevenths
+    let c0: [f64; 4] = [130.81, 155.56, 196.00, 233.08]
+    let c1: [f64; 4] = [103.83, 130.81, 155.56, 196.00]
+    let c2: [f64; 4] = [87.31, 103.83, 130.81, 155.56]
+    let c3: [f64; 4] = [98.00, 130.81, 146.83, 174.61]
+    let ph_l: [f64; 4] = [0.0; 4]
+    let ph_r: [f64; 4] = [0.0; 4]
+    let kick_ph: f64 = 0.0
+    let i: u64 = 0
+    while i < total {
+        let ci = (i / chord_f) % 4u64
+        let cpos = (i % chord_f).to_f64() / chord_f.to_f64()
+        let c_env = if cpos < 0.02 { cpos / 0.02 } else { 0.45 + 0.55 * (1.0 - cpos * 0.7) }
+        let sl: f64 = 0.0
+        let sr_v: f64 = 0.0
+        let v: u64 = 0
+        while v < 4u64 {
+            let f = if ci == 0u64 { c0[v] } else if ci == 1u64 { c1[v] } else if ci == 2u64 { c2[v] } else { c3[v] }
+            let wl = 0.78 * lut_sin(lut, ph_l[v]) + 0.22 * lut_sin(lut, ph_l[v] * 2.0)
+            let wr = 0.78 * lut_sin(lut, ph_r[v]) + 0.22 * lut_sin(lut, ph_r[v] * 2.0)
+            sl = sl + wl * 0.14 * c_env
+            sr_v = sr_v + wr * 0.14 * c_env
+            ph_l[v] = ph_l[v] + (f * 0.9985) * inv_sr
+            ph_r[v] = ph_r[v] + (f * 1.0015) * inv_sr
+            v = v + 1u64
+        }
+        // Soft warm kick pulse on every beat
+        let bpos = i % beat_f
+        let k_len = sr.to_u64() / 8u64
+        if bpos < k_len {
+            let kt = bpos.to_f64() / k_len.to_f64()
+            let kf = 115.0 - 65.0 * kt
+            let kenv = (1.0 - kt) * (1.0 - kt)
+            let ks = lut_sin(lut, kick_ph) * kenv * 0.34
+            sl = sl + ks
+            sr_v = sr_v + ks
+            kick_ph = kick_ph + kf * inv_sr
+        } else {
+            kick_ph = 0.0
+        }
+        out.push(std.f64.clamp(sl, -0.95, 0.95).to_f32())
+        out.push(std.f64.clamp(sr_v, -0.95, 0.95).to_f32())
+        i = i + 1u64
+    }
+    out
+}
+
+priv fn synth_shimmer_arp_stereo(lut: [f32], sr: u32, dur_ms: u64) -> Vec<f32> {
+    let total = (dur_ms * sr.to_u64()) / 1000u64
+    let out = Vec.with_capacity<f32>(total * 2u64)
+    let inv_sr = 1.0 / sr.to_f64()
+    let arp: [f64; 8] = [523.25, 622.25, 783.99, 932.33, 1046.50, 932.33, 783.99, 622.25]
+    let step_f = sr.to_u64() / 4u64
+    let ph_a: f64 = 0.0
+    let ph_b: f64 = 0.0
+    let pan_ph: f64 = 0.0
+    let i: u64 = 0
+    while i < total {
+        let si = (i / step_f) % 8u64
+        let spos = (i % step_f).to_f64() / step_f.to_f64()
+        let senv = if spos < 0.04 { spos / 0.04 } else { (1.0 - spos) * (1.0 - spos) }
+        let f = arp[si]
+        let sig = (0.72 * lut_sin(lut, ph_a) + 0.28 * lut_sin(lut, ph_b)) * senv * 0.24
+        let p = 0.5 + 0.42 * lut_sin(lut, pan_ph)
+        out.push((sig * (1.0 - p)).to_f32())
+        out.push((sig * p).to_f32())
+        ph_a = ph_a + f * inv_sr
+        ph_b = ph_b + (f * 1.5) * inv_sr
+        pan_ph = pan_ph + 0.35 * inv_sr
+        i = i + 1u64
+    }
+    out
+}
+
+/// Build the startup AudacityStudio multi-track project with real, musical PCM audio
+/// matching the exact track IDs, clip IDs, start times, durations, and fades of `default_daw_state()`.
+pub fn build_demo_daw_tracks(sample_rate: u32) -> Vec<DawAudioTrack> {
+    let sr = if sample_rate > 0u32 { sample_rate } else { 48000u32 }
+    let lut = make_sine_lut()
+    let ms_to_f = sr.to_u64()
+
+    let vo1_notes: [f64; 8] = [261.63, 311.13, 392.00, 0.0, 349.23, 311.13, 293.66, 261.63]
+    let vo1_pcm = synth_vocal_phrase(lut.view_of(), sr, 4800u64, vo1_notes, 0.42)
+
+    let vo2_notes: [f64; 12] = [392.00, 466.16, 523.25, 0.0, 466.16, 392.00, 349.23, 311.13, 0.0, 392.00, 349.23, 311.13]
+    let vo2_pcm = synth_vocal_phrase(lut.view_of(), sr, 7400u64, vo2_notes, 0.42)
+
+    let bed_pcm = synth_lofi_bed_stereo(lut.view_of(), sr, 14000u64)
+    let sfx_pcm = synth_shimmer_arp_stereo(lut.view_of(), sr, 9200u64)
+
+    [
+        DawAudioTrack {
+            id: 1,
+            gain: dbfs_to_linear(1.5).to_f32(),
+            pan: 0.0f32,
+            mute: false,
+            solo: false,
+            armed: true,
+            clips: [
+                DawAudioClip {
+                    id: 1,
+                    start_frame: (400u64 * ms_to_f) / 1000u64,
+                    length_frames: vo1_pcm.len(),
+                    trim_left: 0u64,
+                    gain: 1.0f32,
+                    fade_in_frames: (350u64 * ms_to_f) / 1000u64,
+                    fade_out_frames: (450u64 * ms_to_f) / 1000u64,
+                    channels: 1u8,
+                    pcm: move vo1_pcm,
+                },
+                DawAudioClip {
+                    id: 2,
+                    start_frame: (5600u64 * ms_to_f) / 1000u64,
+                    length_frames: vo2_pcm.len(),
+                    trim_left: 0u64,
+                    gain: dbfs_to_linear(2.0).to_f32(),
+                    fade_in_frames: (250u64 * ms_to_f) / 1000u64,
+                    fade_out_frames: (600u64 * ms_to_f) / 1000u64,
+                    channels: 1u8,
+                    pcm: move vo2_pcm,
+                },
+            ],
+        },
+        DawAudioTrack {
+            id: 2,
+            gain: dbfs_to_linear(-4.5).to_f32(),
+            pan: 0.0f32,
+            mute: false,
+            solo: false,
+            armed: false,
+            clips: [
+                DawAudioClip {
+                    id: 3,
+                    start_frame: 0u64,
+                    length_frames: bed_pcm.len() / 2u64,
+                    trim_left: 0u64,
+                    gain: dbfs_to_linear(-4.0).to_f32(),
+                    fade_in_frames: (900u64 * ms_to_f) / 1000u64,
+                    fade_out_frames: (1800u64 * ms_to_f) / 1000u64,
+                    channels: 2u8,
+                    pcm: move bed_pcm,
+                },
+            ],
+        },
+        DawAudioTrack {
+            id: 3,
+            gain: dbfs_to_linear(-2.0).to_f32(),
+            pan: 0.18f32,
+            mute: false,
+            solo: false,
+            armed: false,
+            clips: [
+                DawAudioClip {
+                    id: 4,
+                    start_frame: (1800u64 * ms_to_f) / 1000u64,
+                    length_frames: sfx_pcm.len() / 2u64,
+                    trim_left: 0u64,
+                    gain: dbfs_to_linear(-2.0).to_f32(),
+                    fade_in_frames: (700u64 * ms_to_f) / 1000u64,
+                    fade_out_frames: (1100u64 * ms_to_f) / 1000u64,
+                    channels: 2u8,
+                    pcm: move sfx_pcm,
+                },
+            ],
+        },
+    ]
+}

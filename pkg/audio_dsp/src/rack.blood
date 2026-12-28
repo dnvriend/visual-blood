@@ -1,0 +1,1000 @@
+namespace visual_blood_audio_dsp
+
+/// Category classification for UI menus and MCP effect inspection.
+@derive(Copy, Eq)
+pub enum EffectCategory {
+    Volume,
+    EqAndFilters,
+    Dynamics,
+    Restoration,
+    PitchAndTime,
+    DelayAndReverb,
+    DistortionAndMod,
+    Utility,
+}
+
+/// Complete catalog of built-in Audacity-compatible DSP effects.
+@derive(Copy, Eq)
+pub enum EffectKind {
+    Amplify,
+    NormalizePeak,
+    NormalizeLoudness,
+    RemoveDcOffset,
+    FadeIn,
+    FadeOut,
+    LowPass,
+    HighPass,
+    BandPass,
+    Notch,
+    BassTreble,
+    GraphicEq,
+    FilterCurveEq,
+    Compressor,
+    Limiter,
+    NoiseGate,
+    NoiseReduction,
+    ClickRemoval,
+    TruncateSilence,
+    Invert,
+    Reverse,
+    ChangeSpeed,
+    ChangeTempo,
+    Echo,
+    Reverb,
+    Distortion,
+    Phaser,
+}
+
+/// Typed effect parameter with bounds and display unit.
+pub struct EffectParam {
+    pub name: str
+    pub value: f64 = 0.0
+    pub min_val: f64 = 0.0
+    pub max_val: f64 = 1.0
+    pub unit: str
+}
+
+/// Self-describing metadata for an effect, exposed by `effect_catalog()`.
+pub struct EffectDescriptor {
+    pub kind: EffectKind
+    pub name: str
+    pub category: EffectCategory
+    pub realtime: bool = true
+    pub params: Vec<EffectParam>
+}
+
+priv struct StereoBiquadRuntime {
+    kind: BiquadKind
+    sample_rate: u32
+    freq_hz: f64
+    q: f64
+    coeffs: BiquadCoeffs
+    st_l: BiquadState
+    st_r: BiquadState
+}
+
+priv enum SlotRuntime {
+    Stateless,
+    Biquad(StereoBiquadRuntime),
+    BassTreble(BassTreble),
+    GraphicEq(GraphicEq),
+    Compressor(Compressor),
+    Limiter(Limiter),
+    NoiseGate(NoiseGate),
+    Echo(Echo),
+    Reverb(Reverb),
+    Phaser(Phaser),
+}
+
+/// Single insert slot inside an `EffectRack`.
+pub struct EffectSlot {
+    pub id: u64 = 0
+    pub kind: EffectKind = EffectKind.Amplify
+    pub enabled: bool = true
+    pub params: Vec<EffectParam>
+    priv rt: SlotRuntime = SlotRuntime.Stateless
+}
+
+/// Composable real-time stereo insert effect chain.
+pub struct EffectRack {
+    pub slots: Vec<EffectSlot>
+    pub bypass_all: bool = false
+    priv next_id: u64 = 1
+}
+
+priv fn mk_param(name: str, value: f64, min_val: f64, max_val: f64, unit: str) -> EffectParam {
+    EffectParam {
+        name: name.clone(),
+        value: value,
+        min_val: min_val,
+        max_val: max_val,
+        unit: unit.clone(),
+    }
+}
+
+/// Looks up a named parameter in `params`, falling back to `default_val` if absent.
+pub fn param_or(params: [EffectParam], name: str, default_val: f64) -> f64 {
+    for i in 0..params.len() {
+        if params[i].name == name {
+            return params[i].value
+        }
+    }
+    default_val
+}
+
+/// Returns the default parameter list for a given `EffectKind`.
+pub fn default_params_for(kind: EffectKind) -> Vec<EffectParam> {
+    let p = Vec.new<EffectParam>()
+    match kind {
+        EffectKind.Amplify => {
+            p.push(mk_param("gain_db", 0.0, -50.0, 50.0, "dB"))
+            p.push(mk_param("allow_clipping", 0.0, 0.0, 1.0, "bool"))
+        },
+        EffectKind.NormalizePeak => {
+            p.push(mk_param("target_db", -1.0, -40.0, 0.0, "dB"))
+            p.push(mk_param("remove_dc", 1.0, 0.0, 1.0, "bool"))
+        },
+        EffectKind.NormalizeLoudness => {
+            p.push(mk_param("target_lufs", -16.0, -40.0, -3.0, "LUFS"))
+        },
+        EffectKind.RemoveDcOffset => {},
+        EffectKind.FadeIn => {
+            p.push(mk_param("curve", 0.0, 0.0, 5.0, "enum"))
+        },
+        EffectKind.FadeOut => {
+            p.push(mk_param("curve", 0.0, 0.0, 5.0, "enum"))
+        },
+        EffectKind.LowPass => {
+            p.push(mk_param("freq_hz", 4000.0, 20.0, 20000.0, "Hz"))
+            p.push(mk_param("q", 0.7071, 0.1, 20.0, "Q"))
+        },
+        EffectKind.HighPass => {
+            p.push(mk_param("freq_hz", 120.0, 20.0, 20000.0, "Hz"))
+            p.push(mk_param("q", 0.7071, 0.1, 20.0, "Q"))
+        },
+        EffectKind.BandPass => {
+            p.push(mk_param("freq_hz", 1000.0, 20.0, 20000.0, "Hz"))
+            p.push(mk_param("q", 1.0, 0.1, 20.0, "Q"))
+        },
+        EffectKind.Notch => {
+            p.push(mk_param("freq_hz", 60.0, 20.0, 20000.0, "Hz"))
+            p.push(mk_param("q", 4.0, 0.5, 30.0, "Q"))
+        },
+        EffectKind.BassTreble => {
+            p.push(mk_param("bass_db", 0.0, -30.0, 30.0, "dB"))
+            p.push(mk_param("treble_db", 0.0, -30.0, 30.0, "dB"))
+            p.push(mk_param("level_db", 0.0, -30.0, 30.0, "dB"))
+        },
+        EffectKind.GraphicEq => {
+            p.push(mk_param("band_31hz", 0.0, -24.0, 24.0, "dB"))
+            p.push(mk_param("band_62hz", 0.0, -24.0, 24.0, "dB"))
+            p.push(mk_param("band_125hz", 0.0, -24.0, 24.0, "dB"))
+            p.push(mk_param("band_250hz", 0.0, -24.0, 24.0, "dB"))
+            p.push(mk_param("band_500hz", 0.0, -24.0, 24.0, "dB"))
+            p.push(mk_param("band_1khz", 0.0, -24.0, 24.0, "dB"))
+            p.push(mk_param("band_2khz", 0.0, -24.0, 24.0, "dB"))
+            p.push(mk_param("band_4khz", 0.0, -24.0, 24.0, "dB"))
+            p.push(mk_param("band_8khz", 0.0, -24.0, 24.0, "dB"))
+            p.push(mk_param("band_16khz", 0.0, -24.0, 24.0, "dB"))
+        },
+        EffectKind.FilterCurveEq => {
+            p.push(mk_param("low_db", 0.0, -30.0, 30.0, "dB"))
+            p.push(mk_param("mid_db", 0.0, -30.0, 30.0, "dB"))
+            p.push(mk_param("high_db", 0.0, -30.0, 30.0, "dB"))
+            p.push(mk_param("fft_size", 2048.0, 256.0, 8192.0, "samples"))
+        },
+        EffectKind.Compressor => {
+            p.push(mk_param("threshold_db", -18.0, -60.0, 0.0, "dB"))
+            p.push(mk_param("ratio", 4.0, 1.0, 20.0, ":1"))
+            p.push(mk_param("attack_ms", 10.0, 0.5, 500.0, "ms"))
+            p.push(mk_param("release_ms", 120.0, 10.0, 2000.0, "ms"))
+            p.push(mk_param("makeup_db", 0.0, -12.0, 24.0, "dB"))
+            p.push(mk_param("knee_db", 6.0, 0.0, 24.0, "dB"))
+        },
+        EffectKind.Limiter => {
+            p.push(mk_param("threshold_db", -1.0, -24.0, 0.0, "dB"))
+            p.push(mk_param("release_ms", 60.0, 5.0, 1000.0, "ms"))
+            p.push(mk_param("makeup_db", 0.0, -12.0, 18.0, "dB"))
+            p.push(mk_param("soft_mode", 1.0, 0.0, 1.0, "bool"))
+        },
+        EffectKind.NoiseGate => {
+            p.push(mk_param("threshold_db", -40.0, -90.0, 0.0, "dB"))
+            p.push(mk_param("reduction_db", -24.0, -80.0, 0.0, "dB"))
+            p.push(mk_param("attack_ms", 5.0, 0.5, 200.0, "ms"))
+            p.push(mk_param("hold_ms", 50.0, 0.0, 1000.0, "ms"))
+            p.push(mk_param("release_ms", 150.0, 10.0, 2000.0, "ms"))
+        },
+        EffectKind.NoiseReduction => {
+            p.push(mk_param("reduction_db", 12.0, 0.0, 48.0, "dB"))
+            p.push(mk_param("sensitivity", 6.0, 0.0, 24.0, "dB"))
+            p.push(mk_param("fft_size", 2048.0, 256.0, 8192.0, "samples"))
+            p.push(mk_param("profile_ms", 250.0, 20.0, 2000.0, "ms"))
+        },
+        EffectKind.ClickRemoval => {
+            p.push(mk_param("threshold", 200.0, 0.0, 900.0, "level"))
+            p.push(mk_param("max_spike_width", 20.0, 1.0, 40.0, "samples"))
+        },
+        EffectKind.TruncateSilence => {
+            p.push(mk_param("threshold_db", -35.0, -80.0, -5.0, "dB"))
+            p.push(mk_param("min_duration_ms", 500.0, 10.0, 5000.0, "ms"))
+            p.push(mk_param("truncate_to_ms", 150.0, 0.0, 2000.0, "ms"))
+        },
+        EffectKind.Invert => {},
+        EffectKind.Reverse => {},
+        EffectKind.ChangeSpeed => {
+            p.push(mk_param("speed_ratio", 1.0, 0.25, 4.0, "x"))
+        },
+        EffectKind.ChangeTempo => {
+            p.push(mk_param("tempo_ratio", 1.0, 0.25, 4.0, "x"))
+        },
+        EffectKind.Echo => {
+            p.push(mk_param("delay_ms", 250.0, 5.0, 2000.0, "ms"))
+            p.push(mk_param("decay", 0.45, 0.0, 0.95, "ratio"))
+        },
+        EffectKind.Reverb => {
+            p.push(mk_param("room_size", 0.65, 0.0, 1.0, "ratio"))
+            p.push(mk_param("damping", 0.35, 0.0, 1.0, "ratio"))
+            p.push(mk_param("wet_mix", 0.35, 0.0, 1.0, "ratio"))
+            p.push(mk_param("dry_mix", 0.85, 0.0, 1.0, "ratio"))
+        },
+        EffectKind.Distortion => {
+            p.push(mk_param("mode", 0.0, 0.0, 3.0, "enum"))
+            p.push(mk_param("drive_db", 12.0, 0.0, 48.0, "dB"))
+            p.push(mk_param("threshold", 0.5, 0.05, 1.0, "lin"))
+            p.push(mk_param("output_gain_db", 0.0, -24.0, 24.0, "dB"))
+            p.push(mk_param("mix", 1.0, 0.0, 1.0, "ratio"))
+        },
+        EffectKind.Phaser => {
+            p.push(mk_param("stages", 4.0, 2.0, 12.0, "stages"))
+            p.push(mk_param("lfo_freq_hz", 0.5, 0.05, 10.0, "Hz"))
+            p.push(mk_param("depth", 0.7, 0.0, 1.0, "ratio"))
+            p.push(mk_param("feedback", 0.4, -0.95, 0.95, "ratio"))
+            p.push(mk_param("dry_wet", 0.5, 0.0, 1.0, "ratio"))
+        },
+    }
+    p
+}
+
+priv fn mk_desc(kind: EffectKind, name: str, cat: EffectCategory, rt: bool) -> EffectDescriptor {
+    EffectDescriptor {
+        kind: kind,
+        name: name.clone(),
+        category: cat,
+        realtime: rt,
+        params: default_params_for(kind),
+    }
+}
+
+/// Returns complete metadata for every built-in effect for UI inspectors and MCP tools.
+pub fn effect_catalog() -> Vec<EffectDescriptor> {
+    let list = Vec.with_capacity<EffectDescriptor>(27)
+    list.push(mk_desc(EffectKind.Amplify, "Amplify", EffectCategory.Volume, true))
+    list.push(mk_desc(EffectKind.NormalizePeak, "Normalize (Peak)", EffectCategory.Volume, false))
+    list.push(mk_desc(EffectKind.NormalizeLoudness, "Loudness Normalization", EffectCategory.Volume, false))
+    list.push(mk_desc(EffectKind.RemoveDcOffset, "Remove DC Offset", EffectCategory.Utility, false))
+    list.push(mk_desc(EffectKind.FadeIn, "Fade In", EffectCategory.Volume, false))
+    list.push(mk_desc(EffectKind.FadeOut, "Fade Out", EffectCategory.Volume, false))
+    list.push(mk_desc(EffectKind.LowPass, "Low-Pass Filter", EffectCategory.EqAndFilters, true))
+    list.push(mk_desc(EffectKind.HighPass, "High-Pass Filter", EffectCategory.EqAndFilters, true))
+    list.push(mk_desc(EffectKind.BandPass, "Band-Pass Filter", EffectCategory.EqAndFilters, true))
+    list.push(mk_desc(EffectKind.Notch, "Notch Filter", EffectCategory.EqAndFilters, true))
+    list.push(mk_desc(EffectKind.BassTreble, "Bass and Treble", EffectCategory.EqAndFilters, true))
+    list.push(mk_desc(EffectKind.GraphicEq, "Graphic EQ (10-Band)", EffectCategory.EqAndFilters, true))
+    list.push(mk_desc(EffectKind.FilterCurveEq, "Filter Curve EQ", EffectCategory.EqAndFilters, false))
+    list.push(mk_desc(EffectKind.Compressor, "Compressor", EffectCategory.Dynamics, true))
+    list.push(mk_desc(EffectKind.Limiter, "Limiter", EffectCategory.Dynamics, true))
+    list.push(mk_desc(EffectKind.NoiseGate, "Noise Gate", EffectCategory.Dynamics, true))
+    list.push(mk_desc(EffectKind.NoiseReduction, "Noise Reduction", EffectCategory.Restoration, false))
+    list.push(mk_desc(EffectKind.ClickRemoval, "Click Removal", EffectCategory.Restoration, false))
+    list.push(mk_desc(EffectKind.TruncateSilence, "Truncate Silence", EffectCategory.Restoration, false))
+    list.push(mk_desc(EffectKind.Invert, "Invert", EffectCategory.Utility, true))
+    list.push(mk_desc(EffectKind.Reverse, "Reverse", EffectCategory.PitchAndTime, false))
+    list.push(mk_desc(EffectKind.ChangeSpeed, "Change Speed", EffectCategory.PitchAndTime, false))
+    list.push(mk_desc(EffectKind.ChangeTempo, "Change Tempo (WSOLA)", EffectCategory.PitchAndTime, false))
+    list.push(mk_desc(EffectKind.Echo, "Echo", EffectCategory.DelayAndReverb, true))
+    list.push(mk_desc(EffectKind.Reverb, "Reverb", EffectCategory.DelayAndReverb, true))
+    list.push(mk_desc(EffectKind.Distortion, "Distortion", EffectCategory.DistortionAndMod, true))
+    list.push(mk_desc(EffectKind.Phaser, "Phaser", EffectCategory.DistortionAndMod, true))
+    list
+}
+
+priv fn graphic_eq_gains_from_params(params: [EffectParam]) -> [f64; 10] {
+    [
+        param_or(params, "band_31hz", 0.0),
+        param_or(params, "band_62hz", 0.0),
+        param_or(params, "band_125hz", 0.0),
+        param_or(params, "band_250hz", 0.0),
+        param_or(params, "band_500hz", 0.0),
+        param_or(params, "band_1khz", 0.0),
+        param_or(params, "band_2khz", 0.0),
+        param_or(params, "band_4khz", 0.0),
+        param_or(params, "band_8khz", 0.0),
+        param_or(params, "band_16khz", 0.0),
+    ]
+}
+
+priv fn distortion_kind_from_f64(v: f64) -> DistortionKind {
+    let idx = std.f64.round(std.f64.clamp(v, 0.0, 3.0)).to_u64()
+    match idx {
+        1u64 => DistortionKind.HardClip,
+        2u64 => DistortionKind.Tanh,
+        3u64 => DistortionKind.Overdrive,
+        _ => DistortionKind.SoftClip,
+    }
+}
+
+priv fn fade_curve_from_f64(v: f64) -> FadeCurve {
+    let idx = std.f64.round(std.f64.clamp(v, 0.0, 5.0)).to_u64()
+    match idx {
+        1u64 => FadeCurve.Exponential,
+        2u64 => FadeCurve.Logarithmic,
+        3u64 => FadeCurve.Sqrt,
+        4u64 => FadeCurve.EqualPower,
+        5u64 => FadeCurve.SCurve,
+        _ => FadeCurve.Linear,
+    }
+}
+
+priv fn biquad_kind_for(kind: EffectKind) -> BiquadKind {
+    match kind {
+        EffectKind.HighPass => BiquadKind.HighPass,
+        EffectKind.BandPass => BiquadKind.BandPass,
+        EffectKind.Notch => BiquadKind.Notch,
+        _ => BiquadKind.LowPass,
+    }
+}
+
+priv fn init_slot_runtime(kind: EffectKind, params: [EffectParam], sample_rate: u32) -> SlotRuntime {
+    let sr = if sample_rate == 0 { 44100u32 } else { sample_rate }
+    match kind {
+        EffectKind.LowPass | EffectKind.HighPass | EffectKind.BandPass | EffectKind.Notch => {
+            let bk = biquad_kind_for(kind)
+            let freq = param_or(params, "freq_hz", 1000.0)
+            let q = param_or(params, "q", 0.7071)
+            SlotRuntime.Biquad(StereoBiquadRuntime {
+                kind: bk,
+                sample_rate: sr,
+                freq_hz: freq,
+                q: q,
+                coeffs: BiquadCoeffs.design(bk, sr, freq, q, 0.0),
+                st_l: BiquadState.new(),
+                st_r: BiquadState.new(),
+            })
+        },
+        EffectKind.BassTreble => {
+            SlotRuntime.BassTreble(BassTreble.new(
+                param_or(params, "bass_db", 0.0),
+                param_or(params, "treble_db", 0.0),
+                param_or(params, "level_db", 0.0),
+                sr,
+            ))
+        },
+        EffectKind.GraphicEq => {
+            SlotRuntime.GraphicEq(GraphicEq.new(graphic_eq_gains_from_params(params), sr))
+        },
+        EffectKind.Compressor => {
+            SlotRuntime.Compressor(Compressor.new(
+                param_or(params, "threshold_db", -18.0),
+                param_or(params, "ratio", 4.0),
+                param_or(params, "attack_ms", 10.0),
+                param_or(params, "release_ms", 120.0),
+                param_or(params, "makeup_db", 0.0),
+                param_or(params, "knee_db", 6.0),
+            ))
+        },
+        EffectKind.Limiter => {
+            let mode = if param_or(params, "soft_mode", 1.0) >= 0.5 {
+                LimiterMode.Soft
+            } else {
+                LimiterMode.Hard
+            }
+            SlotRuntime.Limiter(Limiter.new(
+                param_or(params, "threshold_db", -1.0),
+                param_or(params, "release_ms", 60.0),
+                param_or(params, "makeup_db", 0.0),
+                mode,
+            ))
+        },
+        EffectKind.NoiseGate => {
+            SlotRuntime.NoiseGate(NoiseGate.new(
+                param_or(params, "threshold_db", -40.0),
+                param_or(params, "reduction_db", -24.0),
+                param_or(params, "attack_ms", 5.0),
+                param_or(params, "hold_ms", 50.0),
+                param_or(params, "release_ms", 150.0),
+            ))
+        },
+        EffectKind.Echo => {
+            SlotRuntime.Echo(Echo.new(
+                param_or(params, "delay_ms", 250.0),
+                param_or(params, "decay", 0.45),
+                sr,
+            ))
+        },
+        EffectKind.Reverb => {
+            SlotRuntime.Reverb(Reverb.new(
+                param_or(params, "room_size", 0.65),
+                param_or(params, "damping", 0.35),
+                param_or(params, "wet_mix", 0.35),
+                param_or(params, "dry_mix", 0.85),
+            ))
+        },
+        EffectKind.Phaser => {
+            SlotRuntime.Phaser(Phaser.new(
+                std.f64.round(param_or(params, "stages", 4.0)).to_u64(),
+                param_or(params, "lfo_freq_hz", 0.5),
+                param_or(params, "depth", 0.7),
+                param_or(params, "feedback", 0.4),
+                param_or(params, "dry_wet", 0.5),
+            ))
+        },
+        _ => SlotRuntime.Stateless,
+    }
+}
+
+pub fn EffectRack.new() -> EffectRack {
+    EffectRack {
+        slots: Vec.new<EffectSlot>(),
+        bypass_all: false,
+        next_id: 1,
+    }
+}
+
+/// Appends a new enabled effect slot with default parameters and returns its unique `id`.
+pub fn EffectRack.add_slot(mut rack: EffectRack, kind: EffectKind) -> u64 {
+    let params = default_params_for(kind)
+    rack.add_slot_with_params(kind, move params)
+}
+
+/// Appends a new enabled effect slot with caller-provided parameters and returns its unique `id`.
+pub fn EffectRack.add_slot_with_params(
+    mut rack: EffectRack,
+    kind: EffectKind,
+    move params: Vec<EffectParam>,
+) -> u64 {
+    let id = rack.next_id
+    rack.next_id = rack.next_id + 1
+    let rt = init_slot_runtime(kind, params, 44100u32)
+    rack.slots.push(EffectSlot {
+        id: id,
+        kind: kind,
+        enabled: true,
+        params: params,
+        rt: rt,
+    })
+    id
+}
+
+/// Updates a named parameter on slot `slot_id`, clamping to `[min_val, max_val]`.
+pub fn EffectRack.set_param(
+    mut rack: EffectRack,
+    slot_id: u64,
+    param_name: str,
+    value: f64,
+) -> bool {
+    for si in 0..rack.slots.len() {
+        if rack.slots[si].id == slot_id {
+            for pi in 0..rack.slots[si].params.len() {
+                if rack.slots[si].params[pi].name == param_name {
+                    let lo = rack.slots[si].params[pi].min_val
+                    let hi = rack.slots[si].params[pi].max_val
+                    rack.slots[si].params[pi].value = std.f64.clamp(value, lo, hi)
+                    return true
+                }
+            }
+            return false
+        }
+    }
+    false
+}
+
+/// Enables or bypasses a single slot by `slot_id`.
+pub fn EffectRack.set_enabled(mut rack: EffectRack, slot_id: u64, enabled: bool) -> bool {
+    for si in 0..rack.slots.len() {
+        if rack.slots[si].id == slot_id {
+            rack.slots[si].enabled = enabled
+            return true
+        }
+    }
+    false
+}
+
+/// Removes a slot by `slot_id`.
+pub fn EffectRack.remove_slot(mut rack: EffectRack, slot_id: u64) -> bool {
+    let old_slots = std.mem.take(mut rack.slots)
+    let kept = Vec.with_capacity<EffectSlot>(old_slots.len())
+    let removed = false
+    for s in move old_slots {
+        if s.id == slot_id {
+            removed = true
+        } else {
+            kept.push(move s)
+        }
+    }
+    rack.slots = kept
+    removed
+}
+
+priv fn process_slot_block(
+    mut slot: EffectSlot,
+    mut left: [f32],
+    mut right: [f32],
+    sample_rate: u32,
+) {
+    let n = std.num.min(left.len(), right.len())
+    if n == 0 {
+        return
+    }
+    let sr = if sample_rate == 0 { 44100u32 } else { sample_rate }
+
+    match slot.kind {
+        EffectKind.Amplify => {
+            let g = db_to_linear(param_or(slot.params, "gain_db", 0.0))
+            let allow_clip = param_or(slot.params, "allow_clipping", 0.0) >= 0.5
+            for i in 0..n {
+                let yl = left[i].to_f64() * g
+                let yr = right[i].to_f64() * g
+                left[i] = (if allow_clip { yl } else { std.f64.clamp(yl, -1.0, 1.0) }).to_f32()
+                right[i] = (if allow_clip { yr } else { std.f64.clamp(yr, -1.0, 1.0) }).to_f32()
+            }
+        },
+        EffectKind.Invert => {
+            for i in 0..n {
+                left[i] = (-left[i].to_f64()).to_f32()
+                right[i] = (-right[i].to_f64()).to_f32()
+            }
+        },
+        EffectKind.Distortion => {
+            let d = Distortion.new(
+                distortion_kind_from_f64(param_or(slot.params, "mode", 0.0)),
+                param_or(slot.params, "drive_db", 12.0),
+                param_or(slot.params, "threshold", 0.5),
+                param_or(slot.params, "output_gain_db", 0.0),
+                param_or(slot.params, "mix", 1.0),
+            )
+            d.process_stereo(mut left, mut right)
+        },
+        EffectKind.LowPass | EffectKind.HighPass | EffectKind.BandPass | EffectKind.Notch => {
+            let rt = std.mem.replace(mut slot.rt, SlotRuntime.Stateless)
+            let updated = match move rt {
+                SlotRuntime.Biquad(bq) => {
+                    let freq = param_or(slot.params, "freq_hz", 1000.0)
+                    let q = param_or(slot.params, "q", 0.7071)
+                    if bq.sample_rate != sr
+                        || std.f64.abs(bq.freq_hz - freq) > 1.0e-5
+                        || std.f64.abs(bq.q - q) > 1.0e-5
+                    {
+                        bq.sample_rate = sr
+                        bq.freq_hz = freq
+                        bq.q = q
+                        bq.coeffs = BiquadCoeffs.design(bq.kind, sr, freq, q, 0.0)
+                    }
+                    for i in 0..n {
+                        left[i] = bq.st_l.process(bq.coeffs, left[i].to_f64()).to_f32()
+                        right[i] = bq.st_r.process(bq.coeffs, right[i].to_f64()).to_f32()
+                    }
+                    SlotRuntime.Biquad(bq)
+                },
+                _ => init_slot_runtime(slot.kind, slot.params, sr),
+            }
+            slot.rt = updated
+        },
+        EffectKind.BassTreble => {
+            let rt = std.mem.replace(mut slot.rt, SlotRuntime.Stateless)
+            let updated = match move rt {
+                SlotRuntime.BassTreble(bt) => {
+                    let b = param_or(slot.params, "bass_db", 0.0)
+                    let t = param_or(slot.params, "treble_db", 0.0)
+                    let lvl = param_or(slot.params, "level_db", 0.0)
+                    if std.f64.abs(bt.bass_db - b) > 1.0e-5
+                        || std.f64.abs(bt.treble_db - t) > 1.0e-5
+                        || std.f64.abs(bt.level_db - lvl) > 1.0e-5
+                    {
+                        bt.update(b, t, lvl, sr)
+                    }
+                    bt.process_stereo(mut left, mut right)
+                    SlotRuntime.BassTreble(bt)
+                },
+                _ => init_slot_runtime(slot.kind, slot.params, sr),
+            }
+            slot.rt = updated
+        },
+        EffectKind.GraphicEq => {
+            let rt = std.mem.replace(mut slot.rt, SlotRuntime.Stateless)
+            let updated = match move rt {
+                SlotRuntime.GraphicEq(eq) => {
+                    let g = graphic_eq_gains_from_params(slot.params)
+                    let dirty = false
+                    for b in 0..10u64 {
+                        if std.f64.abs(eq.gains_db[b] - g[b]) > 1.0e-5 {
+                            dirty = true
+                        }
+                    }
+                    if dirty {
+                        eq.update(g, sr)
+                    }
+                    eq.process_stereo(mut left, mut right)
+                    SlotRuntime.GraphicEq(eq)
+                },
+                _ => init_slot_runtime(slot.kind, slot.params, sr),
+            }
+            slot.rt = updated
+        },
+        EffectKind.Compressor => {
+            let rt = std.mem.replace(mut slot.rt, SlotRuntime.Stateless)
+            let updated = match move rt {
+                SlotRuntime.Compressor(comp) => {
+                    comp.threshold_db = std.f64.clamp(param_or(slot.params, "threshold_db", -18.0), -80.0, 0.0)
+                    comp.ratio = std.f64.clamp(param_or(slot.params, "ratio", 4.0), 1.0, 100.0)
+                    comp.attack_ms = std.f64.clamp(param_or(slot.params, "attack_ms", 10.0), 0.1, 1000.0)
+                    comp.release_ms = std.f64.clamp(param_or(slot.params, "release_ms", 120.0), 5.0, 5000.0)
+                    comp.makeup_db = std.f64.clamp(param_or(slot.params, "makeup_db", 0.0), -24.0, 36.0)
+                    comp.knee_db = std.f64.clamp(param_or(slot.params, "knee_db", 6.0), 0.0, 24.0)
+                    comp.process_stereo(mut left, mut right, sr)
+                    SlotRuntime.Compressor(comp)
+                },
+                _ => init_slot_runtime(slot.kind, slot.params, sr),
+            }
+            slot.rt = updated
+        },
+        EffectKind.Limiter => {
+            let rt = std.mem.replace(mut slot.rt, SlotRuntime.Stateless)
+            let updated = match move rt {
+                SlotRuntime.Limiter(lim) => {
+                    lim.threshold_db = std.f64.clamp(param_or(slot.params, "threshold_db", -1.0), -40.0, 0.0)
+                    lim.release_ms = std.f64.clamp(param_or(slot.params, "release_ms", 60.0), 5.0, 2000.0)
+                    lim.makeup_db = std.f64.clamp(param_or(slot.params, "makeup_db", 0.0), -12.0, 24.0)
+                    lim.mode = if param_or(slot.params, "soft_mode", 1.0) >= 0.5 {
+                        LimiterMode.Soft
+                    } else {
+                        LimiterMode.Hard
+                    }
+                    lim.process_stereo(mut left, mut right, sr)
+                    SlotRuntime.Limiter(lim)
+                },
+                _ => init_slot_runtime(slot.kind, slot.params, sr),
+            }
+            slot.rt = updated
+        },
+        EffectKind.NoiseGate => {
+            let rt = std.mem.replace(mut slot.rt, SlotRuntime.Stateless)
+            let updated = match move rt {
+                SlotRuntime.NoiseGate(ng) => {
+                    ng.threshold_db = std.f64.clamp(param_or(slot.params, "threshold_db", -40.0), -96.0, 0.0)
+                    let red = param_or(slot.params, "reduction_db", -24.0)
+                    ng.reduction_db = std.f64.clamp(if red > 0.0 { -red } else { red }, -96.0, 0.0)
+                    ng.attack_ms = std.f64.clamp(param_or(slot.params, "attack_ms", 5.0), 0.1, 500.0)
+                    ng.hold_ms = std.f64.clamp(param_or(slot.params, "hold_ms", 50.0), 0.0, 2000.0)
+                    ng.release_ms = std.f64.clamp(param_or(slot.params, "release_ms", 150.0), 5.0, 4000.0)
+                    ng.process_stereo(mut left, mut right, sr)
+                    SlotRuntime.NoiseGate(ng)
+                },
+                _ => init_slot_runtime(slot.kind, slot.params, sr),
+            }
+            slot.rt = updated
+        },
+        EffectKind.Echo => {
+            let rt = std.mem.replace(mut slot.rt, SlotRuntime.Stateless)
+            let updated = match move rt {
+                SlotRuntime.Echo(ec) => {
+                    let d_ms = std.f64.clamp(param_or(slot.params, "delay_ms", 250.0), 1.0, 2000.0)
+                    let dec = std.f64.clamp(param_or(slot.params, "decay", 0.45), 0.0, 0.95)
+                    let active_ec = if std.f64.abs(ec.delay_ms - d_ms) > 0.5 {
+                        Echo.new(d_ms, dec, sr)
+                    } else {
+                        ec.decay = dec
+                        ec
+                    }
+                    active_ec.process_stereo(mut left, mut right)
+                    SlotRuntime.Echo(active_ec)
+                },
+                _ => init_slot_runtime(slot.kind, slot.params, sr),
+            }
+            slot.rt = updated
+        },
+        EffectKind.Reverb => {
+            let rt = std.mem.replace(mut slot.rt, SlotRuntime.Stateless)
+            let updated = match move rt {
+                SlotRuntime.Reverb(rv) => {
+                    rv.room_size = std.f64.clamp(param_or(slot.params, "room_size", 0.65), 0.0, 1.0)
+                    rv.damping = std.f64.clamp(param_or(slot.params, "damping", 0.35), 0.0, 1.0)
+                    rv.wet_mix = std.f64.clamp(param_or(slot.params, "wet_mix", 0.35), 0.0, 1.0)
+                    rv.dry_mix = std.f64.clamp(param_or(slot.params, "dry_mix", 0.85), 0.0, 1.0)
+                    rv.process_stereo(mut left, mut right)
+                    SlotRuntime.Reverb(rv)
+                },
+                _ => init_slot_runtime(slot.kind, slot.params, sr),
+            }
+            slot.rt = updated
+        },
+        EffectKind.Phaser => {
+            let rt = std.mem.replace(mut slot.rt, SlotRuntime.Stateless)
+            let updated = match move rt {
+                SlotRuntime.Phaser(ph) => {
+                    ph.stages = std.num.clamp(std.f64.round(param_or(slot.params, "stages", 4.0)).to_u64(), 2u64, 12u64)
+                    ph.lfo_freq_hz = std.f64.clamp(param_or(slot.params, "lfo_freq_hz", 0.5), 0.05, 10.0)
+                    ph.depth = std.f64.clamp(param_or(slot.params, "depth", 0.7), 0.0, 1.0)
+                    ph.feedback = std.f64.clamp(param_or(slot.params, "feedback", 0.4), -0.95, 0.95)
+                    ph.dry_wet = std.f64.clamp(param_or(slot.params, "dry_wet", 0.5), 0.0, 1.0)
+                    ph.process_stereo(mut left, mut right, sr)
+                    SlotRuntime.Phaser(ph)
+                },
+                _ => init_slot_runtime(slot.kind, slot.params, sr),
+            }
+            slot.rt = updated
+        },
+        _ => {
+            // Non-real-time / offline-only effects are skipped in streaming insert playback
+        },
+    }
+}
+
+/// Streams a stereo block in place through all enabled insert slots in `rack`.
+pub fn EffectRack.process_stereo_block(
+    mut rack: EffectRack,
+    mut left: [f32],
+    mut right: [f32],
+    sample_rate: u32,
+) {
+    if rack.bypass_all {
+        return
+    }
+    for si in 0..rack.slots.len() {
+        if rack.slots[si].enabled {
+            process_slot_block(mut rack.slots[si], mut left, mut right, sample_rate)
+        }
+    }
+}
+
+priv fn clone_slice_f32(s: [f32]) -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(s.len())
+    for i in 0..s.len() {
+        out.push(s[i])
+    }
+    out
+}
+
+/// Applies any built-in effect offline to stereo (or mono when `samples_r` is empty) buffers.
+pub fn apply_effect_offline(
+    kind: EffectKind,
+    params: [EffectParam],
+    samples_l: [f32],
+    samples_r: [f32],
+    sample_rate: u32,
+) -> (Vec<f32>, Vec<f32>) {
+    let sr = if sample_rate == 0 { 44100u32 } else { sample_rate }
+    let has_r = samples_r.len() > 0
+
+    match kind {
+        EffectKind.Amplify => {
+            let g = param_or(params, "gain_db", 0.0)
+            let clip = param_or(params, "allow_clipping", 0.0) >= 0.5
+            let ol = amplify(samples_l, g, clip)
+            let or = if has_r { amplify(samples_r, g, clip) } else { Vec.new<f32>() }
+            (ol, or)
+        },
+        EffectKind.NormalizePeak => {
+            let tgt = param_or(params, "target_db", -1.0)
+            let dc = param_or(params, "remove_dc", 1.0) >= 0.5
+            let ol = normalize_peak(samples_l, tgt, dc)
+            let or = if has_r { normalize_peak(samples_r, tgt, dc) } else { Vec.new<f32>() }
+            (ol, or)
+        },
+        EffectKind.NormalizeLoudness => {
+            let tgt = param_or(params, "target_lufs", -16.0)
+            normalize_loudness(samples_l, samples_r, sr, tgt)
+        },
+        EffectKind.RemoveDcOffset => {
+            let ol = remove_dc_offset(samples_l)
+            let or = if has_r { remove_dc_offset(samples_r) } else { Vec.new<f32>() }
+            (ol, or)
+        },
+        EffectKind.FadeIn => {
+            let c = fade_curve_from_f64(param_or(params, "curve", 0.0))
+            let ol = apply_fade(samples_l, c, true)
+            let or = if has_r { apply_fade(samples_r, c, true) } else { Vec.new<f32>() }
+            (ol, or)
+        },
+        EffectKind.FadeOut => {
+            let c = fade_curve_from_f64(param_or(params, "curve", 0.0))
+            let ol = apply_fade(samples_l, c, false)
+            let or = if has_r { apply_fade(samples_r, c, false) } else { Vec.new<f32>() }
+            (ol, or)
+        },
+        EffectKind.LowPass | EffectKind.HighPass | EffectKind.BandPass | EffectKind.Notch => {
+            let bk = biquad_kind_for(kind)
+            let c = BiquadCoeffs.design(
+                bk,
+                sr,
+                param_or(params, "freq_hz", 1000.0),
+                param_or(params, "q", 0.7071),
+                0.0,
+            )
+            let ol = apply_biquad(samples_l, c)
+            let or = if has_r { apply_biquad(samples_r, c) } else { Vec.new<f32>() }
+            (ol, or)
+        },
+        EffectKind.BassTreble => {
+            let b = param_or(params, "bass_db", 0.0)
+            let t = param_or(params, "treble_db", 0.0)
+            let lvl = param_or(params, "level_db", 0.0)
+            let ol = apply_bass_treble(samples_l, b, t, lvl, sr)
+            let or = if has_r { apply_bass_treble(samples_r, b, t, lvl, sr) } else { Vec.new<f32>() }
+            (ol, or)
+        },
+        EffectKind.GraphicEq => {
+            let gains = graphic_eq_gains_from_params(params)
+            let ol = apply_graphic_eq(samples_l, gains, sr)
+            let or = if has_r { apply_graphic_eq(samples_r, gains, sr) } else { Vec.new<f32>() }
+            (ol, or)
+        },
+        EffectKind.FilterCurveEq => {
+            let pts = Vec.with_capacity<EqPoint>(3)
+            pts.push(EqPoint { freq_hz: 100.0, gain_db: param_or(params, "low_db", 0.0) })
+            pts.push(EqPoint { freq_hz: 1000.0, gain_db: param_or(params, "mid_db", 0.0) })
+            pts.push(EqPoint { freq_hz: 8000.0, gain_db: param_or(params, "high_db", 0.0) })
+            let fft_sz = std.f64.round(param_or(params, "fft_size", 2048.0)).to_u64()
+            let ol = apply_filter_curve_eq(samples_l, pts, sr, fft_sz)
+            let or = if has_r { apply_filter_curve_eq(samples_r, pts, sr, fft_sz) } else { Vec.new<f32>() }
+            (ol, or)
+        },
+        EffectKind.Compressor => {
+            let comp = Compressor.new(
+                param_or(params, "threshold_db", -18.0),
+                param_or(params, "ratio", 4.0),
+                param_or(params, "attack_ms", 10.0),
+                param_or(params, "release_ms", 120.0),
+                param_or(params, "makeup_db", 0.0),
+                param_or(params, "knee_db", 6.0),
+            )
+            let ol = clone_slice_f32(samples_l)
+            if has_r {
+                let or = clone_slice_f32(samples_r)
+                comp.process_stereo(mut ol, mut or, sr)
+                (ol, or)
+            } else {
+                let dummy = clone_slice_f32(samples_l)
+                comp.process_stereo(mut ol, mut dummy, sr)
+                (ol, Vec.new<f32>())
+            }
+        },
+        EffectKind.Limiter => {
+            let mode = if param_or(params, "soft_mode", 1.0) >= 0.5 {
+                LimiterMode.Soft
+            } else {
+                LimiterMode.Hard
+            }
+            let lim = Limiter.new(
+                param_or(params, "threshold_db", -1.0),
+                param_or(params, "release_ms", 60.0),
+                param_or(params, "makeup_db", 0.0),
+                mode,
+            )
+            let ol = clone_slice_f32(samples_l)
+            if has_r {
+                let or = clone_slice_f32(samples_r)
+                lim.process_stereo(mut ol, mut or, sr)
+                (ol, or)
+            } else {
+                let dummy = clone_slice_f32(samples_l)
+                lim.process_stereo(mut ol, mut dummy, sr)
+                (ol, Vec.new<f32>())
+            }
+        },
+        EffectKind.NoiseGate => {
+            let ng = NoiseGate.new(
+                param_or(params, "threshold_db", -40.0),
+                param_or(params, "reduction_db", -24.0),
+                param_or(params, "attack_ms", 5.0),
+                param_or(params, "hold_ms", 50.0),
+                param_or(params, "release_ms", 150.0),
+            )
+            let ol = clone_slice_f32(samples_l)
+            if has_r {
+                let or = clone_slice_f32(samples_r)
+                ng.process_stereo(mut ol, mut or, sr)
+                (ol, or)
+            } else {
+                let dummy = clone_slice_f32(samples_l)
+                ng.process_stereo(mut ol, mut dummy, sr)
+                (ol, Vec.new<f32>())
+            }
+        },
+        EffectKind.NoiseReduction => {
+            let red = param_or(params, "reduction_db", 12.0)
+            let sens = param_or(params, "sensitivity", 6.0)
+            let fft_sz = std.f64.round(param_or(params, "fft_size", 2048.0)).to_u64()
+            let prof_ms = param_or(params, "profile_ms", 250.0)
+            let prof_n = std.num.min(
+                std.f64.max(std.f64.round(prof_ms * sr.to_f64() / 1000.0), 64.0).to_u64(),
+                samples_l.len(),
+            )
+            let prof_l = capture_noise_profile(samples_l[0..prof_n], fft_sz, sr)
+            let ol = reduce_noise(samples_l, prof_l, red, sens)
+            let or = if has_r {
+                let pn_r = std.num.min(prof_n, samples_r.len())
+                let prof_r = capture_noise_profile(samples_r[0..pn_r], fft_sz, sr)
+                reduce_noise(samples_r, prof_r, red, sens)
+            } else {
+                Vec.new<f32>()
+            }
+            (ol, or)
+        },
+        EffectKind.ClickRemoval => {
+            let thr = param_or(params, "threshold", 200.0)
+            let w = std.f64.round(param_or(params, "max_spike_width", 20.0)).to_u64()
+            let ol = click_removal(samples_l, thr, w)
+            let or = if has_r { click_removal(samples_r, thr, w) } else { Vec.new<f32>() }
+            (ol, or)
+        },
+        EffectKind.TruncateSilence => {
+            let thr = param_or(params, "threshold_db", -35.0)
+            let min_ms = param_or(params, "min_duration_ms", 500.0)
+            let to_ms = param_or(params, "truncate_to_ms", 150.0)
+            let ol = truncate_silence(samples_l, sr, thr, min_ms, to_ms)
+            let or = if has_r { truncate_silence(samples_r, sr, thr, min_ms, to_ms) } else { Vec.new<f32>() }
+            (ol, or)
+        },
+        EffectKind.Invert => {
+            let ol = invert(samples_l)
+            let or = if has_r { invert(samples_r) } else { Vec.new<f32>() }
+            (ol, or)
+        },
+        EffectKind.Reverse => {
+            let ol = reverse(samples_l)
+            let or = if has_r { reverse(samples_r) } else { Vec.new<f32>() }
+            (ol, or)
+        },
+        EffectKind.ChangeSpeed => {
+            let r = param_or(params, "speed_ratio", 1.0)
+            let ol = change_speed(samples_l, r)
+            let or = if has_r { change_speed(samples_r, r) } else { Vec.new<f32>() }
+            (ol, or)
+        },
+        EffectKind.ChangeTempo => {
+            let r = param_or(params, "tempo_ratio", 1.0)
+            let ol = change_tempo_wsola(samples_l, r, sr)
+            let or = if has_r { change_tempo_wsola(samples_r, r, sr) } else { Vec.new<f32>() }
+            (ol, or)
+        },
+        EffectKind.Echo => {
+            let d = param_or(params, "delay_ms", 250.0)
+            let dec = param_or(params, "decay", 0.45)
+            let ol = apply_echo(samples_l, d, dec, sr)
+            let or = if has_r { apply_echo(samples_r, d, dec, sr) } else { Vec.new<f32>() }
+            (ol, or)
+        },
+        EffectKind.Reverb => {
+            let rs = param_or(params, "room_size", 0.65)
+            let dp = param_or(params, "damping", 0.35)
+            let wet = param_or(params, "wet_mix", 0.35)
+            let dry = param_or(params, "dry_mix", 0.85)
+            if has_r {
+                apply_reverb(samples_l, samples_r, rs, dp, wet, dry)
+            } else {
+                let (ol, _) = apply_reverb(samples_l, samples_l, rs, dp, wet, dry)
+                (ol, Vec.new<f32>())
+            }
+        },
+        EffectKind.Distortion => {
+            let dk = distortion_kind_from_f64(param_or(params, "mode", 0.0))
+            let drv = param_or(params, "drive_db", 12.0)
+            let thr = param_or(params, "threshold", 0.5)
+            let og = param_or(params, "output_gain_db", 0.0)
+            let mix = param_or(params, "mix", 1.0)
+            let ol = apply_distortion(samples_l, dk, drv, thr, og, mix)
+            let or = if has_r { apply_distortion(samples_r, dk, drv, thr, og, mix) } else { Vec.new<f32>() }
+            (ol, or)
+        },
+        EffectKind.Phaser => {
+            let st = std.f64.round(param_or(params, "stages", 4.0)).to_u64()
+            let hz = param_or(params, "lfo_freq_hz", 0.5)
+            let dep = param_or(params, "depth", 0.7)
+            let fb = param_or(params, "feedback", 0.4)
+            let dw = param_or(params, "dry_wet", 0.5)
+            let ol = apply_phaser(samples_l, st, hz, dep, fb, dw, sr)
+            let or = if has_r { apply_phaser(samples_r, st, hz, dep, fb, dw, sr) } else { Vec.new<f32>() }
+            (ol, or)
+        },
+    }
+}

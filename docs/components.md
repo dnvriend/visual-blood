@@ -1,12 +1,12 @@
-# Visual Blood — Complete Component Palette (108 Components)
+# Visual Blood — Complete Component Palette (147 Components)
 
-Visual Blood ships **108 built-in components** across **13 categories**: **40 native macOS visual controls** (declared in [`pkg/core/src/palette.blood`](../pkg/core/src/palette.blood)) and **68 non-visual capability components** (declared in [`pkg/core/src/registry.blood`](../pkg/core/src/registry.blood)).
+Visual Blood ships **147 built-in components** across **15 categories**: **73 native macOS visual controls** (declared in [`pkg/core/src/palette.blood`](../pkg/core/src/palette.blood)) and **74 non-visual capability components** (declared in [`pkg/core/src/registry.blood`](../pkg/core/src/registry.blood)).
 
 All non-visual components use **zero-overhead opt-in codegen**: dependencies, capability ceilings (`caps: [...]`), and runtime helpers are emitted **only** for components placed on a form in the active project.
 
 ---
 
-## Visual Controls (40 Controls)
+## Visual Controls (73 Controls)
 
 | Category | Count | Components |
 |---|---:|---|
@@ -17,11 +17,13 @@ All non-visual components use **zero-overhead opt-in codegen**: dependencies, ca
 | **Layout** | 8 | `TTabControl`, `TCard`, `TVStack`, `THStack`, `TSplitView`, `TDisclosureGroup`, `TDropZone`, `TFrame` (recursive reusable visual composite component) |
 | **Data** | 1 | `TDataGrid` (sortable, selectable table with live `TDataSource` / service binding) |
 | **Business** | 1 | `TFormBuilder` (structured printable business form -> text, PDF, or `TPrinter`) |
-| **Audio** | 19 | **13 Atomic**: `TTransportPlay`, `TBpmSwing`, `TBankPage`, `TViewModeZoom`, `TBarClock`, `TTrackRail`, `TStepWaveCanvas`, `TStereoVuMeter`, `TOscilloscope`, `TTrackMixerDeck`, `TStepLockDeck`, `TStudioStatusBar`, `TShortcutBar` · **6 Composite**: `TTransportBar`, `TAudioTimeline`, `TStereoMeterScope`, `TParamFaderDeck`, `TKeyHintBar`, `TTaktWorkbench` |
+| **EnterpriseAI** | 1 | `TChatView` (streaming LLM chatbot window bound to `TAwsBedrock` or `TLlmClient`) |
+| **3D & Director** | 4 | `TViewport3D` (Metal 3 `MTKView`, 4x MSAA, GPU Pick ID), `TMetalSurface` (raw `CAMetalLayer` host for `bgpu-metal`), `TBgpuViewport` (pure-Blood `bgpu-metal` 3D viewport), `TDirectorTimeline` (After Effects-style 3D director keyframe timeline) |
+| **Audio** | 27 | **13 Takt Atomic**: `TTransportPlay`, `TBpmSwing`, `TBankPage`, `TViewModeZoom`, `TBarClock`, `TTrackRail`, `TStepWaveCanvas`, `TStereoVuMeter`, `TOscilloscope`, `TTrackMixerDeck`, `TStepLockDeck`, `TStudioStatusBar`, `TShortcutBar` · **6 Takt Composite**: `TTransportBar`, `TAudioTimeline`, `TStereoMeterScope`, `TParamFaderDeck`, `TKeyHintBar`, `TTaktWorkbench` · **7 Audacity DAW Atomic** (`visual_blood_daw_ui`): `TAudacityTransport`, `TTrackHeaderRail`, `TWaveformTimeline`, `TDualLevelMeters`, `TEffectRackPanel`, `TSpectrumPlotter`, `TUndoHistoryPanel` · **1 Audacity DAW Composite**: `TAudacityWorkbench` |
 
 ---
 
-## Non-Visual Capability Components (68 Components)
+## Non-Visual Capability Components (74 Components)
 
 ### Data (18 Components)
 | Component | Backing Package / Engine | Highlights |
@@ -91,8 +93,54 @@ All non-visual components use **zero-overhead opt-in codegen**: dependencies, ca
 | `TArchive` | `pkg/zip` + `pkg/tar` + `bld` | Backup/restore `.zip` and `.tar.gz` bundles |
 | `TPrinter` | macOS CUPS (`lp`/`lpstat`) | Direct printing of forms, tables & PDFs |
 
-### EnterpriseAI, Auth, Observability & macOS (15 Components)
+### Audio & DAW Engines (5 Components)
+| Component | Backing Package / Engine | Caps | Highlights |
+|---|---|---|---|
+| `TAudioEngine` | `visual_blood_audio_engine` (`pkg/audio_engine`) | `[.Fs, .Env, .Scheduler]` | Real-time macOS CoreAudio + 10-voice synth, stereo delay/reverb/DJ filter FX bus, polyrhythmic sequencer, `.flac` bounce & `.toml` persistence |
+| `TAudioProject` | `visual_blood_audio_store` (`pkg/audio_store`) | `[.Fs, .Clock, .Stdio]` *(pure APIs `[]`)* | Audacity-style SQLite `.vba`/`.aup3` block-file store (`65,536`-sample blocks + 2-level mipmaps), 19 NLE operations, CoW undo/redo, crash-recovery journal & `.txt`/`.srt` labels |
+| `TAudioDspRack` | `visual_blood_audio_dsp` (`pkg/audio_dsp`) | `[]` | 100% pure-Blood radix-2 FFT/STFT spectrogram, 27 Audacity DSP effects, 6 signal generators, LUFS/clip/silence analyzers & real-time stereo `EffectRack` |
+| `TAudioIoEngine` | `visual_blood_audio_io` (`pkg/audio_io`) | `[.Fs, .Env, .Scheduler]` | CoreAudio HAL device enum, lock-free full-duplex `AudioQueue` playback/recording, Apple `ExtAudioFile` (WAV/AIFF/CAF/M4A/MP3/ALAC) + pure-Blood FLAC streaming, TPDF dither & `TransportMixer` |
+| `TAudioRecorder` | `visual_blood_audio_io` (`pkg/audio_io`) | `[.Fs, .Env, .Scheduler]` | Reusable macOS microphone capture (`CaptureDevice`) with lock-free peak metering, input monitoring & `Null`/`Mock` CI test backends |
+
+### 3D & Director (1 Non-Visual + 4 Visual)
+| Component | Backing Package / Engine | Caps | Highlights |
+|---|---|---|---|
+| `TScene3DDirector` | `blood-swift-kit` v0.10.0 Metal 3 C-ABI | `[.Fs, .Clock]` | Zero-overhead 3D scene director controller binding `TViewport3D`, `TMetalSurface`, `TBgpuViewport` & `TDirectorTimeline` |
+
+### EnterpriseAI, Auth, Observability & macOS (16 Components)
 - **EnterpriseAI (9)**: `TScheduler` (`pkg/schedule`), `TSwarmBus`, `TMailer` (`blood-mail`), `TSmtpMailer` (`jamesward/blood-smtp`, implicit-TLS port 465 + outbox), `TLlmClient` (`blood-open-responses` + `llama.blood`), `TVoiceRecorder` (`Vein`), `TJobQueue` (`systole`), `TWorkflowGraph` (`bloodgraph`), `TAgentRunner` (`dracula` with human approval gates)
 - **Auth (3)**: `TUserStore`, `TAuthMiddleware`, `TAuthProvider` (`blood-oath` + `blood-authkit`)
 - **Observability (3)**: `TLogger` (Loki-ready JSONL), `TOtelExporter` (`pkg/otel` + `maple-blood`), `TSecretScanner` (`blood-grimoire/scent-of-blood` — zero-exfiltration, zero-echo secret sniffer reporting only `line/kind/col`, bindable to `TDataGrid`)
 - **macOS (1)**: `TMainMenu` (native macOS menu bar items)
+
+---
+
+## Reusability Guide: Standalone Audio & DAW Packages
+
+Visual Blood's Audacity DAW stack is architected as **4 completely independent, zero-circular-dependency Blood packages** under `pkg/`. Every package can be dropped into a Visual Blood form via its corresponding component **or** imported directly into any external Blood CLI, server, or GUI application:
+
+| Package | Path | Capabilities | External Deps | Standalone Use Cases |
+|---|---|---|---|---|
+| `visual_blood_audio_store` | `pkg/audio_store` | `[.Fs, .Clock, .Stdio]` *(pure NLE/block/history APIs need `[]`)* | `bsqlite` (`.Blood`) | Non-linear track/clip/label/envelope DOM, `65,536`-sample blocks + 2-level peak mipmaps, 19 NLE edits, CoW undo/redo, SQLite `.vba`/`.aup3` persistence & crash journal |
+| `visual_blood_audio_dsp` | `pkg/audio_dsp` | `[]` | None | Radix-2 FFT/IFFT, STFT spectrograms (Linear/Log/Mel + Roseus/Classic/Grayscale), 27 Audacity DSP effects, 6 generators, LUFS/clip/silence analyzers, `EffectRack` |
+| `visual_blood_audio_io` | `pkg/audio_io` | `[.Fs, .Env, .Scheduler]` | `flac` (`.Blood`) + macOS `AudioToolbox`/`CoreAudio`/`CoreFoundation` | CoreAudio device enum, full-duplex playback & mic capture (`Live`/`Null`/`Mock`), streaming WAV/FLAC/AIFF/CAF/M4A/MP3 codecs, TPDF dither, `TransportMixer` |
+| `visual_blood_daw_ui` | `pkg/daw_ui` | `[]` | None | 7 atomic DAW canvas renderers (`TAudacityTransport`, `TTrackHeaderRail`, `TWaveformTimeline`, `TDualLevelMeters`, `TEffectRackPanel`, `TSpectrumPlotter`, `TUndoHistoryPanel`) + unified mouse/scroll/pinch/key workbench dispatcher |
+
+### Importing Any Package Standalone (`package.blood`)
+
+```blood
+Package {
+    name: "my_audio_tool"
+    version: "0.1.0"
+    src: "src"
+    caps: [.Fs, .Env, .Scheduler]
+    deps: [
+        // Pick only the package(s) you need — zero cross-package coupling:
+        Dep { name: "visual_blood_audio_dsp",   source: .Path("/Users/dennisvriend/projects/visual-blood/pkg/audio_dsp"),   caps: [] }
+        Dep { name: "visual_blood_audio_io",    source: .Path("/Users/dennisvriend/projects/visual-blood/pkg/audio_io"),    caps: [.Fs, .Env, .Scheduler] }
+        // Optional: add visual_blood_audio_store (caps: [.Fs, .Clock, .Stdio]) or visual_blood_daw_ui (caps: [])
+    ]
+}
+```
+
+See [`projects/audacity-studio/README.md`](../projects/audacity-studio/README.md) for per-package import snippets and a complete `TFrame`-composed multi-track DAW reference project.

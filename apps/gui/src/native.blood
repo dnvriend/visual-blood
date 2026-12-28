@@ -305,6 +305,28 @@ fn handle_doc_tab(mut s: IdeState, title: str) {
 
 pub fn main() -> u8 {
     provide { std.sys.Host, blood_swift_kit.Bridge } {
+        let cli_args = std.os.args()
+        if cli_args.len() >= 2u64 && cli_args[0] == "--build-project" {
+            let vbf_path = cli_args[1].clone()
+            let txt = try { std.sys.Fs.read_text(vbf_path.clone())? } catch {
+                _ => {
+                    std.sys.Stdio.eprintln("build-project read error: ${vbf_path}")
+                    return 2u8
+                },
+            }
+            let proj = try { visual_blood_core.project_from_json(txt)? } catch {
+                std.json.Bad { .. } => {
+                    std.sys.Stdio.eprintln("build-project parse error: ${vbf_path}")
+                    return 2u8
+                },
+            }
+            let s_cli = new_state_in_memory()
+            s_cli.project = proj
+            s_cli.project_path = vbf_path
+            let res = build_project_bundle(s_cli, false, false, true)
+            try { std.sys.Stdio.write_out("${res.log}\n")? } catch { std.sys.IoError { .. } => () }
+            return if res.ok { 0u8 } else { 1u8 }
+        }
         blood_swift_kit.prepare("Visual Blood", ".")
         let s = load_state_from_disk("")
         let sess = RuntimeSession {}

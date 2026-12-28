@@ -1,0 +1,899 @@
+namespace visual_blood_audio_store
+
+// Audacity-inspired Non-Linear Editing (NLE) operations and multi-track Clipboard.
+// All operations work over immutable `SampleBlock` references (Copy-on-Write friendly)
+// and require zero host capabilities (`caps: []`).
+
+@derive(Copy, Eq, std.Show)
+pub enum EditError {
+    TrackNotFound
+    ClipNotFound
+    InvalidRange
+    NotStereoTrack
+    EmptyClipboard
+    CannotJoin
+}
+
+/// Clipboard payload for a single copied/cut track.
+@derive(Eq, std.Json)
+pub struct ClipboardEntry {
+    pub source_track_id: i64
+    pub track_type: TrackType
+    pub clips: Vec<Clip> = []
+    pub labels: Vec<Label> = []
+}
+
+/// Multi-track NLE clipboard storing clips and labels rebased to offset `0`.
+@derive(Eq, std.Json)
+pub struct Clipboard {
+    pub range_length: i64 = 0
+    pub entries: Vec<ClipboardEntry> = []
+}
+
+pub fn Clipboard.empty() -> Clipboard {
+    Clipboard { range_length: 0, entries: [] }
+}
+
+pub fn Clipboard.is_empty(cb: Clipboard) -> bool {
+    let i: u64 = 0
+    while i < cb.entries.len() {
+        if !cb.entries[i].clips.is_empty() || !cb.entries[i].labels.is_empty() {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn sort_clips_by_start(mut clips: Vec<Clip>) {
+    clips.sort_by(|a, b| {
+        if a.start_sample < b.start_sample {
+            Ordering.Less
+        } else if a.start_sample > b.start_sample {
+            Ordering.Greater
+        } else if a.id < b.id {
+            Ordering.Less
+        } else if a.id > b.id {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    })
+}
+
+priv fn find_clip_index(track: Track, clip_id: i64) -> Option<u64> {
+    let i: u64 = 0
+    while i < track.clips.len() {
+        if track.clips[i].id == clip_id {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+/// Trim a clip copy strictly to timeline range `[keep_start, keep_end)`.
+/// Returns `.None` if the clip has no positive overlap with `[keep_start, keep_end)`.
+priv fn clip_slice_timeline(clip: Clip, keep_start: i64, keep_end: i64, new_id: i64) -> Option<Clip> {
+    let ov0 = std.num.max(clip.start_sample, keep_start)
+    let ov1 = std.num.min(clip.end_sample(), keep_end)
+    if ov1 <= ov0 {
+        return .None
+    }
+    let cut_left = ov0 - clip.start_sample
+    let cut_right = clip.end_sample() - ov1
+    let new_len = ov1 - ov0
+    let fi = if cut_left > 0 { 0 } else { std.num.min(clip.fade_in_samples, new_len) }
+    let fo = if cut_right > 0 { 0 } else { std.num.min(clip.fade_out_samples, new_len - fi) }
+    let env = clip.envelope.slice_range(cut_left, cut_left + new_len)
+    .Some(Clip {
+        id: new_id,
+        title: clip.title.clone(),
+        color_idx: clip.color_idx,
+        start_sample: ov0,
+        length_samples: new_len,
+        trim_left: clip.trim_left + cut_left,
+        trim_right: clip.trim_right + cut_right,
+        block_ids: clip.block_ids.clone(),
+        gain_db: clip.gain_db,
+        fade_in_samples: fi,
+        fade_out_samples: fo,
+        fade_in_type: clip.fade_in_type,
+        fade_out_type: clip.fade_out_type,
+        pitch_semitones: clip.pitch_semitones,
+        speed_ratio: clip.speed_ratio,
+        envelope: move env,
+    })
+}
+
+/// Add a new track to `proj` and return its allocated `track_id`.
+pub fn add_track(mut proj: Project, title: str, track_type: TrackType, format: SampleFormat) -> i64 {
+    let id = proj.alloc_track_id()
+    let tr = Track.new(id, title, track_type, format, proj.sample_rate)
+    proj.tracks.push(move tr)
+    id
+}
+
+/// Remove a track by ID. Returns `true` if found and removed.
+pub fn remove_track(mut proj: Project, track_id: i64) -> bool {
+    let idx = match proj.find_track_index(track_id) {
+        .Some(i) => i,
+        .None => return false,
+    }
+    let next: Vec<Track> = Vec.with_capacity(proj.tracks.len() - 1)
+    let i: u64 = 0
+    while i < proj.tracks.len() {
+        if i != idx {
+            next.push(proj.tracks[i].clone())
+        }
+        i += 1
+    }
+    proj.tracks = move next
+    true
+}
+
+/// Add a clip to `track_id` (allocating an ID if `clip.id <= 0`), keeping clips sorted by start sample.
+pub fn add_clip(mut proj: Project, track_id: i64, move clip: Clip) -> i64 fails { EditError } {
+    let ti = match proj.find_track_index(track_id) {
+        .Some(i) => i,
+        .None => fail EditError.TrackNotFound,
+    }
+    let assigned_id = if clip.id <= 0 {
+        proj.alloc_clip_id()
+    } else {
+        if clip.id >= proj.next_clip_id {
+            proj.next_clip_id = clip.id + 1
+        }
+        clip.id
+    }
+    clip.id = assigned_id
+    clip.start_sample = std.num.max(clip.start_sample, 0)
+    proj.tracks[ti].clips.push(move clip)
+    sort_clips_by_start(mut proj.tracks[ti].clips)
+    assigned_id
+}
+
+/// Move a clip to `new_start_sample` (clamped `>= 0`).
+pub fn move_clip(mut proj: Project, track_id: i64, clip_id: i64, new_start_sample: i64) fails { EditError } {
+    let ti = match proj.find_track_index(track_id) {
+        .Some(i) => i,
+        .None => fail EditError.TrackNotFound,
+    }
+    let ci = match find_clip_index(proj.tracks[ti], clip_id) {
+        .Some(i) => i,
+        .None => fail EditError.ClipNotFound,
+    }
+    proj.tracks[ti].clips[ci].start_sample = std.num.max(new_start_sample, 0)
+    sort_clips_by_start(mut proj.tracks[ti].clips)
+}
+
+/// Non-destructively trim (positive `delta_samples`) or untrim (negative `delta_samples`)
+/// the left boundary of a clip within its source bounds.
+pub fn trim_clip_left(mut proj: Project, track_id: i64, clip_id: i64, delta_samples: i64) fails { EditError } {
+    let ti = match proj.find_track_index(track_id) {
+        .Some(i) => i,
+        .None => fail EditError.TrackNotFound,
+    }
+    let ci = match find_clip_index(proj.tracks[ti], clip_id) {
+        .Some(i) => i,
+        .None => fail EditError.ClipNotFound,
+    }
+    let c = proj.tracks[ti].clips[ci].clone()
+    if c.length_samples <= 0 {
+        fail EditError.InvalidRange
+    }
+    let max_inward = c.length_samples - 1
+    let max_outward = std.num.min(c.trim_left, c.start_sample)
+    let clamped_delta = std.num.clamp(delta_samples, -max_outward, max_inward)
+    if clamped_delta == 0 {
+        return
+    }
+    let new_len = c.length_samples - clamped_delta
+    let env = if clamped_delta > 0 {
+        c.envelope.slice_range(clamped_delta, c.length_samples)
+    } else {
+        // Shift existing envelope points right by `-clamped_delta`
+        let shifted = Envelope.new()
+        let shift = -clamped_delta
+        let i: u64 = 0
+        while i < c.envelope.points.len() {
+            let p = c.envelope.points[i]
+            shifted.insert_point(p.sample_pos + shift, p.gain)
+            i += 1
+        }
+        move shifted
+    }
+    proj.tracks[ti].clips[ci].start_sample = c.start_sample + clamped_delta
+    proj.tracks[ti].clips[ci].trim_left = c.trim_left + clamped_delta
+    proj.tracks[ti].clips[ci].length_samples = new_len
+    proj.tracks[ti].clips[ci].fade_in_samples = std.num.min(c.fade_in_samples, new_len)
+    proj.tracks[ti].clips[ci].fade_out_samples = std.num.min(c.fade_out_samples, new_len)
+    proj.tracks[ti].clips[ci].envelope = move env
+    sort_clips_by_start(mut proj.tracks[ti].clips)
+}
+
+/// Non-destructively trim (positive `delta_samples`) or untrim (negative `delta_samples`)
+/// the right boundary of a clip within its source bounds.
+pub fn trim_clip_right(mut proj: Project, track_id: i64, clip_id: i64, delta_samples: i64) fails { EditError } {
+    let ti = match proj.find_track_index(track_id) {
+        .Some(i) => i,
+        .None => fail EditError.TrackNotFound,
+    }
+    let ci = match find_clip_index(proj.tracks[ti], clip_id) {
+        .Some(i) => i,
+        .None => fail EditError.ClipNotFound,
+    }
+    let c = proj.tracks[ti].clips[ci].clone()
+    if c.length_samples <= 0 {
+        fail EditError.InvalidRange
+    }
+    let max_inward = c.length_samples - 1
+    let max_outward = c.trim_right
+    let clamped_delta = std.num.clamp(delta_samples, -max_outward, max_inward)
+    if clamped_delta == 0 {
+        return
+    }
+    let new_len = c.length_samples - clamped_delta
+    let env = if clamped_delta > 0 {
+        c.envelope.slice_range(0, new_len)
+    } else {
+        c.envelope.clone()
+    }
+    proj.tracks[ti].clips[ci].trim_right = c.trim_right + clamped_delta
+    proj.tracks[ti].clips[ci].length_samples = new_len
+    proj.tracks[ti].clips[ci].fade_in_samples = std.num.min(c.fade_in_samples, new_len)
+    proj.tracks[ti].clips[ci].fade_out_samples = std.num.min(c.fade_out_samples, new_len)
+    proj.tracks[ti].clips[ci].envelope = move env
+}
+
+/// Split a clip non-destructively at `split_sample` into `(left_clip_id, right_clip_id)`,
+/// sharing the same immutable `block_ids`.
+pub fn split_clip(mut proj: Project, track_id: i64, clip_id: i64, split_sample: i64) -> (i64, i64) fails { EditError } {
+    let ti = match proj.find_track_index(track_id) {
+        .Some(i) => i,
+        .None => fail EditError.TrackNotFound,
+    }
+    let ci = match find_clip_index(proj.tracks[ti], clip_id) {
+        .Some(i) => i,
+        .None => fail EditError.ClipNotFound,
+    }
+    let orig = proj.tracks[ti].clips[ci].clone()
+    if split_sample <= orig.start_sample || split_sample >= orig.end_sample() {
+        fail EditError.InvalidRange
+    }
+    let right_id = proj.alloc_clip_id()
+    let left_clip = match clip_slice_timeline(orig, orig.start_sample, split_sample, orig.id) {
+        .Some(c) => move c,
+        .None => fail EditError.InvalidRange,
+    }
+    let right_clip = match clip_slice_timeline(orig, split_sample, orig.end_sample(), right_id) {
+        .Some(c) => move c,
+        .None => fail EditError.InvalidRange,
+    }
+    proj.tracks[ti].clips[ci] = move left_clip
+    proj.tracks[ti].clips.push(move right_clip)
+    sort_clips_by_start(mut proj.tracks[ti].clips)
+    (orig.id, right_id)
+}
+
+/// Join two clips on `track_id` into one contiguous clip (filling any gap between them with silence),
+/// writing new immutable sample blocks into `store` and returning the new joined clip ID.
+pub fn join_clips(
+    mut proj: Project,
+    mut store: InMemoryBlockStore,
+    track_id: i64,
+    clip_id_a: i64,
+    clip_id_b: i64,
+) -> i64 fails { EditError } {
+    if clip_id_a == clip_id_b {
+        fail EditError.CannotJoin
+    }
+    let ti = match proj.find_track_index(track_id) {
+        .Some(i) => i,
+        .None => fail EditError.TrackNotFound,
+    }
+    let cia = match find_clip_index(proj.tracks[ti], clip_id_a) {
+        .Some(i) => i,
+        .None => fail EditError.ClipNotFound,
+    }
+    let cib = match find_clip_index(proj.tracks[ti], clip_id_b) {
+        .Some(i) => i,
+        .None => fail EditError.ClipNotFound,
+    }
+    let ch = proj.tracks[ti].channels()
+    if ch <= 0 {
+        fail EditError.CannotJoin
+    }
+    let ca = proj.tracks[ti].clips[cia].clone()
+    let cb = proj.tracks[ti].clips[cib].clone()
+    let first = if ca.start_sample <= cb.start_sample { ca.clone() } else { cb.clone() }
+    let second = if ca.start_sample <= cb.start_sample { cb.clone() } else { ca.clone() }
+    let j_start = first.start_sample
+    let j_end = std.num.max(first.end_sample(), second.end_sample())
+    let j_len = j_end - j_start
+    if j_len <= 0 {
+        fail EditError.CannotJoin
+    }
+
+    let pcm_a = read_clip_pcm(store, first, ch, j_start, j_end)
+    let pcm_b = read_clip_pcm(store, second, ch, j_start, j_end)
+    let total_samples = (j_len * ch).to_u64()
+    let merged: Vec<f32> = Vec.with_capacity(total_samples)
+    let i: u64 = 0
+    while i < total_samples {
+        // Non-overlapping regions take whichever clip is present; overlaps sum cleanly
+        merged.push(pcm_a[i] + pcm_b[i])
+        i += 1
+    }
+    let new_blocks = store.store_pcm(ch, merged.view_of())
+    let new_id = proj.alloc_clip_id()
+    let joined = Clip.new(new_id, first.title, j_start, j_len, move new_blocks)
+    joined.color_idx = first.color_idx
+    joined.fade_in_samples = first.fade_in_samples
+    joined.fade_in_type = first.fade_in_type
+    joined.fade_out_samples = second.fade_out_samples
+    joined.fade_out_type = second.fade_out_type
+
+    // Remove old clips and insert joined clip
+    let next_clips: Vec<Clip> = Vec.with_capacity(proj.tracks[ti].clips.len() - 1)
+    let k: u64 = 0
+    while k < proj.tracks[ti].clips.len() {
+        let id_k = proj.tracks[ti].clips[k].id
+        if id_k != clip_id_a && id_k != clip_id_b {
+            next_clips.push(proj.tracks[ti].clips[k].clone())
+        }
+        k += 1
+    }
+    next_clips.push(move joined)
+    sort_clips_by_start(mut next_clips)
+    proj.tracks[ti].clips = move next_clips
+    new_id
+}
+
+/// Duplicate a clip (sharing its immutable `block_ids`) placed immediately after the source clip.
+pub fn duplicate_clip(mut proj: Project, track_id: i64, clip_id: i64) -> i64 fails { EditError } {
+    let ti = match proj.find_track_index(track_id) {
+        .Some(i) => i,
+        .None => fail EditError.TrackNotFound,
+    }
+    let ci = match find_clip_index(proj.tracks[ti], clip_id) {
+        .Some(i) => i,
+        .None => fail EditError.ClipNotFound,
+    }
+    let new_id = proj.alloc_clip_id()
+    let dup = proj.tracks[ti].clips[ci].clone()
+    dup.id = new_id
+    dup.start_sample = proj.tracks[ti].clips[ci].end_sample()
+    proj.tracks[ti].clips.push(move dup)
+    sort_clips_by_start(mut proj.tracks[ti].clips)
+    new_id
+}
+
+/// Delete audio inside `[start_sample, end_sample)` on `track_id` leaving a silence gap
+/// (subsequent clips do NOT shift — Audacity Split Delete).
+pub fn delete_range(mut proj: Project, track_id: i64, start_sample: i64, end_sample: i64) fails { EditError } {
+    if end_sample <= start_sample || start_sample < 0 {
+        fail EditError.InvalidRange
+    }
+    let ti = match proj.find_track_index(track_id) {
+        .Some(i) => i,
+        .None => fail EditError.TrackNotFound,
+    }
+    let old_clips = proj.tracks[ti].clips.clone()
+    let next_clips: Vec<Clip> = []
+    let i: u64 = 0
+    while i < old_clips.len() {
+        let c = old_clips[i]
+        let ce = c.end_sample()
+        if ce <= start_sample || c.start_sample >= end_sample {
+            // Untouched
+            next_clips.push(c.clone())
+        } else if c.start_sample < start_sample && ce > end_sample {
+            // Spanning: keep left part with original ID and right part with fresh ID
+            match clip_slice_timeline(c, c.start_sample, start_sample, c.id) {
+                .Some(left_c) => next_clips.push(move left_c),
+                .None => {}
+            }
+            let right_id = proj.alloc_clip_id()
+            match clip_slice_timeline(c, end_sample, ce, right_id) {
+                .Some(right_c) => next_clips.push(move right_c),
+                .None => {}
+            }
+        } else if c.start_sample < start_sample {
+            match clip_slice_timeline(c, c.start_sample, start_sample, c.id) {
+                .Some(left_c) => next_clips.push(move left_c),
+                .None => {}
+            }
+        } else if ce > end_sample {
+            match clip_slice_timeline(c, end_sample, ce, c.id) {
+                .Some(right_c) => next_clips.push(move right_c),
+                .None => {}
+            }
+        }
+        // Else completely covered -> dropped
+        i += 1
+    }
+    sort_clips_by_start(mut next_clips)
+    proj.tracks[ti].clips = move next_clips
+}
+
+/// Delete `[start_sample, end_sample)` on `track_id` and ripple-shift all subsequent clips
+/// and labels left by `end_sample - start_sample`.
+pub fn ripple_delete_range(mut proj: Project, track_id: i64, start_sample: i64, end_sample: i64) fails { EditError } {
+    delete_range(mut proj, track_id, start_sample, end_sample)?
+    let ti = match proj.find_track_index(track_id) {
+        .Some(i) => i,
+        .None => fail EditError.TrackNotFound,
+    }
+    let delta = end_sample - start_sample
+    let i: u64 = 0
+    while i < proj.tracks[ti].clips.len() {
+        if proj.tracks[ti].clips[i].start_sample >= end_sample {
+            proj.tracks[ti].clips[i].start_sample = std.num.max(proj.tracks[ti].clips[i].start_sample - delta, 0)
+        }
+        i += 1
+    }
+    // Ripple-adjust labels on the same track
+    let next_labels: Vec<Label> = []
+    let li: u64 = 0
+    while li < proj.tracks[ti].labels.len() {
+        let lbl = proj.tracks[ti].labels[li]
+        if lbl.end_sample <= start_sample {
+            next_labels.push(lbl.clone())
+        } else if lbl.start_sample >= end_sample {
+            let shifted = lbl.clone()
+            shifted.start_sample = std.num.max(lbl.start_sample - delta, 0)
+            shifted.end_sample = std.num.max(lbl.end_sample - delta, shifted.start_sample)
+            next_labels.push(move shifted)
+        } else if lbl.start_sample < start_sample || lbl.end_sample > end_sample {
+            let ns = std.num.min(lbl.start_sample, start_sample)
+            let ne = if lbl.end_sample > end_sample { lbl.end_sample - delta } else { start_sample }
+            let trimmed = lbl.clone()
+            trimmed.start_sample = ns
+            trimmed.end_sample = std.num.max(ne, ns)
+            next_labels.push(move trimmed)
+        }
+        li += 1
+    }
+    proj.tracks[ti].labels = move next_labels
+    sort_clips_by_start(mut proj.tracks[ti].clips)
+}
+
+/// Replace `[start_sample, end_sample)` on `track_id` with silence (backed by silent sample blocks)
+/// while preserving exact timeline positions of surrounding audio.
+pub fn silence_range(
+    mut proj: Project,
+    mut store: InMemoryBlockStore,
+    track_id: i64,
+    start_sample: i64,
+    end_sample: i64,
+) fails { EditError } {
+    delete_range(mut proj, track_id, start_sample, end_sample)?
+    let ti = match proj.find_track_index(track_id) {
+        .Some(i) => i,
+        .None => fail EditError.TrackNotFound,
+    }
+    let ch = proj.tracks[ti].channels()
+    if ch <= 0 {
+        return
+    }
+    let len = end_sample - start_sample
+    let silent_blocks = store.store_silence(ch, len)
+    let sid = proj.alloc_clip_id()
+    let silent_clip = Clip.new(sid, "Silence", start_sample, len, move silent_blocks)
+    proj.tracks[ti].clips.push(move silent_clip)
+    sort_clips_by_start(mut proj.tracks[ti].clips)
+}
+
+/// Keep only audio and labels inside `[start_sample, end_sample)` on `track_id`,
+/// discarding everything outside the selection.
+pub fn trim_outside_selection(mut proj: Project, track_id: i64, start_sample: i64, end_sample: i64) fails { EditError } {
+    if end_sample <= start_sample || start_sample < 0 {
+        fail EditError.InvalidRange
+    }
+    let ti = match proj.find_track_index(track_id) {
+        .Some(i) => i,
+        .None => fail EditError.TrackNotFound,
+    }
+    let next_clips: Vec<Clip> = []
+    let i: u64 = 0
+    while i < proj.tracks[ti].clips.len() {
+        let c = proj.tracks[ti].clips[i]
+        match clip_slice_timeline(c, start_sample, end_sample, c.id) {
+            .Some(kept) => next_clips.push(move kept),
+            .None => {}
+        }
+        i += 1
+    }
+    sort_clips_by_start(mut next_clips)
+    proj.tracks[ti].clips = move next_clips
+
+    let next_labels: Vec<Label> = []
+    let li: u64 = 0
+    while li < proj.tracks[ti].labels.len() {
+        let lbl = proj.tracks[ti].labels[li]
+        let ov0 = std.num.max(lbl.start_sample, start_sample)
+        let ov1 = std.num.min(lbl.end_sample, end_sample)
+        if ov1 >= ov0 && lbl.end_sample >= start_sample && lbl.start_sample <= end_sample {
+            let kept = lbl.clone()
+            kept.start_sample = ov0
+            kept.end_sample = ov1
+            next_labels.push(move kept)
+        }
+        li += 1
+    }
+    proj.tracks[ti].labels = move next_labels
+}
+
+/// Non-destructively copy clips and labels overlapping `[start_sample, end_sample)` on `track_ids`
+/// into a `Clipboard` rebased to offset `0`.
+pub fn copy_selection(proj: Project, track_ids: [i64], start_sample: i64, end_sample: i64) -> Clipboard {
+    if end_sample <= start_sample || start_sample < 0 {
+        return Clipboard.empty()
+    }
+    let entries: Vec<ClipboardEntry> = []
+    let t_i: u64 = 0
+    while t_i < track_ids.len {
+        let tid = track_ids[t_i]
+        match proj.find_track_index(tid) {
+            .Some(ti) => {
+                let tr = proj.tracks[ti]
+                let copied_clips: Vec<Clip> = []
+                let ci: u64 = 0
+                while ci < tr.clips.len() {
+                    let c = tr.clips[ci]
+                    match clip_slice_timeline(c, start_sample, end_sample, c.id) {
+                        .Some(sliced) => {
+                            let rebased = move sliced
+                            rebased.start_sample = rebased.start_sample - start_sample
+                            copied_clips.push(move rebased)
+                        }
+                        .None => {}
+                    }
+                    ci += 1
+                }
+                let copied_labels: Vec<Label> = []
+                let li: u64 = 0
+                while li < tr.labels.len() {
+                    let lbl = tr.labels[li]
+                    if lbl.end_sample >= start_sample && lbl.start_sample <= end_sample {
+                        let ov0 = std.num.max(lbl.start_sample, start_sample)
+                        let ov1 = std.num.min(lbl.end_sample, end_sample)
+                        let rebased_lbl = lbl.clone()
+                        rebased_lbl.start_sample = ov0 - start_sample
+                        rebased_lbl.end_sample = std.num.max(ov1 - start_sample, rebased_lbl.start_sample)
+                        copied_labels.push(move rebased_lbl)
+                    }
+                    li += 1
+                }
+                entries.push(ClipboardEntry {
+                    source_track_id: tr.id,
+                    track_type: tr.track_type,
+                    clips: move copied_clips,
+                    labels: move copied_labels,
+                })
+            }
+            .None => {}
+        }
+        t_i += 1
+    }
+    Clipboard {
+        range_length: end_sample - start_sample,
+        entries: move entries,
+    }
+}
+
+/// Cut `[start_sample, end_sample)` on `track_ids` into a `Clipboard`.
+/// Set `ripple = true` to shift subsequent clips left; `false` for Split Cut.
+pub fn cut_selection(
+    mut proj: Project,
+    track_ids: [i64],
+    start_sample: i64,
+    end_sample: i64,
+    ripple: bool,
+) -> Clipboard fails { EditError } {
+    if end_sample <= start_sample || start_sample < 0 {
+        fail EditError.InvalidRange
+    }
+    let cb = copy_selection(proj, track_ids, start_sample, end_sample)
+    let i: u64 = 0
+    while i < track_ids.len {
+        if ripple {
+            ripple_delete_range(mut proj, track_ids[i], start_sample, end_sample)?
+        } else {
+            delete_range(mut proj, track_ids[i], start_sample, end_sample)?
+        }
+        i += 1
+    }
+    cb
+}
+
+/// Paste `clipboard` at `at_sample` onto `target_track_ids` (if `target_track_ids` is empty,
+/// pastes onto each entry's `source_track_id`). Returns newly allocated clip IDs.
+pub fn paste_at(
+    mut proj: Project,
+    clipboard: Clipboard,
+    target_track_ids: [i64],
+    at_sample: i64,
+) -> Vec<i64> fails { EditError } {
+    if clipboard.is_empty() {
+        fail EditError.EmptyClipboard
+    }
+    let base = std.num.max(at_sample, 0)
+    let created_clip_ids: Vec<i64> = []
+    let ei: u64 = 0
+    while ei < clipboard.entries.len() {
+        let entry = clipboard.entries[ei]
+        let dest_tid = if ei < target_track_ids.len {
+            target_track_ids[ei]
+        } else {
+            entry.source_track_id
+        }
+        let ti = match proj.find_track_index(dest_tid) {
+            .Some(i) => i,
+            .None => fail EditError.TrackNotFound,
+        }
+        let ci: u64 = 0
+        while ci < entry.clips.len() {
+            let new_id = proj.alloc_clip_id()
+            let pasted = entry.clips[ci].clone()
+            pasted.id = new_id
+            pasted.start_sample = base + pasted.start_sample
+            proj.tracks[ti].clips.push(move pasted)
+            created_clip_ids.push(new_id)
+            ci += 1
+        }
+        sort_clips_by_start(mut proj.tracks[ti].clips)
+        let li: u64 = 0
+        while li < entry.labels.len() {
+            let new_lid = proj.alloc_label_id()
+            let pl = entry.labels[li].clone()
+            pl.id = new_lid
+            pl.start_sample = base + pl.start_sample
+            pl.end_sample = base + pl.end_sample
+            proj.tracks[ti].labels.push(move pl)
+            li += 1
+        }
+        ei += 1
+    }
+    created_clip_ids
+}
+
+/// Split a `TrackType.Stereo` track into two `TrackType.Mono` tracks (Left `pan = -1.0`,
+/// Right `pan = +1.0`), deinterleaving its stereo sample blocks into mono blocks in `store`.
+/// Replaces the original stereo track in-place and returns `(left_track_id, right_track_id)`.
+pub fn split_stereo_to_mono(
+    mut proj: Project,
+    mut store: InMemoryBlockStore,
+    track_id: i64,
+) -> (i64, i64) fails { EditError } {
+    let ti = match proj.find_track_index(track_id) {
+        .Some(i) => i,
+        .None => fail EditError.TrackNotFound,
+    }
+    let orig = proj.tracks[ti].clone()
+    if orig.track_type != TrackType.Stereo {
+        fail EditError.NotStereoTrack
+    }
+
+    let left_id = proj.alloc_track_id()
+    let right_id = proj.alloc_track_id()
+    let left_track = Track.new(left_id, "${orig.title} (L)", TrackType.Mono, orig.format, orig.sample_rate)
+    left_track.gain_db = orig.gain_db
+    left_track.pan = -1.0
+    left_track.mute = orig.mute
+    left_track.solo = orig.solo
+    left_track.view_mode = orig.view_mode
+    left_track.ruler_type = orig.ruler_type
+
+    let right_track = Track.new(right_id, "${orig.title} (R)", TrackType.Mono, orig.format, orig.sample_rate)
+    right_track.gain_db = orig.gain_db
+    right_track.pan = 1.0
+    right_track.mute = orig.mute
+    right_track.solo = orig.solo
+    right_track.view_mode = orig.view_mode
+    right_track.ruler_type = orig.ruler_type
+
+    // Cache stereo_block_id -> (left_mono_id, right_mono_id) to preserve CoW block sharing
+    let split_map: Map<i64, (i64, i64)> = Map.new()
+
+    let ci: u64 = 0
+    while ci < orig.clips.len() {
+        let c = orig.clips[ci]
+        let l_blocks: Vec<i64> = Vec.with_capacity(c.block_ids.len())
+        let r_blocks: Vec<i64> = Vec.with_capacity(c.block_ids.len())
+        let bi: u64 = 0
+        while bi < c.block_ids.len() {
+            let bid = c.block_ids[bi]
+            match split_map.get_view(bid) {
+                .Some(pair) => {
+                    l_blocks.push(pair.0)
+                    r_blocks.push(pair.1)
+                }
+                .None => {
+                    let l_pcm: Vec<f32> = []
+                    let r_pcm: Vec<f32> = []
+                    match store.get_block_view(bid) {
+                        .Some(blk) => {
+                            let frames = blk.sample_count
+                            l_pcm = Vec.with_capacity(frames.to_u64())
+                            r_pcm = Vec.with_capacity(frames.to_u64())
+                            let f: i64 = 0
+                            while f < frames {
+                                if blk.channels >= 2 {
+                                    l_pcm.push(blk.samples[(f * 2).to_u64()])
+                                    r_pcm.push(blk.samples[(f * 2 + 1).to_u64()])
+                                } else {
+                                    let v = blk.samples[f.to_u64()]
+                                    l_pcm.push(v)
+                                    r_pcm.push(v)
+                                }
+                                f += 1
+                            }
+                        }
+                        .None => {}
+                    }
+                    let l_bid = store.next_block_id
+                    store.next_block_id += 1
+                    let r_bid = store.next_block_id
+                    store.next_block_id += 1
+                    store.insert_block(SampleBlock.from_pcm(l_bid, 1, move l_pcm))
+                    store.insert_block(SampleBlock.from_pcm(r_bid, 1, move r_pcm))
+                    split_map.insert(bid, (l_bid, r_bid))
+                    l_blocks.push(l_bid)
+                    r_blocks.push(r_bid)
+                }
+            }
+            bi += 1
+        }
+        let lc = c.clone()
+        lc.id = proj.alloc_clip_id()
+        lc.block_ids = move l_blocks
+        left_track.clips.push(move lc)
+
+        let rc = c.clone()
+        rc.id = proj.alloc_clip_id()
+        rc.block_ids = move r_blocks
+        right_track.clips.push(move rc)
+        ci += 1
+    }
+
+    // Replace original track with (left_track, right_track)
+    let next_tracks: Vec<Track> = Vec.with_capacity(proj.tracks.len() + 1)
+    let i: u64 = 0
+    while i < ti {
+        next_tracks.push(proj.tracks[i].clone())
+        i += 1
+    }
+    next_tracks.push(move left_track)
+    next_tracks.push(move right_track)
+    let j: u64 = ti + 1
+    while j < proj.tracks.len() {
+        next_tracks.push(proj.tracks[j].clone())
+        j += 1
+    }
+    proj.tracks = move next_tracks
+    (left_id, right_id)
+}
+
+/// Snap a timeline sample index to the nearest musical beat/subdivision grid line.
+/// `grid_division`: beats per grid line (`1.0` = quarter note, `0.25` = 16th note, `4.0` = 4/4 bar).
+pub fn snap_to_grid(sample: i64, sample_rate: i64, bpm: f64, grid_division: f64) -> i64 {
+    if sample_rate <= 0 || bpm <= 0.0 || grid_division <= 0.0 {
+        return std.num.max(sample, 0)
+    }
+    let samples_per_beat = sample_rate.to_f64() * 60.0 / bpm
+    let step = samples_per_beat * grid_division
+    if step <= 0.0 {
+        return std.num.max(sample, 0)
+    }
+    let snapped = std.f64.round(std.num.max(sample, 0).to_f64() / step) * step
+    std.num.max(std.f64.round(snapped).to_i64(), 0)
+}
+
+/// Read a mono-mixed window of samples across all clips on `track` over `[win_start, win_end)`.
+priv fn read_track_mono_window(
+    store: InMemoryBlockStore,
+    track: Track,
+    win_start: i64,
+    win_end: i64,
+) -> Vec<f32> {
+    let len = win_end - win_start
+    if len <= 0 {
+        return []
+    }
+    let ch = std.num.max(track.channels(), 1)
+    let mono: Vec<f32> = Vec.filled(len.to_u64(), 0.0f32)
+    let ci: u64 = 0
+    while ci < track.clips.len() {
+        let c = track.clips[ci]
+        if c.end_sample() > win_start && c.start_sample < win_end {
+            let pcm = read_clip_pcm(store, c, ch, win_start, win_end)
+            let f: i64 = 0
+            while f < len {
+                let v = if ch == 2 {
+                    0.5f32 * (pcm[(f * 2).to_u64()] + pcm[(f * 2 + 1).to_u64()])
+                } else {
+                    pcm[f.to_u64()]
+                }
+                mono[f.to_u64()] = mono[f.to_u64()] + v
+                f += 1
+            }
+        }
+        ci += 1
+    }
+    mono
+}
+
+/// Audacity-style zero-crossing snap around `sample` within `+/- search_window` samples.
+/// Strongly prefers ascending zero-crossings (`prev <= 0` and `curr >= 0`) closest to `sample`
+/// with lowest absolute amplitude, falling back to minimum amplitude if none exist.
+pub fn snap_to_zero_crossing(
+    store: InMemoryBlockStore,
+    track: Track,
+    sample: i64,
+    search_window: i64,
+) -> i64 {
+    let target = std.num.max(sample, 0)
+    let win = std.num.max(search_window, 0)
+    if win == 0 || track.clips.is_empty() || track.channels() <= 0 {
+        return target
+    }
+    let win_start = std.num.max(target - win, 0)
+    let win_end = target + win + 1
+    let mono = read_track_mono_window(store, track, win_start, win_end)
+    let n = mono.len().to_i64()
+    if n < 2 {
+        return target
+    }
+
+    // Check if the window is completely silent
+    let has_signal = false
+    let si: i64 = 0
+    while si < n {
+        if std.f64.abs(mono[si.to_u64()].to_f64()) > 1.0e-7 {
+            has_signal = true
+            break
+        }
+        si += 1
+    }
+    if !has_signal {
+        return target
+    }
+
+    let best_rising: i64 = -1
+    let best_rising_score: f64 = 1.0e18
+    let best_any: i64 = target
+    let best_any_score: f64 = 1.0e18
+
+    let i: i64 = 1
+    while i < n {
+        let prev = mono[(i - 1).to_u64()].to_f64()
+        let curr = mono[i.to_u64()].to_f64()
+        let pos = win_start + i
+        let dist_penalty = std.f64.abs((pos - target).to_f64()) / (win.to_f64() + 1.0)
+        let amp = std.f64.abs(curr)
+        let score = amp * 10.0 + dist_penalty * 0.1
+        if prev <= 0.0 && curr >= 0.0 && (prev < 0.0 || curr > 0.0) {
+            let prev_amp = std.f64.abs(prev)
+            let cross_pos = if prev_amp < amp { pos - 1 } else { pos }
+            let cross_amp = if prev_amp < amp { prev_amp } else { amp }
+            let cross_dist = std.f64.abs((cross_pos - target).to_f64()) / (win.to_f64() + 1.0)
+            let cross_score = cross_amp * 10.0 + cross_dist * 0.1
+            if cross_score < best_rising_score {
+                best_rising_score = cross_score
+                best_rising = cross_pos
+            }
+        }
+        if score < best_any_score {
+            best_any_score = score
+            best_any = pos
+        }
+        i += 1
+    }
+
+    if best_rising >= 0 {
+        return best_rising
+    }
+    best_any
+}

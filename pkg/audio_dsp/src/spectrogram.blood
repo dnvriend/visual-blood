@@ -1,0 +1,283 @@
+namespace visual_blood_audio_dsp
+
+/// Frequency axis mapping for spectrograms.
+@derive(Copy, Eq)
+pub enum FrequencyScale {
+    Linear,
+    Log,
+    Mel,
+}
+
+/// Spectrogram color palette schemes matching Audacity 4.1.
+@derive(Copy, Eq)
+pub enum SpectrogramColorScheme {
+    Roseus,
+    Classic,
+    Grayscale,
+}
+
+/// 8-bit sRGB pixel color.
+@derive(Copy)
+pub struct RgbColor {
+    pub r: u8 = 0
+    pub g: u8 = 0
+    pub b: u8 = 0
+}
+
+/// Configuration for STFT spectrogram generation.
+@derive(Copy)
+pub struct SpectrogramConfig {
+    pub fft_size: u64 = 2048
+    pub hop_size: u64 = 512
+    pub window: WindowKind = WindowKind.Hann
+    pub min_freq_hz: f64 = 20.0
+    pub max_freq_hz: f64 = 20000.0
+    pub gain_db: f64 = 20.0
+    pub range_db: f64 = 80.0
+    pub scale: FrequencyScale = FrequencyScale.Log
+    pub color_scheme: SpectrogramColorScheme = SpectrogramColorScheme.Roseus
+    pub height_bins: u64 = 128
+}
+
+pub fn SpectrogramConfig.default() -> SpectrogramConfig {
+    SpectrogramConfig {}
+}
+
+/// Computed spectrogram grid stored row-major (`values_u8[bin * width_frames + frame]`),
+/// where `bin = 0` corresponds to `min_freq_hz` and `bin = height_bins - 1` to `max_freq_hz`.
+pub struct SpectrogramGrid {
+    pub width_frames: u64 = 0
+    pub height_bins: u64 = 0
+    pub values_u8: Vec<u8>
+    pub min_freq_hz: f64 = 20.0
+    pub max_freq_hz: f64 = 20000.0
+    pub sample_rate: u32 = 44100
+    pub hop_size: u64 = 512
+    pub color_scheme: SpectrogramColorScheme = SpectrogramColorScheme.Roseus
+}
+
+priv fn lerp_u8(a: u8, b: u8, t: f64) -> u8 {
+    let clamped = std.f64.clamp(t, 0.0, 1.0)
+    let v = a.to_f64() + (b.to_f64() - a.to_f64()) * clamped
+    std.f64.clamp(std.f64.round(v), 0.0, 255.0).to_u8()
+}
+
+priv fn sample_gradient(stops: [RgbColor], val: u8) -> RgbColor {
+    let n = stops.len()
+    if n == 0 {
+        return RgbColor { r: 0, g: 0, b: 0 }
+    }
+    if n == 1 {
+        return stops[0]
+    }
+    let norm = val.to_f64() / 255.0
+    let pos = norm * (n - 1).to_f64()
+    let idx = std.f64.floor(pos).to_u64()
+    if idx >= n - 1 {
+        return stops[n - 1]
+    }
+    let frac = pos - idx.to_f64()
+    let c0 = stops[idx]
+    let c1 = stops[idx + 1]
+    RgbColor {
+        r: lerp_u8(c0.r, c1.r, frac),
+        g: lerp_u8(c0.g, c1.g, frac),
+        b: lerp_u8(c0.b, c1.b, frac),
+    }
+}
+
+/// Maps a normalized spectrogram intensity `0..=255` to an RGB color in the chosen scheme.
+pub fn spectrogram_palette_rgb(scheme: SpectrogramColorScheme, val: u8) -> RgbColor {
+    match scheme {
+        SpectrogramColorScheme.Roseus => {
+            // Keyframes sampled from Audacity 4.1 Roseus perceptually uniform colormap
+            let stops: [RgbColor; 9] = [
+                RgbColor { r: 1, g: 1, b: 1 },
+                RgbColor { r: 1, g: 31, b: 62 },
+                RgbColor { r: 30, g: 35, b: 112 },
+                RgbColor { r: 85, g: 28, b: 135 },
+                RgbColor { r: 146, g: 32, b: 132 },
+                RgbColor { r: 204, g: 56, b: 104 },
+                RgbColor { r: 242, g: 114, b: 84 },
+                RgbColor { r: 252, g: 186, b: 120 },
+                RgbColor { r: 255, g: 246, b: 232 },
+            ]
+            sample_gradient(stops, val)
+        },
+        SpectrogramColorScheme.Classic => {
+            // Audacity Classic spectrogram gradient: charcoal -> blue -> magenta -> red -> white
+            let stops: [RgbColor; 5] = [
+                RgbColor { r: 24, g: 28, b: 40 },
+                RgbColor { r: 88, g: 132, b: 224 },
+                RgbColor { r: 212, g: 52, b: 204 },
+                RgbColor { r: 245, g: 48, b: 48 },
+                RgbColor { r: 255, g: 252, b: 240 },
+            ]
+            sample_gradient(stops, val)
+        },
+        SpectrogramColorScheme.Grayscale => {
+            RgbColor { r: val, g: val, b: val }
+        },
+    }
+}
+
+/// Looks up the raw `0..=255` intensity at `(frame, bin)`.
+pub fn SpectrogramGrid.value_at(grid: SpectrogramGrid, frame: u64, bin: u64) -> u8 {
+    if frame >= grid.width_frames || bin >= grid.height_bins {
+        return 0u8
+    }
+    grid.values_u8[bin * grid.width_frames + frame]
+}
+
+/// Looks up the RGB color at `(frame, bin)` using the grid's configured palette.
+pub fn SpectrogramGrid.pixel_rgb(grid: SpectrogramGrid, frame: u64, bin: u64) -> RgbColor {
+    spectrogram_palette_rgb(grid.color_scheme, grid.value_at(frame, bin))
+}
+
+/// Returns `values_u8` flipped top-to-bottom (`row = 0` is highest frequency `max_freq_hz`,
+/// `row = height_bins - 1` is lowest frequency `min_freq_hz`) for direct use with top-down
+/// raster/heatmap renderers.
+pub fn SpectrogramGrid.to_heatmap_cells_top_down(grid: SpectrogramGrid) -> Vec<u8> {
+    let total = grid.width_frames * grid.height_bins
+    let out = Vec.with_capacity<u8>(total)
+    for row in 0..grid.height_bins {
+        let bin = grid.height_bins - 1 - row
+        for frame in 0..grid.width_frames {
+            out.push(grid.value_at(frame, bin))
+        }
+    }
+    out
+}
+
+/// Converts the spectrogram grid into top-down RGBA8 image bytes (`height_bins * width_frames * 4`),
+/// with highest frequency at row 0 for direct display in GUI textures.
+pub fn SpectrogramGrid.to_rgba_bytes(grid: SpectrogramGrid) -> Vec<u8> {
+    let total = grid.width_frames * grid.height_bins * 4
+    let out = Vec.with_capacity<u8>(total)
+    for row in 0..grid.height_bins {
+        let bin = grid.height_bins - 1 - row
+        for frame in 0..grid.width_frames {
+            let c = grid.pixel_rgb(frame, bin)
+            out.push(c.r)
+            out.push(c.g)
+            out.push(c.b)
+            out.push(255u8)
+        }
+    }
+    out
+}
+
+priv fn freq_for_bin(row: u64, height_bins: u64, min_f: f64, max_f: f64, scale: FrequencyScale) -> f64 {
+    if height_bins <= 1 {
+        return min_f
+    }
+    let t = row.to_f64() / (height_bins - 1).to_f64()
+    match scale {
+        FrequencyScale.Linear => min_f + (max_f - min_f) * t,
+        FrequencyScale.Log => {
+            let lo = std.f64.max(min_f, 1.0)
+            let hi = std.f64.max(max_f, lo + 1.0)
+            lo * std.f64.pow(hi / lo, t)
+        },
+        FrequencyScale.Mel => {
+            let m0 = hz_to_mel(min_f)
+            let m1 = hz_to_mel(max_f)
+            mel_to_hz(m0 + (m1 - m0) * t)
+        },
+    }
+}
+
+/// Computes an STFT spectrogram grid from mono `f32` audio samples.
+pub fn compute_spectrogram(samples: [f32], sample_rate: u32, cfg: SpectrogramConfig) -> SpectrogramGrid {
+    let sr = if sample_rate == 0 { 44100u32 } else { sample_rate }
+    let nyquist = sr.to_f64() * 0.5
+    let raw_fft = if cfg.fft_size < 16 { 16u64 } else { cfg.fft_size }
+    let fft_size = next_pow2(raw_fft)
+    let hop_size = if cfg.hop_size == 0 { fft_size / 4 } else { cfg.hop_size }
+    let safe_hop = if hop_size == 0 { 1u64 } else { hop_size }
+    let half_bins = fft_size / 2 + 1
+    let height_bins = if cfg.height_bins == 0 { half_bins } else { cfg.height_bins }
+
+    let min_f = std.f64.clamp(cfg.min_freq_hz, 0.0, nyquist)
+    let max_f = std.f64.clamp(cfg.max_freq_hz, min_f + 1.0, nyquist)
+    let range_db = std.f64.max(cfg.range_db, 1.0)
+
+    let n = samples.len()
+    if n == 0 {
+        return SpectrogramGrid {
+            width_frames: 0,
+            height_bins: height_bins,
+            values_u8: Vec.new<u8>(),
+            min_freq_hz: min_f,
+            max_freq_hz: max_f,
+            sample_rate: sr,
+            hop_size: safe_hop,
+            color_scheme: cfg.color_scheme,
+        }
+    }
+
+    let width_frames = if n <= fft_size {
+        1u64
+    } else {
+        (n - fft_size) / safe_hop + 1
+    }
+
+    let win = generate_window(cfg.window, fft_size)
+    let win_sum = 0.0
+    for i in 0..fft_size {
+        win_sum = win_sum + win[i]
+    }
+    if win_sum <= 1.0e-12 {
+        win_sum = 1.0
+    }
+
+    // Precompute exact fractional FFT bin index for every output frequency row
+    let row_bin_pos = Vec.with_capacity<f64>(height_bins)
+    let bin_hz = sr.to_f64() / fft_size.to_f64()
+    for r in 0..height_bins {
+        let f = freq_for_bin(r, height_bins, min_f, max_f, cfg.scale)
+        let b = std.f64.clamp(f / bin_hz, 0.0, (half_bins - 1).to_f64())
+        row_bin_pos.push(b)
+    }
+
+    let values = Vec.filled<u8>(width_frames * height_bins, 0u8)
+    let fft_buf = Vec.filled<Complex>(fft_size, Complex.zero())
+    let frame_db = Vec.filled<f64>(half_bins, DB_FLOOR)
+
+    for frame in 0..width_frames {
+        let start = frame * safe_hop
+        for i in 0..fft_size {
+            let idx = start + i
+            let s = if idx < n { samples[idx].to_f64() } else { 0.0 }
+            fft_buf[i] = Complex { re: s * win[i], im: 0.0 }
+        }
+        fft_in_place(mut fft_buf, false)
+
+        for k in 0..half_bins {
+            let mag = fft_buf[k].mag()
+            let scale = if k == 0 || k == fft_size / 2 { 1.0 / win_sum } else { 2.0 / win_sum }
+            frame_db[k] = linear_to_db(mag * scale)
+        }
+
+        for r in 0..height_bins {
+            let bp = row_bin_pos[r]
+            let k0 = std.f64.floor(bp).to_u64()
+            let k1 = if k0 + 1 < half_bins { k0 + 1 } else { k0 }
+            let frac = bp - k0.to_f64()
+            let db = frame_db[k0] * (1.0 - frac) + frame_db[k1] * frac
+            let norm = std.f64.clamp((db + cfg.gain_db + range_db) / range_db, 0.0, 1.0)
+            values[r * width_frames + frame] = std.f64.round(norm * 255.0).to_u8()
+        }
+    }
+
+    SpectrogramGrid {
+        width_frames: width_frames,
+        height_bins: height_bins,
+        values_u8: values,
+        min_freq_hz: min_f,
+        max_freq_hz: max_f,
+        sample_rate: sr,
+        hop_size: safe_hop,
+        color_scheme: cfg.color_scheme,
+    }
+}

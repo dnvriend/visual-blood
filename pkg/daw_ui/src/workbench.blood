@@ -1,0 +1,323 @@
+namespace visual_blood_daw_ui
+
+// Component #8: Unified Workbench Dispatcher (`dispatch_daw_mouse`, `dispatch_daw_scroll`, `dispatch_daw_key`),
+// preview simulation clock (`tick_daw`), and bottom status bar renderer (`render_status_bar_cmds`).
+
+/// Render the compact DAW status & shortcut hint bar at the bottom of the workbench.
+pub fn render_status_bar_cmds_sized(s: DawState, w: i64, h: i64) -> str {
+    let b = draw_buf_new()
+    draw_rect(mut b, 0, 0, w, h, COL_HEADER)
+    draw_line(mut b, 0, 0, w, 0, COL_BORDER, 1)
+
+    let state_col = if s.recording { COL_RED } else if s.playing { COL_GREEN } else { COL_CYAN }
+    let state_txt = if s.recording { "● REC" } else if s.playing && s.paused { "⏸ PAUSED" } else if s.playing { "▶ PLAY" } else { "■ READY" }
+    draw_text(mut b, 10, (h - 10) / 2, state_txt, state_col, 10, true)
+    draw_text(mut b, 80, (h - 10) / 2, s.status_msg, COL_MUTED, 10, false)
+
+    let right_txt = "${edit_tool_name(s.tool)} · ${s.px_per_sec}px/s · ${color_scheme_name(s.color_scheme)}${if s.dirty { " *" } else { "" }}"
+    draw_text_right(mut b, w - 280, (h - 10) / 2, 270, right_txt, COL_DIM, 9, true)
+    draw_buf_finish(b)
+}
+
+/// Render status bar using `compute_daw_layout(s)`.
+pub fn render_status_bar_cmds(s: DawState) -> str {
+    let lo = compute_daw_layout(s)
+    render_status_bar_cmds_sized(s, lo.total_w, lo.status_h)
+}
+
+/// Unified mouse/scroll/pinch/hover event router for all atomic DAW widgets.
+/// `number` uses BloodSwiftKit encoding: `phase = number % 10`, `mods = number / 10`
+/// (bit0=Shift, bit1=Cmd, bit2=Opt, bit3=Ctrl).
+pub fn dispatch_daw_mouse(mut s: DawState, sub: str, val: str, number: i64) {
+    let (phase, _shift, cmd, _opt, _ctrl) = decode_mouse_number(number)
+    let mods = if number < 0 { 0 } else { number / 10 }
+
+    // Phase 6 = scroll wheel ("dx:dy"), Phase 7 = pinch zoom ("delta_x1000:x:y")
+    if phase == 6 {
+        let (dx, dy) = parse_xy(val)
+        dispatch_daw_scroll(mut s, sub, dx, dy, cmd)
+        return
+    }
+    if phase == 7 {
+        let (delta_x1000, px, _py) = parse_pinch(val)
+        if sub == "timeline" || sub == "waveform" {
+            timeline_pinch(mut s, delta_x1000, px)
+        }
+        return
+    }
+
+    let (x, y) = parse_xy(val)
+    match sub {
+        "transport" => transport_mouse(mut s, x, y, phase),
+        "header" | "track_header" | "rail" => track_header_mouse(mut s, x, y, phase),
+        "timeline" | "waveform" => timeline_mouse(mut s, x, y, phase, mods),
+        "meters" => meters_mouse(mut s, x, y, phase),
+        "fx" | "effect_rack" => effect_rack_mouse(mut s, x, y, phase),
+        "spectrum" => spectrum_mouse(mut s, x, y, phase),
+        "history" => history_mouse(mut s, x, y, phase),
+        _ => (),
+    }
+}
+
+/// Unified scroll dispatcher for timeline horizontal scroll and Cmd+scroll zoom.
+pub fn dispatch_daw_scroll(mut s: DawState, sub: str, dx: i64, dy: i64, cmd: bool) {
+    match sub {
+        "timeline" | "waveform" => timeline_scroll(mut s, dx, dy, cmd),
+        _ => (),
+    }
+}
+
+/// Unified Audacity keyboard shortcut dispatcher (`mods`: bit0=Shift, bit1=Cmd, bit2=Opt, bit3=Ctrl).
+/// Returns `true` if the shortcut requests closing the window (`⌘Q`).
+pub fn dispatch_daw_key(mut s: DawState, key: str, mods: i64) -> bool {
+    let shift = (mods & 1) != 0
+    let cmd = (mods & 2) != 0
+
+    if cmd {
+        match key {
+            "i" | "I" => {
+                let _ = split_clip_at_playhead(mut s)
+                return false
+            },
+            "z" | "Z" => {
+                if shift {
+                    let _ = daw_redo(mut s)
+                } else {
+                    let _ = daw_undo(mut s)
+                }
+                return false
+            },
+            "1" => {
+                s.px_per_sec = clamp_i64((s.px_per_sec * 135) / 100, MIN_PX_PER_SEC, MAX_PX_PER_SEC)
+                s.status_msg = "Zoom In (${s.px_per_sec} px/s)"
+                return false
+            },
+            "2" => {
+                s.px_per_sec = 80
+                s.status_msg = "Zoom Normal (80 px/s)"
+                return false
+            },
+            "3" => {
+                s.px_per_sec = clamp_i64((s.px_per_sec * 75) / 100, MIN_PX_PER_SEC, MAX_PX_PER_SEC)
+                s.status_msg = "Zoom Out (${s.px_per_sec} px/s)"
+                return false
+            },
+            "f" | "F" => {
+                let lo = compute_daw_layout(s)
+                let end_ms = max_i64(4000, project_end_ms(s))
+                s.px_per_sec = clamp_i64((lo.timeline_w * 920) / end_ms, MIN_PX_PER_SEC, MAX_PX_PER_SEC)
+                s.scroll_ms = 0
+                s.status_msg = "Fit Project to Window (${s.px_per_sec} px/s)"
+                return false
+            },
+            "q" | "Q" => {
+                return true
+            },
+            _ => (),
+        }
+    }
+
+    match key {
+        "Space" => {
+            if s.playing || s.recording {
+                s.playing = false
+                s.paused = false
+                s.recording = false
+                s.pending_action = "transport:stop"
+                s.status_msg = "Stopped at ${fmt_timecode_ms(s.playhead_ms)}"
+            } else {
+                s.playing = true
+                s.paused = false
+                s.pending_action = "transport:play"
+                s.status_msg = "Playing from ${fmt_timecode_ms(s.playhead_ms)}"
+            }
+        },
+        "p" | "P" => {
+            if s.playing || s.recording {
+                s.paused = !s.paused
+                s.status_msg = if s.paused { "Paused" } else { "Resumed" }
+            }
+        },
+        "r" | "R" => {
+            s.recording = !s.recording
+            if s.recording {
+                s.playing = true
+                s.paused = false
+                s.pending_action = "transport:record_start"
+                s.status_msg = "Recording at ${fmt_timecode_ms(s.playhead_ms)}"
+            } else {
+                s.pending_action = "transport:record_stop"
+                s.status_msg = "Stopped recording"
+            }
+        },
+        "l" | "L" => {
+            s.looping = !s.looping
+            s.status_msg = if s.looping { "Loop ON" } else { "Loop OFF" }
+        },
+        "m" | "M" => {
+            if s.selected_track >= 0 && s.selected_track < s.tracks.len().to_i64() {
+                let ti = s.selected_track.to_u64()
+                s.tracks[ti].mute = !s.tracks[ti].mute
+                s.dirty = true
+                s.status_msg = "${s.tracks[ti].title} ${if s.tracks[ti].mute { "MUTED" } else { "UNMUTED" }}"
+            }
+        },
+        "s" | "S" => {
+            if s.selected_track >= 0 && s.selected_track < s.tracks.len().to_i64() {
+                let ti = s.selected_track.to_u64()
+                s.tracks[ti].solo = !s.tracks[ti].solo
+                s.dirty = true
+                s.status_msg = "${s.tracks[ti].title} ${if s.tracks[ti].solo { "SOLO" } else { "UNSOLO" }}"
+            }
+        },
+        "b" | "B" => {
+            add_label_at_playhead(mut s)
+        },
+        "1" | "F1" => {
+            s.tool = .Select
+            s.status_msg = "Tool: Select (F1)"
+        },
+        "2" | "F2" => {
+            s.tool = .Envelope
+            s.status_msg = "Tool: Envelope (F2)"
+        },
+        "3" | "F3" => {
+            s.tool = .Draw
+            s.status_msg = "Tool: Draw (F3)"
+        },
+        "4" | "F4" => {
+            s.tool = .Zoom
+            s.status_msg = "Tool: Zoom (F4)"
+        },
+        "5" | "F5" => {
+            s.tool = .Multi
+            s.status_msg = "Tool: Multi (F5)"
+        },
+        "Home" => {
+            s.playhead_ms = 0
+            s.scroll_ms = 0
+            s.status_msg = "Rewound to 00:00:00.000"
+        },
+        "End" => {
+            s.playhead_ms = project_end_ms(s)
+            s.status_msg = "Jumped to ${fmt_timecode_ms(s.playhead_ms)}"
+        },
+        "ArrowLeft" => {
+            s.playhead_ms = max_i64(0, s.playhead_ms - if shift { 1000 } else { 250 })
+            s.status_msg = "Playhead -> ${fmt_timecode_ms(s.playhead_ms)}"
+        },
+        "ArrowRight" => {
+            s.playhead_ms = s.playhead_ms + if shift { 1000 } else { 250 }
+            s.status_msg = "Playhead -> ${fmt_timecode_ms(s.playhead_ms)}"
+        },
+        "ArrowUp" => {
+            if !s.tracks.is_empty() {
+                s.selected_track = if s.selected_track > 0 { s.selected_track - 1 } else { s.tracks.len().to_i64() - 1 }
+            }
+        },
+        "ArrowDown" => {
+            if !s.tracks.is_empty() {
+                s.selected_track = (s.selected_track + 1) % s.tracks.len().to_i64()
+            }
+        },
+        "Escape" => {
+            s.sel_start_ms = -1
+            s.sel_end_ms = -1
+            s.status_msg = "Cleared selection"
+        },
+        _ => (),
+    }
+    false
+}
+
+/// UI-only preview simulation tick (`dt_ms` from timer/poll) so standalone previews animate playhead,
+/// dual dBFS meters, peak-hold decay, and FFT spectrum smoothly without audio hardware.
+pub fn tick_daw(mut s: DawState, dt_ms: i64) -> bool {
+    let dt = clamp_i64(dt_ms, 1, 250)
+    let changed = false
+
+    if s.playing && !s.paused {
+        s.playhead_ms = s.playhead_ms + dt
+        if s.looping && s.loop_end_ms > s.loop_start_ms && s.playhead_ms >= s.loop_end_ms {
+            s.playhead_ms = s.loop_start_ms
+        } else {
+            let end_ms = project_end_ms(s)
+            if !s.recording && s.playhead_ms > end_ms {
+                s.playhead_ms = 0
+            }
+        }
+
+        // Compute deterministic playback meter dBFS from active unmuted tracks at playhead
+        let any_solo = false
+        for tr in s.tracks {
+            if !tr.is_label && tr.solo { any_solo = true }
+        }
+        let active_energy: i64 = 0
+        for tr in s.tracks {
+            if tr.is_label { continue }
+            let audible = if any_solo { tr.solo } else { !tr.mute }
+            if !audible { continue }
+            for clip in tr.clips {
+                if s.playhead_ms >= clip.start_ms && s.playhead_ms < clip.start_ms + clip.dur_ms {
+                    let n = clip.peaks_max.len().to_i64()
+                    if n > 0 {
+                        let rel = s.playhead_ms - clip.start_ms
+                        let idx = clamp_i64((rel * n) / max_i64(1, clip.dur_ms), 0, n - 1).to_u64()
+                        let peak_m = clip.peaks_max[idx]
+                        let gain_adj = clamp_i64(100 + tr.gain_db_x10 / 4, 20, 150)
+                        active_energy = active_energy + (peak_m * gain_adj) / 160
+                    }
+                }
+            }
+        }
+        let target_l = if active_energy > 0 {
+            clamp_i64(-480 + (active_energy * 46) / 100, -580, -15)
+        } else {
+            -580
+        }
+        let ripple = ((s.playhead_ms / 37) % 35) - 17
+        let target_r = clamp_i64(target_l + ripple, -580, -15)
+        s.play_peak_l = target_l
+        s.play_peak_r = target_r
+        if s.play_peak_l > s.play_hold_l { s.play_hold_l = s.play_peak_l }
+        if s.play_peak_r > s.play_hold_r { s.play_hold_r = s.play_peak_r }
+
+        // Animate FFT spectrum analyzer curve with playhead
+        let boost = if active_energy > 400 { 4 } else { -4 }
+        s.spectrum_db = synth_spectrum_curve(s.playhead_ms / 40, boost)
+        changed = true
+    } else {
+        // Ballistic decay of playback meters when stopped/paused
+        if s.play_peak_l > -600 {
+            s.play_peak_l = max_i64(-600, s.play_peak_l - dt)
+            changed = true
+        }
+        if s.play_peak_r > -600 {
+            s.play_peak_r = max_i64(-600, s.play_peak_r - dt)
+            changed = true
+        }
+    }
+
+    // Peak-hold slow decay
+    if s.play_hold_l > s.play_peak_l {
+        s.play_hold_l = max_i64(s.play_peak_l, s.play_hold_l - max_i64(2, dt / 8))
+        changed = true
+    }
+    if s.play_hold_r > s.play_peak_r {
+        s.play_hold_r = max_i64(s.play_peak_r, s.play_hold_r - max_i64(2, dt / 8))
+        changed = true
+    }
+
+    // Recording input monitor live meter simulation
+    if s.recording || s.input_monitor {
+        let base_in = if s.recording { -120 } else { -280 }
+        let osc = ((s.playhead_ms + dt * 13) % 90) - 45
+        s.rec_peak_l = clamp_i64(base_in + osc, -580, -10)
+        s.rec_peak_r = clamp_i64(base_in + osc / 2 - 15, -580, -10)
+        if s.rec_peak_l > s.rec_hold_l { s.rec_hold_l = s.rec_peak_l }
+        if s.rec_peak_r > s.rec_hold_r { s.rec_hold_r = s.rec_peak_r }
+        if s.recording { changed = true }
+    }
+
+    changed
+}
