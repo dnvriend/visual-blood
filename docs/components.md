@@ -17,6 +17,7 @@ All non-visual components use **zero-overhead opt-in codegen**: dependencies, ca
 | **Layout** | 7 | `TTabControl`, `TCard`, `TVStack`, `THStack`, `TSplitView`, `TDisclosureGroup`, `TDropZone` |
 | **Data** | 1 | `TDataGrid` (sortable, selectable table with live `TDataSource` / service binding) |
 | **Business** | 1 | `TFormBuilder` (structured printable business form -> text, PDF, or `TPrinter`) |
+| **Audio** | 6 | `TTransportBar`, `TAudioTimeline` (Audacity horizontal waveform scroller + polyrhythmic step grid + vertical playhead line), `TStereoMeterScope`, `TParamFaderDeck`, `TKeyHintBar`, `TTaktWorkbench` (composite workbench of all 5) |
 
 ---
 

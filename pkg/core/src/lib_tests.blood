@@ -253,3 +253,47 @@ test "Phase 3 palette components & blood-aws 1.5.0 registry coverage" {
         .None => assert false,
     }
 }
+
+test "TChatView palette entry and Bedrock/LLM streaming helpers" {
+    let chat = palette_find("TChatView")
+    assert !chat.is_non_visual
+    assert chat.category == "EnterpriseAI"
+    assert chat.default_w >= 480
+    assert chat.default_h >= 360
+    assert chat.default_event == "on_submit"
+
+    let p = Project { name: "ChatTest", main_form: "Form1", active_form: "Form1", forms: [Form { id: "Form1", title: "Chat" }] }
+    add_component(mut p, "TChatView", "chat_1", "AI Chat", 16, 16)
+    set_component_prop(mut p, "chat_1", "enter_to_submit", "false")
+    set_component_prop(mut p, "chat_1", "auto_scroll", "false")
+    set_component_prop(mut p, "chat_1", "on_submit", "handle_submit")
+    set_component_prop(mut p, "chat_1", "on_stream_token", "handle_token")
+    set_component_prop(mut p, "chat_1", "on_stream_complete", "handle_done")
+    let found_chat = false
+    for c in p.forms[0].components {
+        if c.id == "chat_1" {
+            found_chat = true
+            assert !c.enter_to_submit
+            assert !c.auto_scroll
+            assert c.on_submit == "handle_submit"
+            assert c.on_stream_token == "handle_token"
+            assert c.on_stream_complete == "handle_done"
+        }
+    }
+    assert found_chat
+
+    match registry_find("TAwsBedrock") {
+        .Some(pkg) => {
+            assert pkg.helpers.contains("aws_bedrock_converse")
+            assert pkg.helpers.contains("aws_bedrock_converse_stream_cmd")
+        },
+        .None => assert false,
+    }
+    match registry_find("TLlmClient") {
+        .Some(pkg) => {
+            assert pkg.helpers.contains("llm_stream_cmd")
+            assert pkg.helpers.contains("chat_extract_stream_delta")
+        },
+        .None => assert false,
+    }
+}

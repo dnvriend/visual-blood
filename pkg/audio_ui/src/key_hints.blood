@@ -1,0 +1,52 @@
+namespace visual_blood_audio_ui
+
+pub const HINTS_W: i64 = 1080
+pub const HINTS_H: i64 = 44
+
+/// Custom Component #5 (`TKeyHintBar`):
+/// Live status line + clickable hardware shortcut legend footer.
+pub fn render_key_hints_cmds(s: StudioState) -> str {
+    let b = draw_buf_new()
+    draw_rect(mut b, 0, 0, HINTS_W, HINTS_H, COL_SURFACE)
+    draw_line(mut b, 0, 0, HINTS_W, 0, COL_BORDER, 1)
+
+    // Row 1: status message + file / dirty indicator
+    draw_text(mut b, 12, 5, s.status_msg, COL_TEXT, 11, false)
+    let dirty_mark = if s.dirty { " *" } else { "" }
+    draw_text_right(mut b, 800, 5, 268, "${s.file_name}${dirty_mark}", COL_MUTED, 11, false)
+
+    // Row 2: clickable shortcut keycap legend
+    let keys: Vec<str> = ["Space", "x", "g", "t", "f/F", "+/-", "()/\\", "V", "L", "S", "e", "z", "?"]
+    let lbls: Vec<str> = ["Play", "Step", "Wave", "FX", "Param", "Val", "Filter", "Voice", "Sample", "Slide", "Euclid", "Zoom", "Help"]
+    let x: i64 = 12
+    let i: u64 = 0
+    while i < keys.len() {
+        let k = keys[i]
+        let l = lbls[i]
+        draw_text(mut b, x, 24, k, COL_AMBER, 10, true)
+        let kw = (k.len().to_i64()) * 7 + 4
+        draw_text(mut b, x + kw, 24, l, COL_MUTED, 10, false)
+        x = x + kw + (l.len().to_i64()) * 7 + 14
+        i = i + 1
+    }
+
+    draw_buf_finish(b)
+}
+
+/// Handle mouse click on any shortcut chip in `TKeyHintBar`.
+pub fn key_hints_click(mut s: StudioState, x: i64) {
+    let keys: Vec<str> = ["Space", "x", "g", "t", "f", "+", "(", "V", "L", "S", "e", "z", "?"]
+    let lbls: Vec<str> = ["Play", "Step", "Wave", "FX", "Param", "Val", "Filter", "Voice", "Sample", "Slide", "Euclid", "Zoom", "Help"]
+    let disp: Vec<str> = ["Space", "x", "g", "t", "f/F", "+/-", "()/\\", "V", "L", "S", "e", "z", "?"]
+    let cx: i64 = 12
+    let i: u64 = 0
+    while i < keys.len() {
+        let w = (disp[i].len().to_i64()) * 7 + 4 + (lbls[i].len().to_i64()) * 7 + 14
+        if x >= cx && x < cx + w {
+            let _ = dispatch_key(mut s, keys[i].clone(), 0)
+            return
+        }
+        cx = cx + w
+        i = i + 1
+    }
+}

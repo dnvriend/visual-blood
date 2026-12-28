@@ -1,0 +1,163 @@
+{
+  "name": "TaktStudio",
+  "version": "0.2.0",
+  "main_form": "TaktForm",
+  "active_form": "TaktForm",
+  "options": {
+    "app_name": "TaktStudio",
+    "bundle_id": "dev.visualblood.takt-studio",
+    "short_version": "0.2.0",
+    "build_number": "2",
+    "min_macos": "15.0",
+    "output_dir": "dist",
+    "build_config": "debug",
+    "icon_path": "",
+    "codesign_identity": "-",
+    "obs_service_name": "",
+    "obs_environment": "dev",
+    "obs_trace_ui": false,
+    "obs_trace_http": false,
+    "obs_trace_db": false
+  },
+  "forms": [
+    {
+      "id": "TaktForm",
+      "title": "TaktStudio — groove.toml (Live CoreAudio)",
+      "width": 1120,
+      "height": 692,
+      "grid_size": 8,
+      "layout": "vstack",
+      "is_frame": false,
+      "components": [
+        {
+          "id": "takt_frame_host",
+          "kind": "TFrame",
+          "label": "TaktFrame",
+          "x": 16,
+          "y": 16,
+          "w": 1080,
+          "h": 622,
+          "text": "TaktFrame",
+          "binding": "audio_engine",
+          "parent": "",
+          "on_click": "",
+          "on_change": ""
+        }
+      ],
+      "non_visuals": [
+        {
+          "id": "audio_engine",
+          "kind": "TAudioEngine",
+          "target": "groove.toml",
+          "query": ".",
+          "path": "",
+          "methods": "GET",
+          "auth": "public",
+          "transport": "coreaudio",
+          "port": 0,
+          "level": "info",
+          "sink": "file",
+          "enabled": true
+        },
+        {
+          "id": "menu_studio",
+          "kind": "TMainMenu",
+          "target": "Studio",
+          "query": "Toggle Sequencer / Waveform (g) | Open Sample Browser (L) | Save TOML (w) | Bounce 4-Bar FLAC (b) | Shortcuts Help (?)",
+          "path": "",
+          "methods": "GET",
+          "auth": "public",
+          "transport": "stdio",
+          "port": 0,
+          "level": "info",
+          "sink": "file",
+          "enabled": true
+        }
+      ],
+      "code": ""
+    },
+    {
+      "id": "TaktFrame",
+      "title": "TaktFrame — Visually Composed Audio Workbench",
+      "width": 1080,
+      "height": 622,
+      "grid_size": 8,
+      "layout": "vstack",
+      "is_frame": true,
+      "components": [
+        {
+          "id": "bar_transport",
+          "kind": "TTransportBar",
+          "label": "Transport Bar",
+          "x": 0,
+          "y": 0,
+          "w": 1080,
+          "h": 54,
+          "text": "124",
+          "binding": "",
+          "parent": "",
+          "on_click": "",
+          "on_change": ""
+        },
+        {
+          "id": "timeline_main",
+          "kind": "TAudioTimeline",
+          "label": "Audio Timeline",
+          "x": 0,
+          "y": 54,
+          "w": 1080,
+          "h": 288,
+          "text": "SEQ",
+          "binding": "",
+          "parent": "",
+          "on_click": "",
+          "on_change": ""
+        },
+        {
+          "id": "meter_scope",
+          "kind": "TStereoMeterScope",
+          "label": "Stereo VU & Scope",
+          "x": 0,
+          "y": 342,
+          "w": 1080,
+          "h": 84,
+          "text": "64",
+          "binding": "",
+          "parent": "",
+          "on_click": "",
+          "on_change": ""
+        },
+        {
+          "id": "fader_deck",
+          "kind": "TParamFaderDeck",
+          "label": "Parameter Fader Deck",
+          "x": 0,
+          "y": 426,
+          "w": 1080,
+          "h": 152,
+          "text": "SND",
+          "binding": "",
+          "parent": "",
+          "on_click": "",
+          "on_change": ""
+        },
+        {
+          "id": "key_hints",
+          "kind": "TKeyHintBar",
+          "label": "Shortcut Hint Bar",
+          "x": 0,
+          "y": 578,
+          "w": 1080,
+          "h": 44,
+          "text": "groove.toml",
+          "binding": "",
+          "parent": "",
+          "on_click": "",
+          "on_change": ""
+        }
+      ],
+      "non_visuals": [],
+      "code": ""
+    }
+  ]
+}

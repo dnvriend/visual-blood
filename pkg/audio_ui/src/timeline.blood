@@ -1,0 +1,388 @@
+namespace visual_blood_audio_ui
+
+pub const RAIL_W: i64 = 152
+pub const RULER_H: i64 = 28
+pub const TRACK_ROW_H: i64 = 32
+pub const TIMELINE_H: i64 = 288
+
+/// Compute horizontal pixel width of the scrollable timeline canvas based on view mode & zoom.
+/// In Waveform mode (or zoomed Sequencer mode), width exceeds the viewport so native `hscroll` activates.
+pub fn timeline_canvas_width(s: StudioState) -> i64 {
+    let base_step_w = match s.view_mode {
+        .Sequencer => (58 * s.zoom_pct) / 100,
+        .Waveform => (46 * s.zoom_pct) / 100,
+    }
+    let step_w = clamp_i64(base_step_w, 34, 140)
+    let count = match s.view_mode {
+        .Sequencer => PAGE_STEPS,
+        .Waveform => MAX_STEPS,
+    }
+    let total = count * step_w + 16
+    if total < 928 { 928 } else { total }
+}
+
+fn step_cell_width(s: StudioState) -> i64 {
+    let w = timeline_canvas_width(s)
+    let count = match s.view_mode {
+        .Sequencer => PAGE_STEPS,
+        .Waveform => MAX_STEPS,
+    }
+    (w - 16) / count
+}
+
+fn track_accent_color(ti: i64) -> str {
+    match ti % 4 {
+        0 => COL_RED,
+        1 => COL_AMBER,
+        2 => COL_CYAN,
+        _ => COL_GREEN,
+    }
+}
+
+/// Custom Component #2A (`TAudioTimeline` Left Rail — Fixed Track Control Panel):
+/// Displays track index, voice/sample code, clickable `M` (Mute), `S` (Solo), and polyrhythmic `LN` length.
+pub fn render_track_rail_cmds(s: StudioState) -> str {
+    let b = draw_buf_new()
+    let bi = clamp_i64(s.active_bank, 0, NUM_BANKS - 1).to_u64()
+    let bank = s.banks[bi]
+
+    draw_rect(mut b, 0, 0, RAIL_W, TIMELINE_H, COL_BG)
+    draw_rect(mut b, 0, 0, RAIL_W, RULER_H, COL_SURFACE)
+    draw_line(mut b, 0, RULER_H - 1, RAIL_W, RULER_H - 1, COL_BORDER, 1)
+    draw_line(mut b, RAIL_W - 1, 0, RAIL_W - 1, TIMELINE_H, COL_BORDER, 1)
+
+    draw_text(mut b, 10, 8, "TRK", COL_MUTED, 10, true)
+    draw_text(mut b, 74, 8, "M", COL_MUTED, 10, true)
+    draw_text(mut b, 98, 8, "S", COL_MUTED, 10, true)
+    draw_text(mut b, 120, 8, "LN", COL_MUTED, 10, true)
+
+    let ti: i64 = 0
+    while ti < NUM_TRACKS {
+        let tr = bank.tracks[ti.to_u64()]
+        let ry = RULER_H + ti * TRACK_ROW_H
+        let selected = s.cursor_track == ti
+        if selected {
+            draw_rect(mut b, 0, ry, RAIL_W - 1, TRACK_ROW_H, COL_SURFACE_ALT)
+            draw_rect(mut b, 0, ry + 2, 3, TRACK_ROW_H - 4, COL_AMBER)
+        }
+        draw_line(mut b, 0, ry + TRACK_ROW_H - 1, RAIL_W - 1, ry + TRACK_ROW_H - 1, COL_SURFACE, 1)
+
+        let prefix = if selected { "▸" } else { " " }
+        let code = voice_code(tr.voice)
+        let name_col = if tr.mute {
+            COL_DIM
+        } else if tr.voice == .Sample {
+            COL_CYAN
+        } else if selected {
+            COL_AMBER
+        } else {
+            COL_TEXT
+        }
+        draw_text(mut b, 6, ry + 9, "${prefix}${ti + 1} ${code}", name_col, 11, true)
+
+        // Mute badge (x: 68..88)
+        draw_rrect(mut b, 68, ry + 6, 20, 20, 3, if tr.mute { COL_RED } else { COL_SURFACE })
+        draw_text_center(mut b, 68, ry + 6, 20, 20, if tr.mute { "M" } else { "·" }, if tr.mute { COL_WHITE } else { COL_DIM }, 10, true)
+
+        // Solo badge (x: 92..112)
+        draw_rrect(mut b, 92, ry + 6, 20, 20, 3, if tr.solo { COL_AMBER } else { COL_SURFACE })
+        draw_text_center(mut b, 92, ry + 6, 20, 20, if tr.solo { "S" } else { "·" }, if tr.solo { COL_BG } else { COL_DIM }, 10, true)
+
+        // Polyrhythm Length (x: 116..146)
+        let ln_str = if tr.length < 10 { "0${tr.length}" } else { "${tr.length}" }
+        let ln_col = if tr.length != 16 { COL_CYAN } else { COL_MUTED }
+        draw_text_center(mut b, 116, ry + 6, 30, 20, ln_str, ln_col, 11, true)
+
+        ti = ti + 1
+    }
+    draw_buf_finish(b)
+}
+
+/// Custom Component #2B (`TAudioTimeline` Right Horizontal Scrollable Canvas):
+/// Renders Time/Beat Ruler, translucent Loop/Time Selection, either Takt Step Pads (`SEQ`)
+/// or Audacity Multi-Track Peak Waveforms (`WAVE`), plus the full-height vertical playhead line.
+pub fn render_timeline_canvas_cmds(s: StudioState) -> str {
+    let b = draw_buf_new()
+    let bi = clamp_i64(s.active_bank, 0, NUM_BANKS - 1).to_u64()
+    let bank = s.banks[bi]
+    let cw = timeline_canvas_width(s)
+    let sw = step_cell_width(s)
+    let count = match s.view_mode {
+        .Sequencer => PAGE_STEPS,
+        .Waveform => MAX_STEPS,
+    }
+    let step_offset = match s.view_mode {
+        .Sequencer => s.page * PAGE_STEPS,
+        .Waveform => 0,
+    }
+
+    draw_rect(mut b, 0, 0, cw, TIMELINE_H, COL_BG)
+    draw_rect(mut b, 0, 0, cw, RULER_H, COL_SURFACE)
+    draw_line(mut b, 0, RULER_H - 1, cw, RULER_H - 1, COL_BORDER, 1)
+
+    // Ruler ticks & step numbers
+    let col: i64 = 0
+    while col < count {
+        let abs_step = step_offset + col
+        let sx = 8 + col * sw
+        let is_beat = (abs_step % 4) == 0
+        let is_play = abs_step == (s.playhead_step % MAX_STEPS)
+        if is_beat {
+            draw_line(mut b, sx, RULER_H, sx, TIMELINE_H, COL_SURFACE_ALT, 1)
+        }
+        if is_play {
+            draw_rrect(mut b, sx + 2, 4, sw - 4, 20, 3, COL_AMBER)
+            let lbl = if abs_step + 1 < 10 { "▼0${abs_step + 1}" } else { "▼${abs_step + 1}" }
+            draw_text_center(mut b, sx + 2, 4, sw - 4, 20, lbl, COL_BG, 10, true)
+        } else {
+            let lbl = if abs_step + 1 < 10 { "0${abs_step + 1}" } else { "${abs_step + 1}" }
+            draw_text_center(mut b, sx, 4, sw, 20, lbl, if is_beat { COL_TEXT } else { COL_DIM }, 10, is_beat)
+        }
+        col = col + 1
+    }
+
+    // Optional Audacity time-selection region overlay (Shift+drag on ruler/timeline)
+    if s.sel_start_step >= 0 && s.sel_end_step >= 0 {
+        let lo = if s.sel_start_step < s.sel_end_step { s.sel_start_step } else { s.sel_end_step }
+        let hi = if s.sel_start_step > s.sel_end_step { s.sel_start_step } else { s.sel_end_step }
+        let vis_lo = clamp_i64(lo - step_offset, 0, count - 1)
+        let vis_hi = clamp_i64(hi - step_offset, 0, count - 1)
+        if hi >= step_offset && lo < step_offset + count {
+            let rx = 8 + vis_lo * sw
+            let rw = (vis_hi - vis_lo + 1) * sw
+            draw_rect_alpha(mut b, rx, RULER_H, rw, TIMELINE_H - RULER_H, COL_CYAN, 16)
+            draw_line(mut b, rx, RULER_H, rx, TIMELINE_H, COL_CYAN, 1)
+            draw_line(mut b, rx + rw, RULER_H, rx + rw, TIMELINE_H, COL_CYAN, 1)
+        }
+    }
+
+    // Track lanes
+    let ti: i64 = 0
+    while ti < NUM_TRACKS {
+        let tr = bank.tracks[ti.to_u64()]
+        let ry = RULER_H + ti * TRACK_ROW_H
+        draw_line(mut b, 0, ry + TRACK_ROW_H - 1, cw, ry + TRACK_ROW_H - 1, COL_SURFACE, 1)
+
+        match s.view_mode {
+            .Sequencer => {
+                let c: i64 = 0
+                while c < PAGE_STEPS {
+                    let abs_step = step_offset + c
+                    let px = 8 + c * sw + 3
+                    let py = ry + 4
+                    let pw = sw - 6
+                    let ph = TRACK_ROW_H - 8
+                    let in_len = abs_step < tr.length
+                    let is_cursor = (ti == s.cursor_track) && (abs_step == s.cursor_step)
+                    let tr_play_step = s.playhead_step % clamp_i64(tr.length, 1, MAX_STEPS)
+                    let is_tr_play = in_len && (abs_step == tr_play_step)
+
+                    if !in_len {
+                        draw_rrect(mut b, px, py, pw, ph, 3, COL_PAD_OOB)
+                    } else {
+                        let st = tr.steps[abs_step.to_u64()]
+                        if st.active {
+                            let pad_col = if is_tr_play && s.playing {
+                                COL_WHITE
+                            } else if st.vel >= 115 {
+                                COL_RED
+                            } else if step_has_lock(st) || st.vel <= 65 {
+                                COL_CYAN
+                            } else {
+                                COL_AMBER
+                            }
+                            draw_rrect(mut b, px, py, pw, ph, 3, pad_col)
+                            let glyph = if st.slide {
+                                "~"
+                            } else if st.ratchet > 1 {
+                                "${st.ratchet}x"
+                            } else if step_has_lock(st) {
+                                "◇"
+                            } else if st.vel >= 115 {
+                                "▮"
+                            } else {
+                                "■"
+                            }
+                            draw_text_center(mut b, px, py, pw, ph, glyph, COL_BG, 11, true)
+                        } else {
+                            let bg = if is_tr_play {
+                                COL_AMBER_DARK
+                            } else if (c % 4) == 0 {
+                                COL_PAD_OFF_BEAT
+                            } else {
+                                COL_PAD_OFF
+                            }
+                            draw_rrect(mut b, px, py, pw, ph, 3, bg)
+                            draw_text_center(mut b, px, py, pw, ph, if is_tr_play { "+" } else { "·" }, if is_tr_play { COL_AMBER } else { COL_DIM }, 11, false)
+                        }
+                    }
+                    if is_cursor {
+                        draw_rrect_stroke(mut b, px - 1, py - 1, pw + 2, ph + 2, 4, COL_WHITE, 2)
+                    }
+                    c = c + 1
+                }
+            },
+            .Waveform => {
+                // Audacity-style horizontal multi-track peak waveform lane
+                let lane_bg = if ti == s.cursor_track { COL_SURFACE_ALT } else { COL_SURFACE }
+                let clip_w = clamp_i64(tr.length, 1, MAX_STEPS) * sw
+                draw_rrect(mut b, 8, ry + 3, cw - 16, TRACK_ROW_H - 6, 3, COL_PAD_OOB)
+                draw_rrect(mut b, 8, ry + 3, clip_w, TRACK_ROW_H - 6, 3, lane_bg)
+                draw_line(mut b, 8, ry + TRACK_ROW_H / 2, 8 + clip_w, ry + TRACK_ROW_H / 2, COL_BORDER, 1)
+                let peaks = track_waveform_peaks(tr, tr.length, clamp_i64(tr.length * 4, 24, 128))
+                let wave_col = if tr.mute { COL_DIM } else { track_accent_color(ti) }
+                draw_wave_milli(mut b, 10, ry + 4, clip_w - 4, TRACK_ROW_H - 8, wave_col, peaks)
+                if ti == s.cursor_track {
+                    draw_rrect_stroke(mut b, 8, ry + 3, clip_w, TRACK_ROW_H - 6, 3, COL_AMBER, 1)
+                }
+                let tag = if tr.voice == .Sample && !tr.sample_name.is_empty() {
+                    tr.sample_name.clone()
+                } else {
+                    "${voice_code(tr.voice)} · ${tr.length}st"
+                }
+                draw_text(mut b, 14, ry + 5, tag, COL_TEXT, 9, true)
+            },
+        }
+        ti = ti + 1
+    }
+
+    // Audacity-style full-height vertical playhead line across ruler & all 8 lanes
+    let vis_play = (s.playhead_step % MAX_STEPS) - step_offset
+    if vis_play >= 0 && vis_play < count {
+        let play_x = 8 + vis_play * sw + (sw * s.playhead_frac) / 100
+        draw_line(mut b, play_x, 0, play_x, TIMELINE_H, COL_AMBER, 2)
+        draw_rrect(mut b, play_x - 4, 0, 9, 7, 2, COL_AMBER)
+    }
+
+    draw_buf_finish(b)
+}
+
+/// Handle mouse click on the fixed Track Control Panel (`TAudioTimeline` left rail).
+pub fn track_rail_click(mut s: StudioState, x: i64, y: i64, shift: bool) {
+    if y < RULER_H { return }
+    let ti = (y - RULER_H) / TRACK_ROW_H
+    if ti < 0 || ti >= NUM_TRACKS { return }
+    let bi = clamp_i64(s.active_bank, 0, NUM_BANKS - 1).to_u64()
+    s.cursor_track = ti
+
+    if x >= 68 && x <= 88 {
+        s.banks[bi].tracks[ti.to_u64()].mute = !s.banks[bi].tracks[ti.to_u64()].mute
+        let st = if s.banks[bi].tracks[ti.to_u64()].mute { "Muted" } else { "Unmuted" }
+        s.status_msg = "${st} track ${ti + 1} (${voice_code(s.banks[bi].tracks[ti.to_u64()].voice)})"
+        synthesize_preview_scope(mut s, s.playhead_step)
+        return
+    }
+    if x >= 92 && x <= 112 {
+        s.banks[bi].tracks[ti.to_u64()].solo = !s.banks[bi].tracks[ti.to_u64()].solo
+        let st = if s.banks[bi].tracks[ti.to_u64()].solo { "Soloed" } else { "Unsoloed" }
+        s.status_msg = "${st} track ${ti + 1} (${voice_code(s.banks[bi].tracks[ti.to_u64()].voice)})"
+        synthesize_preview_scope(mut s, s.playhead_step)
+        return
+    }
+    if x >= 116 {
+        let delta = if shift { -1 } else { 1 }
+        let nl = clamp_i64(s.banks[bi].tracks[ti.to_u64()].length + delta, 1, MAX_STEPS)
+        s.banks[bi].tracks[ti.to_u64()].length = nl
+        s.dirty = true
+        s.status_msg = "Track ${ti + 1} polyrhythm length -> ${nl} steps"
+        return
+    }
+    // Clicking track label selects track and auditions preview pulse
+    s.peak_l = 780
+    s.peak_r = 760
+    synthesize_preview_scope(mut s, ti * 7 + 3)
+    s.status_msg = "Selected & auditioned track ${ti + 1} · ${voice_full_name(s.banks[bi].tracks[ti.to_u64()].voice)}"
+}
+
+/// Handle mouse down (`phase=0`), drag (`phase=1`), and up (`phase=2`) on the scrollable timeline canvas.
+pub fn timeline_canvas_mouse(mut s: StudioState, x: i64, y: i64, phase: i64, shift: bool) {
+    let bi = clamp_i64(s.active_bank, 0, NUM_BANKS - 1).to_u64()
+    let sw = step_cell_width(s)
+    let count = match s.view_mode {
+        .Sequencer => PAGE_STEPS,
+        .Waveform => MAX_STEPS,
+    }
+    let step_offset = match s.view_mode {
+        .Sequencer => s.page * PAGE_STEPS,
+        .Waveform => 0,
+    }
+    let col = clamp_i64((x - 8) / sw, 0, count - 1)
+    let abs_step = clamp_i64(step_offset + col, 0, MAX_STEPS - 1)
+
+    if phase == 2 {
+        s.drag_paint_active = false
+        return
+    }
+
+    // Ruler scrub or Shift+drag time selection (works in BOTH Sequencer and Audacity Waveform modes!)
+    if y < RULER_H || shift && s.view_mode == .Waveform {
+        if shift {
+            if phase == 0 {
+                s.sel_start_step = abs_step
+                s.sel_end_step = abs_step
+            } else {
+                s.sel_end_step = abs_step
+            }
+            let lo = if s.sel_start_step < s.sel_end_step { s.sel_start_step } else { s.sel_end_step }
+            let hi = if s.sel_start_step > s.sel_end_step { s.sel_start_step } else { s.sel_end_step }
+            s.status_msg = "Selected range: steps ${lo + 1}–${hi + 1}"
+            return
+        }
+        s.playhead_step = abs_step
+        s.playhead_frac = clamp_i64(((x - 8 - col * sw) * 100) / sw, 0, 99)
+        s.play_accum_ms = 0
+        synthesize_preview_scope(mut s, abs_step)
+        s.status_msg = "Scrubbed playhead to step ${abs_step + 1}"
+        return
+    }
+
+    let ti = clamp_i64((y - RULER_H) / TRACK_ROW_H, 0, NUM_TRACKS - 1)
+    s.cursor_track = ti
+    s.cursor_step = abs_step
+
+    match s.view_mode {
+        .Waveform => {
+            // Audacity click/drag on waveform lane seeks playhead (or Shift+drag selects region)
+            s.playhead_step = abs_step
+            s.playhead_frac = clamp_i64(((x - 8 - col * sw) * 100) / sw, 0, 99)
+            s.play_accum_ms = 0
+            synthesize_preview_scope(mut s, abs_step)
+            s.status_msg = "Track ${ti + 1} (${voice_code(s.banks[bi].tracks[ti.to_u64()].voice)}) · playhead step ${abs_step + 1}"
+        },
+        .Sequencer => {
+            if abs_step >= s.banks[bi].tracks[ti.to_u64()].length {
+                s.status_msg = "Step ${abs_step + 1} is past track ${ti + 1} length (${s.banks[bi].tracks[ti.to_u64()].length}) — press > to extend"
+                return
+            }
+            if shift && phase == 0 {
+                // Shift+click cycles velocity (Normal -> Accent -> Ghost)
+                let st = s.banks[bi].tracks[ti.to_u64()].steps[abs_step.to_u64()]
+                if !st.active {
+                    s.banks[bi].tracks[ti.to_u64()].steps[abs_step.to_u64()].active = true
+                    s.banks[bi].tracks[ti.to_u64()].steps[abs_step.to_u64()].vel = 96
+                } else if st.vel < 80 {
+                    s.banks[bi].tracks[ti.to_u64()].steps[abs_step.to_u64()].vel = 96
+                } else if st.vel < 115 {
+                    s.banks[bi].tracks[ti.to_u64()].steps[abs_step.to_u64()].vel = 122
+                } else {
+                    s.banks[bi].tracks[ti.to_u64()].steps[abs_step.to_u64()].vel = 58
+                }
+                s.dirty = true
+                s.status_msg = "Step ${abs_step + 1} velocity -> ${s.banks[bi].tracks[ti.to_u64()].steps[abs_step.to_u64()].vel}"
+                return
+            }
+            if phase == 0 {
+                let next_on = !s.banks[bi].tracks[ti.to_u64()].steps[abs_step.to_u64()].active
+                s.drag_paint_active = true
+                s.drag_paint_target = next_on
+                s.banks[bi].tracks[ti.to_u64()].steps[abs_step.to_u64()].active = next_on
+                s.dirty = true
+                synthesize_preview_scope(mut s, abs_step)
+                s.status_msg = "Track ${ti + 1} step ${abs_step + 1}: ${if next_on { "ON" } else { "OFF" }}"
+            } else if phase == 1 && s.drag_paint_active {
+                s.banks[bi].tracks[ti.to_u64()].steps[abs_step.to_u64()].active = s.drag_paint_target
+                s.dirty = true
+            }
+        },
+    }
+}

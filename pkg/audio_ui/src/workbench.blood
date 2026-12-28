@@ -1,0 +1,483 @@
+namespace visual_blood_audio_ui
+
+// Composite Custom Component #6 (`TTaktWorkbench` / `TTaktSequencer`):
+// Composes `TTransportBar` + `TAudioTimeline` (Track Rail + Horizontal Scroll Canvas)
+// + `TStereoMeterScope` + `TParamFaderDeck` + `TKeyHintBar`, with unified keyboard & mouse dispatch.
+
+fn param_focus_next(p: ParamFocus) -> ParamFocus {
+    match p {
+        .TrackVol => .TrackTune,
+        .TrackTune => .TrackDecay,
+        .TrackDecay => .TrackTone,
+        .TrackTone => .TrackPan,
+        .TrackPan => .TrackDelay,
+        .TrackDelay => .TrackReverb,
+        .TrackReverb => .FxDelayDiv,
+        .FxDelayDiv => .FxDelayFeedback,
+        .FxDelayFeedback => .FxReverbSize,
+        .FxReverbSize => .FxFilter,
+        .FxFilter => .FxDrive,
+        .FxDrive => .FxCrush,
+        .FxCrush => .StepPitch,
+        .StepPitch => .StepDecay,
+        .StepDecay => .StepProb,
+        .StepProb => .StepRatchet,
+        .StepRatchet => .TrackVol,
+    }
+}
+
+fn param_focus_prev(p: ParamFocus) -> ParamFocus {
+    match p {
+        .TrackVol => .StepRatchet,
+        .TrackTune => .TrackVol,
+        .TrackDecay => .TrackTune,
+        .TrackTone => .TrackDecay,
+        .TrackPan => .TrackTone,
+        .TrackDelay => .TrackPan,
+        .TrackReverb => .TrackDelay,
+        .FxDelayDiv => .TrackReverb,
+        .FxDelayFeedback => .FxDelayDiv,
+        .FxReverbSize => .FxDelayFeedback,
+        .FxFilter => .FxReverbSize,
+        .FxDrive => .FxFilter,
+        .FxCrush => .FxDrive,
+        .StepPitch => .FxCrush,
+        .StepDecay => .StepPitch,
+        .StepProb => .StepDecay,
+        .StepRatchet => .StepProb,
+    }
+}
+
+fn sync_tab_to_param(mut s: StudioState) {
+    match s.param_focus {
+        .TrackVol | .TrackTune | .TrackDecay | .TrackTone | .TrackPan => { s.left_tab = .Sound },
+        .TrackDelay | .TrackReverb | .FxDelayDiv | .FxDelayFeedback | .FxReverbSize => { s.left_tab = .Sends },
+        .FxFilter | .FxDrive | .FxCrush => { s.left_tab = .Master },
+        _ => (),
+    }
+}
+
+fn adjust_focused_param(mut s: StudioState, dir: i64) {
+    let bi = clamp_i64(s.active_bank, 0, NUM_BANKS - 1).to_u64()
+    let ti = clamp_i64(s.cursor_track, 0, NUM_TRACKS - 1).to_u64()
+    let si = clamp_i64(s.cursor_step, 0, MAX_STEPS - 1).to_u64()
+    match s.param_focus {
+        .TrackVol => {
+            s.banks[bi].tracks[ti].vol = clamp_i64(s.banks[bi].tracks[ti].vol + dir * 4, 0, 100)
+            s.status_msg = "VOL -> ${s.banks[bi].tracks[ti].vol}"
+        },
+        .TrackTune => {
+            s.banks[bi].tracks[ti].tune = clamp_i64(s.banks[bi].tracks[ti].tune + dir, -24, 24)
+            s.status_msg = "TUNE -> ${fmt_signed(s.banks[bi].tracks[ti].tune, "st")}"
+        },
+        .TrackDecay => {
+            s.banks[bi].tracks[ti].decay = clamp_i64(s.banks[bi].tracks[ti].decay + dir * 4, 0, 100)
+            s.status_msg = "DECAY -> ${s.banks[bi].tracks[ti].decay}"
+        },
+        .TrackTone => {
+            s.banks[bi].tracks[ti].tone = clamp_i64(s.banks[bi].tracks[ti].tone + dir * 4, 0, 100)
+            s.status_msg = "TONE -> ${s.banks[bi].tracks[ti].tone}"
+        },
+        .TrackPan => {
+            s.banks[bi].tracks[ti].pan = clamp_i64(s.banks[bi].tracks[ti].pan + dir * 4, -50, 50)
+            s.status_msg = "PAN -> ${fmt_pan(s.banks[bi].tracks[ti].pan)}"
+        },
+        .TrackDelay => {
+            s.banks[bi].tracks[ti].delay_send = clamp_i64(s.banks[bi].tracks[ti].delay_send + dir * 5, 0, 100)
+            s.status_msg = "DELAY SEND -> ${s.banks[bi].tracks[ti].delay_send}%"
+        },
+        .TrackReverb => {
+            s.banks[bi].tracks[ti].reverb_send = clamp_i64(s.banks[bi].tracks[ti].reverb_send + dir * 5, 0, 100)
+            s.status_msg = "REVERB SEND -> ${s.banks[bi].tracks[ti].reverb_send}%"
+        },
+        .FxDelayDiv => {
+            s.banks[bi].delay_div = clamp_i64(s.banks[bi].delay_div + dir, 1, 8)
+            s.status_msg = "DELAY DIV -> ${s.banks[bi].delay_div}/16"
+        },
+        .FxDelayFeedback => {
+            s.banks[bi].delay_feedback = clamp_i64(s.banks[bi].delay_feedback + dir * 5, 0, 100)
+            s.status_msg = "DELAY FDBK -> ${s.banks[bi].delay_feedback}%"
+        },
+        .FxReverbSize => {
+            s.banks[bi].reverb_size = clamp_i64(s.banks[bi].reverb_size + dir * 5, 0, 100)
+            s.status_msg = "REVERB SIZE -> ${s.banks[bi].reverb_size}%"
+        },
+        .FxFilter => {
+            s.banks[bi].filter = clamp_i64(s.banks[bi].filter + dir * 4, -64, 64)
+            s.status_msg = "FILTER -> ${filter_badge_text(s.banks[bi].filter)}"
+        },
+        .FxDrive => {
+            s.banks[bi].drive = clamp_i64(s.banks[bi].drive + dir * 5, 0, 100)
+            s.status_msg = "DRIVE -> ${s.banks[bi].drive}%"
+        },
+        .FxCrush => {
+            s.banks[bi].crush = clamp_i64(s.banks[bi].crush + dir * 5, 0, 100)
+            s.status_msg = "CRUSH -> ${s.banks[bi].crush}%"
+        },
+        .StepPitch => {
+            s.banks[bi].tracks[ti].steps[si].pitch = clamp_i64(s.banks[bi].tracks[ti].steps[si].pitch + dir, -24, 24)
+            s.status_msg = "Step ${si + 1} PITCH -> ${fmt_signed(s.banks[bi].tracks[ti].steps[si].pitch, "st")}"
+        },
+        .StepDecay => {
+            s.banks[bi].tracks[ti].steps[si].decay = clamp_i64(s.banks[bi].tracks[ti].steps[si].decay + dir * 5, -50, 50)
+            s.status_msg = "Step ${si + 1} DECAY -> ${fmt_signed(s.banks[bi].tracks[ti].steps[si].decay, "%")}"
+        },
+        .StepProb => {
+            s.banks[bi].tracks[ti].steps[si].prob = clamp_i64(s.banks[bi].tracks[ti].steps[si].prob + dir * 5, 0, 100)
+            s.status_msg = "Step ${si + 1} PROB -> ${s.banks[bi].tracks[ti].steps[si].prob}%"
+        },
+        .StepRatchet => {
+            s.banks[bi].tracks[ti].steps[si].ratchet = clamp_i64(s.banks[bi].tracks[ti].steps[si].ratchet + dir, 1, 4)
+            s.status_msg = "Step ${si + 1} RATCHET -> ${s.banks[bi].tracks[ti].steps[si].ratchet}x"
+        },
+    }
+    s.dirty = true
+    synthesize_preview_scope(mut s, s.playhead_step)
+}
+
+/// Filter sample catalog case-insensitively by substring/subsequence for the Fuzzy `.flac` Sample Picker.
+pub fn filtered_samples(s: StudioState) -> Vec<str> {
+    let q = s.picker_query.trim().lower()
+    if q.is_empty() {
+        return s.picker_files.clone()
+    }
+    let out: Vec<str> = []
+    for f in s.picker_files {
+        if f.lower().contains(q) {
+            out.push(f.clone())
+        }
+    }
+    out
+}
+
+pub fn load_sample_onto_cursor_track(mut s: StudioState, sample_path: str) {
+    let bi = clamp_i64(s.active_bank, 0, NUM_BANKS - 1).to_u64()
+    let ti = clamp_i64(s.cursor_track, 0, NUM_TRACKS - 1).to_u64()
+    if sample_path.trim().is_empty() {
+        s.banks[bi].tracks[ti].voice = VoiceKind.Kick
+        s.banks[bi].tracks[ti].sample_name = ""
+        s.status_msg = "Track ${ti + 1} restored to built-in synth"
+    } else {
+        s.banks[bi].tracks[ti].voice = VoiceKind.Sample
+        s.banks[bi].tracks[ti].sample_name = sample_path.clone()
+        s.status_msg = "Track ${ti + 1} loaded sample ${sample_path}"
+    }
+    s.show_picker = false
+    s.dirty = true
+}
+
+/// Unified mouse event router for the composite `TTaktWorkbench`.
+/// `sub` is `"transport"`, `"rail"`, `"timeline"`, `"faders"`, or `"hints"`.
+/// `number` carries BloodSwiftKit's `phase + (shift ? 10 : 0)`.
+pub fn dispatch_mouse(mut s: StudioState, sub: str, val: str, number: i64) {
+    let (x, y) = parse_xy(val)
+    let phase = number % 10
+    let shift = (number / 10) % 2 == 1
+    match sub {
+        "transport" => {
+            if phase == 0 { transport_bar_click(mut s, x, y, shift) }
+        },
+        "rail" => {
+            if phase == 0 { track_rail_click(mut s, x, y, shift) }
+        },
+        "timeline" => {
+            timeline_canvas_mouse(mut s, x, y, phase, shift)
+        },
+        "faders" => {
+            fader_deck_mouse(mut s, x, y, phase)
+        },
+        "hints" => {
+            if phase == 0 { key_hints_click(mut s, x) }
+        },
+        _ => (),
+    }
+}
+
+/// Unified keyboard shortcut dispatcher (`key_down` events from BloodSwiftKit `capture_keys: true`).
+/// Returns `true` if the shortcut requests closing the app (`q`).
+pub fn dispatch_key(mut s: StudioState, key: str, mods: i64) -> bool {
+    let _ = mods
+    if key == "Escape" {
+        if s.show_picker || s.show_help {
+            s.show_picker = false
+            s.show_help = false
+            s.status_msg = "Closed overlay"
+            return false
+        }
+        s.sel_start_step = -1
+        s.sel_end_step = -1
+        s.status_msg = "Cleared timeline selection"
+        return false
+    }
+    if s.show_help {
+        if key == "?" || key == "q" {
+            s.show_help = false
+        }
+        return false
+    }
+    if s.show_picker {
+        if (mods & 2) != 0 && (key == "x" || key == "X") {
+            load_sample_onto_cursor_track(mut s, "")
+        }
+        return false
+    }
+
+    let bi = clamp_i64(s.active_bank, 0, NUM_BANKS - 1).to_u64()
+    let ti = clamp_i64(s.cursor_track, 0, NUM_TRACKS - 1).to_u64()
+    let si = clamp_i64(s.cursor_step, 0, MAX_STEPS - 1).to_u64()
+
+    match key {
+        "Space" => {
+            s.playing = !s.playing
+            s.status_msg = if s.playing { "Playing Bank ${s.banks[bi].name} · ${s.banks[bi].bpm} BPM" } else { "Stopped" }
+        },
+        "h" | "ArrowLeft" => {
+            s.cursor_step = if s.cursor_step > 0 { s.cursor_step - 1 } else { MAX_STEPS - 1 }
+            s.page = if s.cursor_step >= PAGE_STEPS { 1 } else { 0 }
+        },
+        "l" | "ArrowRight" => {
+            s.cursor_step = (s.cursor_step + 1) % MAX_STEPS
+            s.page = if s.cursor_step >= PAGE_STEPS { 1 } else { 0 }
+        },
+        "k" | "ArrowUp" => {
+            s.cursor_track = if s.cursor_track > 0 { s.cursor_track - 1 } else { NUM_TRACKS - 1 }
+        },
+        "j" | "ArrowDown" => {
+            s.cursor_track = (s.cursor_track + 1) % NUM_TRACKS
+        },
+        "x" | "Return" => {
+            let on = !s.banks[bi].tracks[ti].steps[si].active
+            s.banks[bi].tracks[ti].steps[si].active = on
+            s.dirty = true
+            synthesize_preview_scope(mut s, s.cursor_step)
+            s.status_msg = "Track ${ti + 1} step ${si + 1}: ${if on { "ON" } else { "OFF" }}"
+        },
+        "v" => {
+            let st = s.banks[bi].tracks[ti].steps[si]
+            let next_v = if st.vel < 80 { 96 } else if st.vel < 115 { 122 } else { 58 }
+            s.banks[bi].tracks[ti].steps[si].vel = next_v
+            s.dirty = true
+            s.status_msg = "Step ${si + 1} velocity -> ${next_v}"
+        },
+        "S" => {
+            s.banks[bi].tracks[ti].steps[si].slide = !s.banks[bi].tracks[ti].steps[si].slide
+            s.dirty = true
+            s.status_msg = "Step ${si + 1} 303 slide: ${if s.banks[bi].tracks[ti].steps[si].slide { "ON" } else { "OFF" }}"
+        },
+        "r" => {
+            let nr = (s.banks[bi].tracks[ti].steps[si].ratchet % 4) + 1
+            s.banks[bi].tracks[ti].steps[si].ratchet = nr
+            s.dirty = true
+            s.status_msg = "Step ${si + 1} ratchet -> ${nr}x"
+        },
+        "0" => {
+            s.banks[bi].tracks[ti].steps[si].pitch = 0
+            s.banks[bi].tracks[ti].steps[si].decay = 0
+            s.banks[bi].tracks[ti].steps[si].prob = 100
+            s.banks[bi].tracks[ti].steps[si].ratchet = 1
+            s.banks[bi].tracks[ti].steps[si].slide = false
+            s.dirty = true
+            s.status_msg = "Cleared step ${si + 1} parameter locks"
+        },
+        "p" => {
+            s.peak_l = 820
+            s.peak_r = 790
+            synthesize_preview_scope(mut s, s.cursor_track * 9 + 5)
+            s.status_msg = "Auditioned track ${ti + 1} (${voice_full_name(s.banks[bi].tracks[ti].voice)})"
+        },
+        "V" => {
+            let nv = voice_next(s.banks[bi].tracks[ti].voice)
+            s.banks[bi].tracks[ti].voice = nv
+            s.banks[bi].tracks[ti].sample_name = ""
+            s.dirty = true
+            s.status_msg = "Track ${ti + 1} voice -> ${voice_full_name(nv)}"
+        },
+        "L" => {
+            s.show_picker = true
+            s.status_msg = "Sample picker open"
+        },
+        "t" => {
+            s.left_tab = match s.left_tab {
+                .Sound => .Sends,
+                .Sends => .Master,
+                .Master => .Sound,
+            }
+            s.status_msg = match s.left_tab {
+                .Sound => "Left panel: SND (Track Sound)",
+                .Sends => "Left panel: FX (Sends & Space)",
+                .Master => "Left panel: BUS (Master FX)",
+            }
+        },
+        "g" => {
+            s.view_mode = match s.view_mode {
+                .Sequencer => .Waveform,
+                .Waveform => .Sequencer,
+            }
+            s.status_msg = match s.view_mode {
+                .Sequencer => "View: Polyrhythmic Step Sequencer",
+                .Waveform => "View: Audacity Multi-Track Waveform Timeline",
+            }
+        },
+        "z" => {
+            s.zoom_pct = clamp_i64(s.zoom_pct + 25, 75, 250)
+            s.status_msg = "Timeline zoom ${s.zoom_pct}%"
+        },
+        "Z" => {
+            s.zoom_pct = clamp_i64(s.zoom_pct - 25, 75, 250)
+            s.status_msg = "Timeline zoom ${s.zoom_pct}%"
+        },
+        "(" => {
+            s.banks[bi].filter = clamp_i64(s.banks[bi].filter - 4, -64, 64)
+            s.left_tab = .Master
+            synthesize_preview_scope(mut s, s.playhead_step)
+            s.status_msg = "Master DJ filter -> ${filter_badge_text(s.banks[bi].filter)}"
+        },
+        ")" => {
+            s.banks[bi].filter = clamp_i64(s.banks[bi].filter + 4, -64, 64)
+            s.left_tab = .Master
+            synthesize_preview_scope(mut s, s.playhead_step)
+            s.status_msg = "Master DJ filter -> ${filter_badge_text(s.banks[bi].filter)}"
+        },
+        "\\" => {
+            s.banks[bi].filter = 0
+            synthesize_preview_scope(mut s, s.playhead_step)
+            s.status_msg = "Master DJ filter snapped FLAT"
+        },
+        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" => {
+            let idx = (try { std.text.parse_i64(key)? } catch { std.Malformed { .. } => 1, std.Overflow { .. } => 1 }) - 1
+            if idx >= 0 && idx < NUM_TRACKS {
+                s.banks[bi].tracks[idx.to_u64()].mute = !s.banks[bi].tracks[idx.to_u64()].mute
+                s.status_msg = "Track ${idx + 1} ${if s.banks[bi].tracks[idx.to_u64()].mute { "MUTED" } else { "ACTIVE" }}"
+            }
+        },
+        "m" => {
+            s.banks[bi].tracks[ti].mute = !s.banks[bi].tracks[ti].mute
+            s.status_msg = "Track ${ti + 1} ${if s.banks[bi].tracks[ti].mute { "MUTED" } else { "ACTIVE" }}"
+        },
+        "s" => {
+            s.banks[bi].tracks[ti].solo = !s.banks[bi].tracks[ti].solo
+            s.status_msg = "Track ${ti + 1} ${if s.banks[bi].tracks[ti].solo { "SOLO" } else { "UNSOLO" }}"
+        },
+        "<" => {
+            let nl = clamp_i64(s.banks[bi].tracks[ti].length - 1, 1, MAX_STEPS)
+            s.banks[bi].tracks[ti].length = nl
+            s.dirty = true
+            s.status_msg = "Track ${ti + 1} length -> ${nl} steps"
+        },
+        ">" => {
+            let nl = clamp_i64(s.banks[bi].tracks[ti].length + 1, 1, MAX_STEPS)
+            s.banks[bi].tracks[ti].length = nl
+            s.dirty = true
+            s.status_msg = "Track ${ti + 1} length -> ${nl} steps"
+        },
+        "Tab" => {
+            s.page = if s.page == 0 { 1 } else { 0 }
+            s.cursor_step = (s.cursor_step % PAGE_STEPS) + s.page * PAGE_STEPS
+            s.status_msg = if s.page == 0 { "Page 1 (01–16)" } else { "Page 2 (17–32)" }
+        },
+        "e" => {
+            let cur_len = s.banks[bi].tracks[ti].length
+            let next_hits = if s.banks[bi].tracks[ti].euclid_hits >= cur_len { 0 } else { s.banks[bi].tracks[ti].euclid_hits + 1 }
+            apply_euclidean(mut s.banks[bi].tracks[ti], next_hits)
+            s.dirty = true
+            s.status_msg = "Track ${ti + 1} Euclidean E(${next_hits}, ${cur_len})"
+        },
+        "E" => {
+            rotate_track_steps(mut s.banks[bi].tracks[ti])
+            s.dirty = true
+            s.status_msg = "Rotated track ${ti + 1} steps +1"
+        },
+        "f" => {
+            s.param_focus = param_focus_next(s.param_focus)
+            sync_tab_to_param(mut s)
+        },
+        "F" => {
+            s.param_focus = param_focus_prev(s.param_focus)
+            sync_tab_to_param(mut s)
+        },
+        "+" | "=" => adjust_focused_param(mut s, 1),
+        "-" | "_" => adjust_focused_param(mut s, -1),
+        "[" => {
+            s.banks[bi].bpm = clamp_i64(s.banks[bi].bpm - 1, 40, 240)
+            s.status_msg = "Tempo ${s.banks[bi].bpm} BPM"
+        },
+        "]" => {
+            s.banks[bi].bpm = clamp_i64(s.banks[bi].bpm + 1, 40, 240)
+            s.status_msg = "Tempo ${s.banks[bi].bpm} BPM"
+        },
+        "{" => {
+            s.banks[bi].bpm = clamp_i64(s.banks[bi].bpm - 5, 40, 240)
+            s.status_msg = "Tempo ${s.banks[bi].bpm} BPM"
+        },
+        "}" => {
+            s.banks[bi].bpm = clamp_i64(s.banks[bi].bpm + 5, 40, 240)
+            s.status_msg = "Tempo ${s.banks[bi].bpm} BPM"
+        },
+        "," => {
+            s.banks[bi].swing = clamp_i64(s.banks[bi].swing - 2, 50, 75)
+            s.status_msg = "Swing ${s.banks[bi].swing}%"
+        },
+        "." => {
+            s.banks[bi].swing = clamp_i64(s.banks[bi].swing + 2, 50, 75)
+            s.status_msg = "Swing ${s.banks[bi].swing}%"
+        },
+        "A" => { s.active_bank = 0; s.status_msg = "Bank A · House (${s.banks[0].bpm} BPM)" },
+        "B" => { s.active_bank = 1; s.status_msg = "Bank B · Breakbeat (${s.banks[1].bpm} BPM)" },
+        "C" => { s.active_bank = 2; s.status_msg = "Bank C · Polyrhythm 16/12/9/7 (${s.banks[2].bpm} BPM)" },
+        "D" => { s.active_bank = 3; s.status_msg = "Bank D · Init (${s.banks[3].bpm} BPM)" },
+        "R" => {
+            s.playhead_step = 0
+            s.playhead_frac = 0
+            s.play_accum_ms = 0
+            s.status_msg = "Clock reset to Bar 01 · Step 01"
+        },
+        "c" => {
+            let idx: u64 = 0
+            while idx < s.banks[bi].tracks[ti].steps.len() {
+                s.banks[bi].tracks[ti].steps[idx].active = false
+                idx = idx + 1
+            }
+            s.dirty = true
+            s.status_msg = "Cleared track ${ti + 1}"
+        },
+        "w" => {
+            s.dirty = false
+            s.status_msg = "Saved ${s.file_name} (UI mock — wire codec.encode in backend phase)"
+        },
+        "b" => {
+            s.status_msg = "Bounce 4-bar FLAC queued (UI mock — wire bounce.to_flac in backend phase)"
+        },
+        "?" => {
+            s.show_help = !s.show_help
+        },
+        "q" => {
+            return true
+        },
+        _ => (),
+    }
+    false
+}
+
+/// Help overlay table rows for the `?` keyboard shortcuts sheet.
+pub fn shortcut_help_rows() -> Vec<Vec<str>> {
+    [
+        ["Space", "Play / Stop transport"],
+        ["h / j / k / l · Arrows", "Move step / track cursor"],
+        ["x / Enter · Click / Drag", "Toggle or paint steps across grid"],
+        ["g · SEQ / WAVE", "Switch Sequencer Grid ↔ Audacity Waveform Timeline"],
+        ["z / Z · Zoom -/+", "Zoom timeline (enables horizontal trackpad scroll)"],
+        ["Ruler Click · Shift+Drag", "Scrub vertical playhead line · Select loop range"],
+        ["v · Shift+Click Pad", "Cycle step velocity (Normal / Accent / Ghost)"],
+        ["S / r / 0", "303 Slide / Ratchet 1x..4x / Clear step p-locks"],
+        ["t · Click SND/FX/BUS", "Cycle Track Sound, FX Sends, Master Bus panels"],
+        ["f / F · +/- · Drag Fader", "Focus & scrub parameter faders"],
+        ["( / ) / \\", "Live DJ LPF/HPF filter sweep / Snap flat"],
+        ["1–8 / m / s", "Quick mute / Mute / Solo track"],
+        ["< / > · Tab", "Track polyrhythm length (1..32) / Page P1–P2"],
+        ["e / E", "Euclidean rhythm / Rotate track hits"],
+        ["V / L", "Swap synth voice / Open fuzzy .flac sample browser"],
+        ["[ ] / { } · , / .", "Tempo ±1 (±5) BPM · Swing ±2%"],
+        ["A / B / C / D · R / c", "Switch bank · Reset playhead · Clear track"],
+        ["? / Esc / q", "Toggle help · Dismiss modal / selection · Quit"],
+    ]
+}

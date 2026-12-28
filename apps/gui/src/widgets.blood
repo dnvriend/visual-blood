@@ -36,6 +36,7 @@ pub fn kind_symbol(kind: str) -> str {
         "TMenuButton" => "ellipsis.circle",
         "TPopover" => "bubble.left.and.bubble.right",
         "TDropZone" => "arrow.down.doc",
+        "TFrame" => "rectangle.on.rectangle.angled",
         "TOutlineList" => "list.bullet.indent",
         "TEmptyState" => "tray",
         "TImage" => "photo",
@@ -76,6 +77,14 @@ pub fn kind_symbol(kind: str) -> str {
         "TArchive" => "archivebox.fill",
         "TPrinter" => "printer.fill",
         "TFormBuilder" => "list.clipboard.fill",
+        "TChatView" => "bubble.left.and.text.bubble.right.fill",
+        "TTransportBar" => "play.rectangle.fill",
+        "TAudioTimeline" => "waveform.and.magnifyingglass",
+        "TStereoMeterScope" => "waveform.path.ecg.rectangle",
+        "TParamFaderDeck" => "slider.horizontal.below.rectangle",
+        "TKeyHintBar" => "command.square.fill",
+        "TTaktWorkbench" => "music.note.house.fill",
+        "TAudioEngine" => "hifispeaker.2.fill",
         "TDataFrame" => "chart.bar.xaxis",
         "TMailer" => "envelope.fill",
         "TAuthProvider" => "person.badge.key.fill",
@@ -316,6 +325,14 @@ pub fn object_inspector_pane(s: IdeState) -> blood_swift_kit.Node {
                 if filter_q.is_empty() || "Parent".contains(filter_q) {
                     rows.push(prop_row("Parent", blood_swift_kit.text_field("Container ID", c.parent, "parent")))
                 }
+                if c.kind == "TChatView" {
+                    if filter_q.is_empty() || "Enter".contains(filter_q) || "Submit".contains(filter_q) {
+                        rows.push(prop_row("Enter=Send", blood_swift_kit.toggle("Enter submits prompt", c.enter_to_submit, "chat_enter_to_submit")))
+                    }
+                    if filter_q.is_empty() || "Scroll".contains(filter_q) || "Auto".contains(filter_q) {
+                        rows.push(prop_row("AutoScroll", blood_swift_kit.toggle("Auto-scroll to latest", c.auto_scroll, "chat_auto_scroll")))
+                    }
+                }
                 rows.push(blood_swift_kit.disclosure_group("Geometry", true, [
                     prop_row("Left", blood_swift_kit.text_field("X", "${c.x}", "coord_x")),
                     prop_row("Top", blood_swift_kit.text_field("Y", "${c.y}", "coord_y")),
@@ -331,6 +348,20 @@ pub fn object_inspector_pane(s: IdeState) -> blood_swift_kit.Node {
                     blood_swift_kit.text_field("handler", c.on_change, "on_change"),
                     blood_swift_kit.button("…", "jump_handler", "on_change"),
                 ])))
+                if c.kind == "TChatView" {
+                    rows.push(prop_row("OnSubmit", blood_swift_kit.hstack(4.0, 0.0, [
+                        blood_swift_kit.text_field("handler(prompt)", c.on_submit, "on_submit"),
+                        blood_swift_kit.button("…", "jump_handler", "on_submit"),
+                    ])))
+                    rows.push(prop_row("OnToken", blood_swift_kit.hstack(4.0, 0.0, [
+                        blood_swift_kit.text_field("handler(delta)", c.on_stream_token, "on_stream_token"),
+                        blood_swift_kit.button("…", "jump_handler", "on_stream_token"),
+                    ])))
+                    rows.push(prop_row("OnComplete", blood_swift_kit.hstack(4.0, 0.0, [
+                        blood_swift_kit.text_field("handler(reply)", c.on_stream_complete, "on_stream_complete"),
+                        blood_swift_kit.button("…", "jump_handler", "on_stream_complete"),
+                    ])))
+                }
             }
         },
         .None => {
@@ -539,6 +570,7 @@ pub fn object_inspector_pane(s: IdeState) -> blood_swift_kit.Node {
                     rows.push(prop_row("Width", blood_swift_kit.text_field("Width", "${form.width}", "form_width")))
                     rows.push(prop_row("Height", blood_swift_kit.text_field("Height", "${form.height}", "form_height")))
                     rows.push(prop_row("Grid", blood_swift_kit.text_field("Grid px", "${form.grid_size}", "form_grid")))
+                    rows.push(prop_row("Frame", blood_swift_kit.checkbox("Reusable TFrame", form.is_frame, "form_is_frame")))
                 },
             }
         },
@@ -584,9 +616,11 @@ pub fn project_manager_pane(s: IdeState) -> blood_swift_kit.Node {
             rows.push(blood_swift_kit.icon_row(s.project.name, "folder.fill", "orange", 8.0, false, s.project_path, "mode", "Welcome"))
             rows.push(blood_swift_kit.icon_row("${s.project.name}.app", "app.fill", "blue", 20.0, false, "Build application", "build_unit", ""))
             for f in s.project.forms {
-                let tag = if f.id == main_id { " (Main)" } else { "" }
+                let tag = if f.is_frame { " (Frame)" } else if f.id == main_id { " (Main)" } else { "" }
+                let f_icon = if f.is_frame { "rectangle.on.rectangle.angled" } else { "macwindow" }
+                let f_tint = if f.is_frame { "purple" } else if f.id == main_id { "orange" } else { "blue" }
                 rows.push(blood_swift_kit.icon_row("${f.id}_unit.blood", "doc.text", "purple", 34.0, f.id == form.id && s.mode == .Code, "Open unit code", "select_form_code", f.id))
-                rows.push(blood_swift_kit.icon_row("${f.id}${tag}", "macwindow", if f.id == main_id { "orange" } else { "blue" }, 46.0, f.id == form.id && s.mode == .Design, "Open form designer", "select_form", f.id))
+                rows.push(blood_swift_kit.icon_row("${f.id}${tag}", f_icon, f_tint, 46.0, f.id == form.id && s.mode == .Design, "Open form designer", "select_form", f.id))
             }
         },
         .Model => {
@@ -641,8 +675,32 @@ pub fn project_manager_pane(s: IdeState) -> blood_swift_kit.Node {
 pub fn tool_palette_pane(s: IdeState) -> blood_swift_kit.Node {
     let all = visual_blood_core.default_palette()
     let q = s.palette_filter.trim()
-    let cats: Vec<str> = ["Standard", "Choices", "Values", "Display", "Layout", "macOS", "Business", "Data", "AWS", "Web/MCP", "Auth", "Observability", "EnterpriseAI"]
+    let cats: Vec<str> = ["Standard", "Choices", "Values", "Display", "Layout", "Audio", "macOS", "Business", "Data", "AWS", "Web/MCP", "Auth", "Observability", "EnterpriseAI"]
     let sections: Vec<blood_swift_kit.Node> = []
+
+    // Dynamic "Project Frames" section: every Form marked `is_frame: true` becomes a draggable custom composite component!
+    let frame_rows: Vec<blood_swift_kit.Node> = []
+    for f in s.project.forms {
+        if f.is_frame {
+            let matches = q.is_empty() || f.id.contains(q) || f.title.contains(q) || "Frame".contains(q)
+            if matches {
+                frame_rows.push(blood_swift_kit.icon_row(
+                    "${f.id} (TFrame)",
+                    "rectangle.on.rectangle.angled",
+                    "purple",
+                    14.0,
+                    false,
+                    "Drop visual composite frame ${f.id} (${f.components.len()} components)",
+                    "add",
+                    "Frame:${f.id}"
+                ))
+            }
+        }
+    }
+    if !frame_rows.is_empty() {
+        sections.push(blood_swift_kit.disclosure_group("Project Frames", true, frame_rows))
+    }
+
     for cat in cats {
         let cat_rows: Vec<blood_swift_kit.Node> = []
         for item in all {
@@ -664,7 +722,7 @@ pub fn tool_palette_pane(s: IdeState) -> blood_swift_kit.Node {
             }
         }
         if !cat_rows.is_empty() {
-            let expanded = !q.is_empty() || cat == "Standard" || cat == "Business" || cat == "Data" || cat == "macOS"
+            let expanded = !q.is_empty() || cat == "Standard" || cat == "Audio" || cat == "Business" || cat == "Data" || cat == "macOS"
             sections.push(blood_swift_kit.disclosure_group(cat, expanded, cat_rows))
         }
     }

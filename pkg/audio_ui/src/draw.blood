@@ -1,0 +1,198 @@
+namespace visual_blood_audio_ui
+
+// Dark hardware studio color palette (Takt + Audacity aesthetic).
+pub const COL_BG: str = "#11151C"
+pub const COL_SURFACE: str = "#181E28"
+pub const COL_SURFACE_ALT: str = "#1E2633"
+pub const COL_BORDER: str = "#2A3444"
+pub const COL_DIM: str = "#5A6577"
+pub const COL_MUTED: str = "#8C98AB"
+pub const COL_TEXT: str = "#E6EDF3"
+pub const COL_WHITE: str = "#F8FAFC"
+pub const COL_AMBER: str = "#F59E0B"
+pub const COL_AMBER_DARK: str = "#78490A"
+pub const COL_RED: str = "#EF4444"
+pub const COL_CYAN: str = "#38BDF8"
+pub const COL_GREEN: str = "#10B981"
+pub const COL_PAD_OFF: str = "#252E3D"
+pub const COL_PAD_OFF_BEAT: str = "#2D3748"
+pub const COL_PAD_OOB: str = "#141922"
+pub const COL_SLIDER_BG: str = "#283244"
+
+/// Zero-dependency JSON builder for `blood_swift_kit.draw_view` commands.
+pub struct DrawBuf {
+    pub raw: str = "["
+    pub count: i64 = 0
+}
+
+pub fn draw_buf_new() -> DrawBuf {
+    DrawBuf { raw: "[", count: 0 }
+}
+
+priv fn push_cmd(mut b: DrawBuf, entry: str) {
+    if b.count > 0 {
+        b.raw.push(",")
+    }
+    b.raw.push(entry)
+    b.count = b.count + 1
+}
+
+pub fn draw_buf_finish(b: DrawBuf) -> str {
+    "${b.raw}]"
+}
+
+priv fn esc_json(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 4)
+    let bs = std.bytes.of_str(s)
+    let i: u64 = 0
+    while i < bs.len() {
+        let c = bs[i]
+        if c == 34u8 {
+            out.push_byte(92u8)
+            out.push_byte(34u8)
+        } else if c == 92u8 {
+            out.push_byte(92u8)
+            out.push_byte(92u8)
+        } else if c == 10u8 || c == 13u8 {
+            out.push_byte(32u8)
+        } else {
+            out.push_byte(c)
+        }
+        i = i + 1
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => s.clone() }
+}
+
+pub fn draw_rect(mut b: DrawBuf, x: i64, y: i64, w: i64, h: i64, color: str) {
+    push_cmd(mut b, "{\"op\":\"rect\",\"x\":${x},\"y\":${y},\"w\":${w},\"h\":${h},\"color\":\"${color}\"}")
+}
+
+pub fn draw_rect_alpha(mut b: DrawBuf, x: i64, y: i64, w: i64, h: i64, color: str, alpha_pct: i64) {
+    let a = clamp_i64(alpha_pct, 0, 100)
+    let whole = a / 100
+    let frac = a % 100
+    let frac_s = if frac < 10 { "0${frac}" } else { "${frac}" }
+    push_cmd(mut b, "{\"op\":\"rect\",\"x\":${x},\"y\":${y},\"w\":${w},\"h\":${h},\"color\":\"${color}\",\"alpha\":${whole}.${frac_s}}")
+}
+
+pub fn draw_rrect(mut b: DrawBuf, x: i64, y: i64, w: i64, h: i64, r: i64, color: str) {
+    push_cmd(mut b, "{\"op\":\"rrect\",\"x\":${x},\"y\":${y},\"w\":${w},\"h\":${h},\"r\":${r},\"color\":\"${color}\"}")
+}
+
+pub fn draw_rrect_stroke(mut b: DrawBuf, x: i64, y: i64, w: i64, h: i64, r: i64, color: str, lw: i64) {
+    push_cmd(mut b, "{\"op\":\"rrect\",\"x\":${x},\"y\":${y},\"w\":${w},\"h\":${h},\"r\":${r},\"color\":\"${color}\",\"stroke\":true,\"line_width\":${lw}}")
+}
+
+pub fn draw_line(mut b: DrawBuf, x1: i64, y1: i64, x2: i64, y2: i64, color: str, lw: i64) {
+    push_cmd(mut b, "{\"op\":\"line\",\"x\":${x1},\"y\":${y1},\"x2\":${x2},\"y2\":${y2},\"color\":\"${color}\",\"line_width\":${lw}}")
+}
+
+priv fn draw_text_styled(mut b: DrawBuf, x: i64, y: i64, w: i64, h: i64, align: str, text: str, color: str, size: i64, bold: bool, mono: bool) {
+    let eb = if bold { "true" } else { "false" }
+    let em = if mono { "true" } else { "false" }
+    if align == "center" {
+        push_cmd(mut b, "{\"op\":\"text\",\"x\":${x},\"y\":${y},\"w\":${w},\"h\":${h},\"align\":\"center\",\"text\":\"${esc_json(text)}\",\"color\":\"${color}\",\"size\":${size},\"bold\":${eb},\"mono\":${em}}")
+    } else if align == "trailing" {
+        push_cmd(mut b, "{\"op\":\"text\",\"x\":${x},\"y\":${y},\"w\":${w},\"align\":\"trailing\",\"text\":\"${esc_json(text)}\",\"color\":\"${color}\",\"size\":${size},\"bold\":${eb},\"mono\":${em}}")
+    } else {
+        push_cmd(mut b, "{\"op\":\"text\",\"x\":${x},\"y\":${y},\"text\":\"${esc_json(text)}\",\"color\":\"${color}\",\"size\":${size},\"bold\":${eb},\"mono\":${em}}")
+    }
+}
+
+pub fn draw_text(mut b: DrawBuf, x: i64, y: i64, text: str, color: str, size: i64, bold: bool) {
+    draw_text_styled(mut b, x, y, 0, 0, "leading", text, color, size, bold, true)
+}
+
+pub fn draw_text_center(mut b: DrawBuf, x: i64, y: i64, w: i64, h: i64, text: str, color: str, size: i64, bold: bool) {
+    draw_text_styled(mut b, x, y, w, h, "center", text, color, size, bold, true)
+}
+
+pub fn draw_text_right(mut b: DrawBuf, x: i64, y: i64, w: i64, text: str, color: str, size: i64, bold: bool) {
+    draw_text_styled(mut b, x, y, w, 0, "trailing", text, color, size, bold, true)
+}
+
+priv fn format_milli(v: i64) -> str {
+    let neg = v < 0
+    let a = if neg { -v } else { v }
+    let whole = a / 1000
+    let rem = a % 1000
+    let pad = if rem < 10 { "00${rem}" } else if rem < 100 { "0${rem}" } else { "${rem}" }
+    if neg { "-${whole}.${pad}" } else { "${whole}.${pad}" }
+}
+
+priv fn format_milli_array(samples: Vec<i64>) -> str {
+    let arr = "["
+    let i: u64 = 0
+    while i < samples.len() {
+        if i > 0 { arr.push(",") }
+        arr.push(format_milli(samples[i]))
+        i = i + 1
+    }
+    arr.push("]")
+    arr
+}
+
+/// Emit Audacity-style symmetric peak waveform (`samples` in `-1000..=1000`).
+pub fn draw_wave_milli(mut b: DrawBuf, x: i64, y: i64, w: i64, h: i64, color: str, samples: Vec<i64>) {
+    let arr = format_milli_array(samples)
+    push_cmd(mut b, "{\"op\":\"wave\",\"x\":${x},\"y\":${y},\"w\":${w},\"h\":${h},\"color\":\"${color}\",\"samples\":${arr}}")
+}
+
+/// Emit oscilloscope / automation polyline (`samples` in `-1000..=1000`).
+pub fn draw_polyline_milli(mut b: DrawBuf, x: i64, y: i64, w: i64, h: i64, color: str, lw: i64, samples: Vec<i64>) {
+    let arr = format_milli_array(samples)
+    push_cmd(mut b, "{\"op\":\"polyline\",\"x\":${x},\"y\":${y},\"w\":${w},\"h\":${h},\"color\":\"${color}\",\"line_width\":${lw},\"samples\":${arr}}")
+}
+
+pub fn clamp_i64(v: i64, lo: i64, hi: i64) -> i64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+/// Crisp vector 7-segment digit (`0`..`9`) matching Takt's iconic hardware BPM display.
+pub fn draw_seven_seg_digit(mut b: DrawBuf, x: i64, y: i64, w: i64, h: i64, digit: i64, color: str) {
+    let t: i64 = 4
+    let half = h / 2
+    let mask: i64 = match digit {
+        0 => 63,
+        1 => 6,
+        2 => 91,
+        3 => 79,
+        4 => 102,
+        5 => 109,
+        6 => 125,
+        7 => 7,
+        8 => 127,
+        9 => 111,
+        _ => 0,
+    }
+    // Segments: bit0=top, 1=tr, 2=br, 3=bot, 4=bl, 5=tl, 6=mid
+    if (mask & 1) != 0 { draw_rrect(mut b, x + 2, y, w - 4, t, 1, color) }
+    if (mask & 2) != 0 { draw_rrect(mut b, x + w - t, y + 2, t, half - 3, 1, color) }
+    if (mask & 4) != 0 { draw_rrect(mut b, x + w - t, y + half + 1, t, h - half - 3, 1, color) }
+    if (mask & 8) != 0 { draw_rrect(mut b, x + 2, y + h - t, w - 4, t, 1, color) }
+    if (mask & 16) != 0 { draw_rrect(mut b, x, y + half + 1, t, h - half - 3, 1, color) }
+    if (mask & 32) != 0 { draw_rrect(mut b, x, y + 2, t, half - 3, 1, color) }
+    if (mask & 64) != 0 { draw_rrect(mut b, x + 2, y + half - 2, w - 4, t, 1, color) }
+}
+
+pub fn draw_seven_seg_bpm(mut b: DrawBuf, x: i64, y: i64, bpm: i64, color: str) {
+    let v = clamp_i64(bpm, 0, 999)
+    let d0 = (v / 100) % 10
+    let d1 = (v / 10) % 10
+    let d2 = v % 10
+    if d0 > 0 {
+        draw_seven_seg_digit(mut b, x, y, 20, 34, d0, color)
+    }
+    draw_seven_seg_digit(mut b, x + 25, y, 20, 34, d1, color)
+    draw_seven_seg_digit(mut b, x + 50, y, 20, 34, d2, color)
+}
+
+pub fn parse_xy(val: str) -> (i64, i64) {
+    let parts = val.split(":")
+    if parts.len() < 2 {
+        return (0, 0)
+    }
+    let x = try { std.text.parse_i64(parts[0].trim())? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+    let y = try { std.text.parse_i64(parts[1].trim())? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+    (x, y)
+}

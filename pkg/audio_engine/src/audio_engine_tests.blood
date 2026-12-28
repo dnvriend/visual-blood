@@ -1,0 +1,79 @@
+namespace visual_blood_audio_engine
+
+test "StudioState converts to DSP Pattern, renders non-silent audio, and round-trips TOML & FLAC" {
+    let s = visual_blood_audio_ui.default_studio_state()
+    let pat = active_pattern_of(s)
+    assert pat.bpm == 124
+    assert pat.swing == 55
+    assert pat.tracks[0].steps[0].active
+
+    // Render 4 blocks of real 10-voice synth audio and verify non-zero energy
+    let eng = Engine.new(pat, 0x1234_5678)
+    eng.set_playing(true)
+    let block: [f32; 512] = [0.0; 512]
+    let peak: f64 = 0.0
+    for _ in 0..8 {
+        eng.render_block(mut block)
+        for smp in block {
+            let a = std.f64.abs(smp.to_f64())
+            if a > peak { peak = a }
+        }
+    }
+    assert peak > 0.05
+
+    // TOML encode & decode round-trip
+    let toml_text = encode_studio_toml(s)
+    assert toml_text.contains("bpm = 124")
+    let decoded = decode(toml_text)?
+    assert decoded.banks[0].bpm == 124
+    assert decoded.banks[2].bpm == 118
+
+    // Lossless 16-bit 44.1 kHz stereo FLAC bounce + decode verification
+    let flac_bytes = bounce_state_to_flac_bytes(s, 1)?
+    assert flac_bytes.len() > 256
+    assert flac_bytes[0] == 102u8 // 'f'
+    assert flac_bytes[1] == 76u8  // 'L'
+    assert flac_bytes[2] == 97u8  // 'a'
+    assert flac_bytes[3] == 67u8  // 'C'
+    let sd = decode_flac(flac_bytes.view_of())?
+    assert sd.sample_rate == SAMPLE_RATE
+    assert sd.samples_l.len() > 44100
+}
+
+test "Audio worker runs on PoolTasks with AudioOut.Null and publishes live telemetry" {
+    provide { AudioOut.Null, std.tasks.PoolTasks } {
+        let s = visual_blood_audio_ui.default_studio_state()
+        let initial = active_pattern_of(s)
+        let cmd_ch = std.sync.Channel.new<AudioCmd>(32)
+        let cmd_sink = cmd_ch.sink()
+        let transport_atom = std.sync.Shared.new_atomic<u64>(0)
+        let meter_atom = std.sync.Shared.new_atomic<u64>(0)
+        let scope_shared = std.sync.Shared.new_mutex<ScopeSnapshot>(ScopeSnapshot {})
+        let audio_ready = std.sync.Shared.new_atomic<u64>(0)
+
+        scope {
+            let t = fork {
+                let ta = transport_atom.share()
+                let ma = meter_atom.share()
+                let ss = scope_shared.share()
+                let ar = audio_ready.share()
+                run_audio_worker(initial, cmd_ch, move ta, move ma, move ss, move ar)
+            }
+            let _ = cmd_sink.send(AudioCmd.SetPlaying { playing: true })
+            let _ = cmd_sink.send(AudioCmd.PreviewTrack { track: 0u8 })
+            try { std.tasks.sleep(std.time.millis(60))? } catch { std.tasks.Cancelled { .. } => () }
+            assert atomic_load(audio_ready) == 1
+            let changed = pull_audio_telemetry(mut s, transport_atom, meter_atom, scope_shared)
+            assert changed
+            assert s.scope.len() == 64
+            let _ = cmd_sink.send(AudioCmd.Stop)
+            std.tasks.Task.join_ok(move t)
+        }
+        std.sync.Sink.release(move cmd_sink)
+        std.sync.Channel.release(move cmd_ch)
+        std.sync.Shared.release_atomic(move transport_atom)
+        std.sync.Shared.release_atomic(move meter_atom)
+        std.sync.Shared.release_mutex(move scope_shared)
+        std.sync.Shared.release_atomic(move audio_ready)
+    }
+}

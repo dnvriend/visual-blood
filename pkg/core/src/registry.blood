@@ -649,7 +649,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_target: "anthropic.claude-3-5-sonnet-20241022-v2:0",
         default_query: "region=eu-central-1;max_tokens=1024",
         default_transport: "bedrock",
-        helpers: ["aws_bedrock_invoke"],
+        helpers: ["aws_bedrock_invoke", "aws_bedrock_converse", "aws_bedrock_converse_stream_cmd"],
     })
     reg.push(ComponentPackage {
         kind: "TAwsIamSts",
@@ -713,7 +713,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_query: "model=gpt-4o-mini;temperature=0.2;max_tokens=1024",
         default_transport: "openai",
         inspector_mode: "llm",
-        helpers: ["llm_complete", "llm_chat_json", "llm_local_gguf"],
+        helpers: ["llm_complete", "llm_chat_json", "llm_local_gguf", "llm_stream_cmd", "chat_extract_stream_delta"],
     })
     reg.push(ComponentPackage {
         kind: "TWebScraper",
@@ -1098,6 +1098,22 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_transport: "strict",
         inspector_mode: "secret_scanner",
         helpers: ["secret_scan_text", "secret_scan_file_table", "secret_is_clean"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TAudioEngine",
+        phase: 3,
+        category: "Audio",
+        label: "Audio Engine",
+        description: "Real-time macOS CoreAudio (AudioToolbox) + 10-voice synth, stereo delay/reverb/DJ filter FX bus, polyrhythmic sequencer, .flac sample loader/bounce & .toml persistence (shared binding for all Audio UI components)",
+        dep_name: "visual_blood_audio_engine",
+        dep_source: ".Workspace",
+        auto_dep: false,
+        required_caps: [".Fs", ".Env", ".Scheduler"],
+        default_target: "groove.toml",
+        default_query: ".",
+        default_transport: "coreaudio",
+        inspector_mode: "audio_engine",
+        helpers: ["visual_blood_audio_engine.push_studio_to_audio", "visual_blood_audio_engine.pull_audio_telemetry", "visual_blood_audio_engine.save_studio_toml", "visual_blood_audio_engine.bounce_studio_flac", "visual_blood_audio_engine.scan_flac_dir"],
     })
 
     reg

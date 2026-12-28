@@ -1,0 +1,72 @@
+namespace visual_blood_audio_ui
+
+pub const METER_W: i64 = 1080
+pub const METER_H: i64 = 84
+
+fn draw_vu_channel(mut b: DrawBuf, label: str, y: i64, peak: i64, hold: i64) {
+    draw_text(mut b, 12, y + 6, label, COL_MUTED, 11, true)
+    let segs: i64 = 38
+    let seg_w: i64 = 10
+    let gap: i64 = 3
+    let start_x: i64 = 32
+    let lit = (clamp_i64(peak, 0, 1000) * segs) / 1000
+    let hold_idx = (clamp_i64(hold, 0, 1000) * segs) / 1000
+
+    let i: i64 = 0
+    while i < segs {
+        let sx = start_x + i * (seg_w + gap)
+        let seg_col = if i >= 33 {
+            COL_RED
+        } else if i >= 26 {
+            COL_AMBER
+        } else {
+            COL_GREEN
+        }
+        if i < lit || (hold_idx > 0 && i == hold_idx - 1) {
+            draw_rrect(mut b, sx, y + 3, seg_w, 17, 2, seg_col)
+        } else {
+            draw_rrect(mut b, sx, y + 3, seg_w, 17, 2, COL_SURFACE_ALT)
+        }
+        i = i + 1
+    }
+}
+
+/// Custom Component #3 (`TStereoMeterScope`):
+/// Dual segmented stereo VU peak meter with peak-hold ticks + 64-sample live CRT oscilloscope.
+pub fn render_meter_scope_cmds(s: StudioState) -> str {
+    let b = draw_buf_new()
+    draw_rect(mut b, 0, 0, METER_W, METER_H, COL_BG)
+    draw_line(mut b, 0, 0, METER_W, 0, COL_BORDER, 1)
+    draw_line(mut b, 0, METER_H - 1, METER_W, METER_H - 1, COL_BORDER, 1)
+
+    // Left: Stereo VU Peak Meters (x: 0..536)
+    draw_text(mut b, 12, 6, "OUTPUT", COL_TEXT, 10, true)
+    draw_text_right(mut b, 340, 6, 184, "STEREO PEAK", COL_MUTED, 10, true)
+    draw_vu_channel(mut b, "L", 24, s.peak_l, s.hold_l)
+    draw_vu_channel(mut b, "R", 50, s.peak_r, s.hold_r)
+
+    // Divider
+    draw_line(mut b, 538, 6, 538, METER_H - 6, COL_BORDER, 1)
+
+    // Right: 64-sample Oscilloscope (x: 548..1072)
+    let ox: i64 = 548
+    let oy: i64 = 8
+    let ow: i64 = 522
+    let oh: i64 = 68
+    draw_rrect(mut b, ox, oy, ow, oh, 4, COL_SURFACE)
+    draw_rrect_stroke(mut b, ox, oy, ow, oh, 4, COL_BORDER, 1)
+    // CRT graticule
+    draw_line(mut b, ox + 4, oy + oh / 2, ox + ow - 4, oy + oh / 2, COL_SURFACE_ALT, 1)
+    let gx: i64 = 1
+    while gx < 8 {
+        let lx = ox + (ow * gx) / 8
+        draw_line(mut b, lx, oy + 4, lx, oy + oh - 4, COL_SURFACE_ALT, 1)
+        gx = gx + 1
+    }
+    if s.scope.len() >= 2 {
+        draw_polyline_milli(mut b, ox + 6, oy + 4, ow - 12, oh - 8, COL_CYAN, 2, s.scope)
+    }
+    draw_text(mut b, ox + 8, oy + 4, "SCOPE · 64 SMP", COL_DIM, 9, true)
+
+    draw_buf_finish(b)
+}

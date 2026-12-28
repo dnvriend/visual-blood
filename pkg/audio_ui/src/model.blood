@@ -1,0 +1,573 @@
+namespace visual_blood_audio_ui
+
+pub const NUM_TRACKS: i64 = 8
+pub const MAX_STEPS: i64 = 32
+pub const PAGE_STEPS: i64 = 16
+pub const NUM_BANKS: i64 = 4
+pub const SCOPE_LEN: i64 = 64
+
+@derive(Copy, Eq)
+pub enum ViewMode {
+    Sequencer
+    Waveform
+}
+
+@derive(Copy, Eq)
+pub enum LeftTab {
+    Sound
+    Sends
+    Master
+}
+
+@derive(Copy, Eq)
+pub enum VoiceKind {
+    Kick
+    Snare
+    Clap
+    ClosedHat
+    OpenHat
+    LowTom
+    Rim
+    Bass
+    Cowbell
+    Chord
+    Sample
+}
+
+@derive(Copy, Eq)
+pub enum ParamFocus {
+    TrackVol
+    TrackTune
+    TrackDecay
+    TrackTone
+    TrackPan
+    TrackDelay
+    TrackReverb
+    FxDelayDiv
+    FxDelayFeedback
+    FxReverbSize
+    FxFilter
+    FxDrive
+    FxCrush
+    StepPitch
+    StepDecay
+    StepProb
+    StepRatchet
+}
+
+@derive(Copy, Eq)
+pub struct StepState {
+    pub active: bool = false
+    pub vel: i64 = 96
+    pub pitch: i64 = 0
+    pub decay: i64 = 0
+    pub prob: i64 = 100
+    pub ratchet: i64 = 1
+    pub slide: bool = false
+}
+
+@derive(Eq)
+pub struct TrackState {
+    pub voice: VoiceKind = VoiceKind.Kick
+    pub sample_name: str = ""
+    pub mute: bool = false
+    pub solo: bool = false
+    pub length: i64 = 16
+    pub vol: i64 = 82
+    pub tune: i64 = 0
+    pub decay: i64 = 52
+    pub tone: i64 = 50
+    pub pan: i64 = 0
+    pub delay_send: i64 = 12
+    pub reverb_send: i64 = 8
+    pub euclid_hits: i64 = 0
+    pub steps: Vec<StepState> = []
+}
+
+@derive(Eq)
+pub struct BankState {
+    pub name: str = "A"
+    pub bpm: i64 = 124
+    pub swing: i64 = 55
+    pub delay_div: i64 = 3
+    pub delay_feedback: i64 = 42
+    pub reverb_size: i64 = 54
+    pub filter: i64 = 0
+    pub drive: i64 = 18
+    pub crush: i64 = 0
+    pub tracks: Vec<TrackState> = []
+}
+
+@derive(Eq)
+pub struct StudioState {
+    pub banks: Vec<BankState> = []
+    pub active_bank: i64 = 0
+    pub cursor_track: i64 = 0
+    pub cursor_step: i64 = 0
+    pub page: i64 = 0
+    pub view_mode: ViewMode = ViewMode.Sequencer
+    pub left_tab: LeftTab = LeftTab.Sound
+    pub param_focus: ParamFocus = ParamFocus.StepPitch
+    pub playing: bool = false
+    pub playhead_step: i64 = 0
+    pub playhead_frac: i64 = 0
+    pub play_accum_ms: i64 = 0
+    pub zoom_pct: i64 = 100
+    pub sel_start_step: i64 = -1
+    pub sel_end_step: i64 = -1
+    pub drag_paint_active: bool = false
+    pub drag_paint_target: bool = true
+    pub drag_fader_idx: i64 = -1
+    pub drag_fader_side: i64 = 0
+    pub peak_l: i64 = 0
+    pub peak_r: i64 = 0
+    pub hold_l: i64 = 0
+    pub hold_r: i64 = 0
+    pub scope: Vec<i64> = []
+    pub show_help: bool = false
+    pub show_picker: bool = false
+    pub picker_query: str = ""
+    pub picker_files: Vec<str> = []
+    pub picker_cursor: i64 = 0
+    pub file_name: str = "groove.toml"
+    pub status_msg: str = "Ready · Space play, x step, g wave/seq, t FX/Bus, L samples, ? help"
+    pub dirty: bool = false
+}
+
+pub fn voice_code(v: VoiceKind) -> str {
+    match v {
+        .Kick => "BD",
+        .Snare => "SD",
+        .Clap => "CP",
+        .ClosedHat => "CH",
+        .OpenHat => "OH",
+        .LowTom => "LT",
+        .Rim => "RS",
+        .Bass => "BS",
+        .Cowbell => "CB",
+        .Chord => "CD",
+        .Sample => "SP",
+    }
+}
+
+pub fn voice_full_name(v: VoiceKind) -> str {
+    match v {
+        .Kick => "KICK (BD)",
+        .Snare => "SNARE (SD)",
+        .Clap => "CLAP (CP)",
+        .ClosedHat => "CLOSED HAT (CH)",
+        .OpenHat => "OPEN HAT (OH)",
+        .LowTom => "LOW TOM (LT)",
+        .Rim => "RIMSHOT (RS)",
+        .Bass => "SUB BASS (BS)",
+        .Cowbell => "COWBELL (CB)",
+        .Chord => "CHORD (CD)",
+        .Sample => "SAMPLE (SP)",
+    }
+}
+
+pub fn voice_next(v: VoiceKind) -> VoiceKind {
+    match v {
+        .Kick => .Snare,
+        .Snare => .Clap,
+        .Clap => .ClosedHat,
+        .ClosedHat => .OpenHat,
+        .OpenHat => .LowTom,
+        .LowTom => .Rim,
+        .Rim => .Bass,
+        .Bass => .Cowbell,
+        .Cowbell => .Chord,
+        .Chord => .Kick,
+        .Sample => .Kick,
+    }
+}
+
+pub fn step_has_lock(st: StepState) -> bool {
+    st.pitch != 0 || st.decay != 0 || st.prob != 100 || st.ratchet > 1 || st.slide
+}
+
+fn empty_steps() -> Vec<StepState> {
+    let out: Vec<StepState> = []
+    let i: i64 = 0
+    while i < MAX_STEPS {
+        out.push(StepState {})
+        i = i + 1
+    }
+    out
+}
+
+priv fn new_track(voice: VoiceKind, length: i64, vol: i64, pat: str) -> TrackState {
+    let steps = empty_steps()
+    let bs = std.bytes.of_str(pat)
+    let i: u64 = 0
+    while i < bs.len() && i < MAX_STEPS.to_u64() {
+        let ch = bs[i]
+        if ch == 88u8 {
+            steps[i].active = true
+            steps[i].vel = 122
+        } else if ch == 120u8 {
+            steps[i].active = true
+            steps[i].vel = 96
+        } else if ch == 103u8 {
+            steps[i].active = true
+            steps[i].vel = 58
+        }
+        i = i + 1
+    }
+    TrackState {
+        voice,
+        length,
+        vol,
+        steps,
+    }
+}
+
+fn bank_house() -> BankState {
+    let tracks: Vec<TrackState> = [
+        new_track(.Kick, 16, 88, "X...X...X...X..g"),
+        new_track(.Snare, 16, 82, "....X.......x.g."),
+        new_track(.Clap, 16, 76, "....X.......x..."),
+        new_track(.ClosedHat, 16, 74, "x.x.X.x.x.x.x..g"),
+        new_track(.OpenHat, 16, 68, "..x.......x....."),
+        new_track(.LowTom, 16, 72, "...........g..g."),
+        new_track(.Rim, 16, 66, "...x.....g......"),
+        new_track(.Bass, 16, 84, "g..g..g...g..g.g"),
+    ]
+    tracks[7].steps[10].pitch = 7
+    tracks[7].steps[10].decay = 15
+    tracks[7].steps[10].vel = 108
+    tracks[7].steps[10].slide = true
+    tracks[7].steps[15].slide = true
+    tracks[0].steps[15].pitch = -3
+    BankState {
+        name: "A",
+        bpm: 124,
+        swing: 55,
+        delay_div: 3,
+        delay_feedback: 42,
+        reverb_size: 54,
+        filter: 0,
+        drive: 18,
+        crush: 0,
+        tracks,
+    }
+}
+
+fn bank_breakbeat() -> BankState {
+    let tracks: Vec<TrackState> = [
+        new_track(.Kick, 16, 88, "X..x......X..g.."),
+        new_track(.Snare, 16, 84, "....X..g.g..X..g"),
+        new_track(.Clap, 16, 72, "....x.......x..."),
+        new_track(.ClosedHat, 16, 76, "x.x.x.x.x.x.x.x."),
+        new_track(.OpenHat, 16, 66, "......x.......x."),
+        new_track(.LowTom, 16, 74, ".............x.x"),
+        new_track(.Rim, 16, 70, "..g....x..g....."),
+        new_track(.Bass, 16, 82, "X..x....g.X...g."),
+    ]
+    tracks[7].steps[10].pitch = 5
+    tracks[7].steps[14].slide = true
+    BankState {
+        name: "B",
+        bpm: 132,
+        swing: 58,
+        delay_div: 2,
+        delay_feedback: 36,
+        reverb_size: 40,
+        filter: 0,
+        drive: 24,
+        crush: 8,
+        tracks,
+    }
+}
+
+fn bank_polyrhythm() -> BankState {
+    let tracks: Vec<TrackState> = [
+        new_track(.Kick, 16, 88, "X...x...X...x..."),
+        new_track(.Sample, 16, 80, "....x.......x..."),
+        new_track(.Clap, 12, 74, "..x...x...x."),
+        new_track(.ClosedHat, 12, 76, "X.x.X.xx.x.x"),
+        new_track(.OpenHat, 8, 68, "......x."),
+        new_track(.Chord, 9, 80, "x...g...."),
+        new_track(.Cowbell, 7, 72, ".X..X.x"),
+        new_track(.Bass, 9, 82, "x.g..g.g."),
+    ]
+    tracks[1].sample_name = "909/snare-punch.flac"
+    tracks[5].steps[4].pitch = 5
+    tracks[5].steps[4].vel = 86
+    BankState {
+        name: "C",
+        bpm: 118,
+        swing: 56,
+        delay_div: 3,
+        delay_feedback: 48,
+        reverb_size: 62,
+        filter: -24,
+        drive: 32,
+        crush: 18,
+        tracks,
+    }
+}
+
+fn bank_init() -> BankState {
+    let tracks: Vec<TrackState> = [
+        new_track(.Kick, 16, 82, ""),
+        new_track(.Snare, 16, 82, ""),
+        new_track(.Clap, 16, 82, ""),
+        new_track(.ClosedHat, 16, 76, ""),
+        new_track(.OpenHat, 16, 72, ""),
+        new_track(.LowTom, 16, 76, ""),
+        new_track(.Rim, 16, 72, ""),
+        new_track(.Bass, 16, 82, ""),
+    ]
+    BankState {
+        name: "D",
+        bpm: 120,
+        swing: 50,
+        delay_div: 3,
+        delay_feedback: 30,
+        reverb_size: 40,
+        filter: 0,
+        drive: 0,
+        crush: 0,
+        tracks,
+    }
+}
+
+fn default_sample_catalog() -> Vec<str> {
+    [
+        "808/kick-sub.flac",
+        "808/snare-crisp.flac",
+        "808/clap-tight.flac",
+        "808/hat-closed.flac",
+        "909/kick-punch.flac",
+        "909/snare-punch.flac",
+        "909/hat-open.flac",
+        "acoustic/snare-brush.flac",
+        "breaks/amen-snare-02.flac",
+        "dub/chord-min7.flac",
+        "perc/rim-snare-tight.flac",
+        "lofi/tape-snare-warm.flac",
+    ]
+}
+
+fn initial_scope() -> Vec<i64> {
+    let sc: Vec<i64> = []
+    let i: i64 = 0
+    while i < SCOPE_LEN {
+        sc.push(0)
+        i = i + 1
+    }
+    sc
+}
+
+pub fn default_studio_state() -> StudioState {
+    let s = StudioState {
+        banks: [bank_house(), bank_breakbeat(), bank_polyrhythm(), bank_init()],
+        active_bank: 0,
+        cursor_track: 7,
+        cursor_step: 10,
+        page: 0,
+        view_mode: ViewMode.Sequencer,
+        left_tab: LeftTab.Sound,
+        param_focus: ParamFocus.StepPitch,
+        playing: false,
+        playhead_step: 4,
+        playhead_frac: 0,
+        play_accum_ms: 0,
+        zoom_pct: 100,
+        peak_l: 680,
+        peak_r: 640,
+        hold_l: 760,
+        hold_r: 720,
+        scope: initial_scope(),
+        picker_files: default_sample_catalog(),
+    }
+    synthesize_preview_scope(mut s, 4)
+    s
+}
+
+/// Deterministic Euclidean rhythm (Bjorklund spread) onto a track's active length.
+pub fn apply_euclidean(mut tr: TrackState, hits: i64) {
+    let n = clamp_i64(tr.length, 1, MAX_STEPS)
+    let k = clamp_i64(hits, 0, n)
+    tr.euclid_hits = k
+    let i: i64 = 0
+    while i < n {
+        let on = if k == 0 {
+            false
+        } else {
+            ((i * k) % n) < k
+        }
+        tr.steps[i.to_u64()].active = on
+        if on {
+            tr.steps[i.to_u64()].vel = if i == 0 { 122 } else { 96 }
+        }
+        i = i + 1
+    }
+}
+
+/// Rotate active steps within `0..tr.length` by +1 step.
+pub fn rotate_track_steps(mut tr: TrackState) {
+    let n = clamp_i64(tr.length, 1, MAX_STEPS)
+    if n <= 1 { return }
+    let last = tr.steps[(n - 1).to_u64()]
+    let i = n - 1
+    while i > 0 {
+        tr.steps[i.to_u64()] = tr.steps[(i - 1).to_u64()]
+        i = i - 1
+    }
+    tr.steps[0] = last
+}
+
+/// Pure deterministic pseudo-waveform generator for Audacity Waveform view per track.
+pub fn track_waveform_peaks(tr: TrackState, total_steps: i64, buckets: i64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let len = clamp_i64(tr.length, 1, MAX_STEPS)
+    let n = clamp_i64(buckets, 16, 256)
+    let i: i64 = 0
+    while i < n {
+        // Map bucket to fractional step in 0..total_steps
+        let step_x100 = (i * total_steps * 100) / n
+        let step_idx = (step_x100 / 100) % len
+        let sub = step_x100 % 100
+        let st = tr.steps[step_idx.to_u64()]
+        if st.active && !tr.mute {
+            let decay_scale = clamp_i64(45 + tr.decay / 2 + st.decay / 2, 20, 100)
+            let env = if sub < 12 {
+                (sub * 100) / 12
+            } else {
+                let tail = 100 - ((sub - 12) * 100) / decay_scale
+                if tail < 0 { 0 } else { tail }
+            }
+            let ripple = 75 + (((i * 37 + step_idx * 13 + tr.vol) % 25))
+            let amp = (env * st.vel * tr.vol * ripple) / 80000
+            out.push(clamp_i64(amp, 120, 960))
+        } else {
+            out.push(24)
+        }
+        i = i + 1
+    }
+    out
+}
+
+/// Deterministic preview oscilloscope waveform driven by active step hits, filter & drive.
+pub fn synthesize_preview_scope(mut s: StudioState, phase: i64) {
+    let bi = clamp_i64(s.active_bank, 0, NUM_BANKS - 1).to_u64()
+    let bank = s.banks[bi]
+    let energy: i64 = 180
+    let any_solo = false
+    for tr in bank.tracks {
+        if tr.solo { any_solo = true }
+    }
+    let ti: u64 = 0
+    while ti < bank.tracks.len() {
+        let tr = bank.tracks[ti]
+        let audible = if any_solo { tr.solo } else { !tr.mute }
+        if audible {
+            let len = clamp_i64(tr.length, 1, MAX_STEPS)
+            let si = (s.playhead_step % len).to_u64()
+            if tr.steps[si].active {
+                energy = energy + (tr.steps[si].vel * tr.vol) / 48
+            }
+        }
+        ti = ti + 1
+    }
+    let amp = clamp_i64(energy, 120, 920)
+    let filter_damp = if bank.filter < 0 { 100 + bank.filter } else { 100 }
+    let eff_amp = clamp_i64((amp * clamp_i64(filter_damp, 25, 100)) / 100, 90, 940)
+    let drive_boost = 100 + bank.drive * 2
+    let crush_step = if bank.crush > 10 { 60 + bank.crush * 3 } else { 1 }
+
+    let out: Vec<i64> = []
+    let i: i64 = 0
+    while i < SCOPE_LEN {
+        // Triangle + 2nd harmonic approximation (pure integer, zero float drift)
+        let p1 = (i * 5 + phase * 7) % 64
+        let tri1 = if p1 < 16 { p1 * 62 } else if p1 < 48 { (32 - p1) * 62 } else { (p1 - 64) * 62 }
+        let p2 = (i * 11 + phase * 13) % 64
+        let tri2 = if p2 < 16 { p2 * 30 } else if p2 < 48 { (32 - p2) * 30 } else { (p2 - 64) * 30 }
+        let raw = ((tri1 + tri2 / 2) * eff_amp) / 1100
+        let driven = clamp_i64((raw * drive_boost) / 100, -940, 940)
+        let quant = if crush_step > 1 { (driven / crush_step) * crush_step } else { driven }
+        out.push(quant)
+        i = i + 1
+    }
+    s.scope = out
+}
+
+/// UI-only simulation clock (`dt_ms` from `poll` ticks) so the playhead, stereo VU meters,
+/// and oscilloscope animate smoothly before the CoreAudio backend is attached.
+pub fn tick_studio(mut s: StudioState, dt_ms: i64) -> bool {
+    let bi = clamp_i64(s.active_bank, 0, NUM_BANKS - 1).to_u64()
+    let bpm = clamp_i64(s.banks[bi].bpm, 40, 240)
+    let step_ms = 15000 / bpm
+
+    if !s.playing {
+        let changed = false
+        if s.peak_l > 0 {
+            s.peak_l = if s.peak_l > 45 { s.peak_l - 45 } else { 0 }
+            changed = true
+        }
+        if s.peak_r > 0 {
+            s.peak_r = if s.peak_r > 45 { s.peak_r - 45 } else { 0 }
+            changed = true
+        }
+        if s.hold_l > s.peak_l {
+            s.hold_l = if s.hold_l > 18 { s.hold_l - 18 } else { 0 }
+            changed = true
+        }
+        if s.hold_r > s.peak_r {
+            s.hold_r = if s.hold_r > 18 { s.hold_r - 18 } else { 0 }
+            changed = true
+        }
+        return changed
+    }
+
+    s.play_accum_ms = s.play_accum_ms + dt_ms
+    let stepped = false
+    while s.play_accum_ms >= step_ms {
+        s.play_accum_ms = s.play_accum_ms - step_ms
+        s.playhead_step = (s.playhead_step + 1) % MAX_STEPS
+        stepped = true
+    }
+    s.playhead_frac = clamp_i64((s.play_accum_ms * 100) / step_ms, 0, 99)
+
+    // Compute stereo peak from audible active tracks on current step
+    if stepped {
+        let any_solo = false
+        for tr in s.banks[bi].tracks {
+            if tr.solo { any_solo = true }
+        }
+        let sum_l: i64 = 0
+        let sum_r: i64 = 0
+        for tr in s.banks[bi].tracks {
+            let audible = if any_solo { tr.solo } else { !tr.mute }
+            if audible {
+                let len = clamp_i64(tr.length, 1, MAX_STEPS)
+                let si = (s.playhead_step % len).to_u64()
+                let st = tr.steps[si]
+                if st.active {
+                    let base = (st.vel * tr.vol) / 30
+                    let l_w = clamp_i64(50 - tr.pan / 2, 10, 90)
+                    let r_w = clamp_i64(50 + tr.pan / 2, 10, 90)
+                    sum_l = sum_l + (base * l_w) / 50
+                    sum_r = sum_r + (base * r_w) / 50
+                }
+            }
+        }
+        let target_l = clamp_i64(sum_l, 140, 960)
+        let target_r = clamp_i64(sum_r, 140, 960)
+        if target_l > s.peak_l { s.peak_l = target_l }
+        if target_r > s.peak_r { s.peak_r = target_r }
+        if s.peak_l > s.hold_l { s.hold_l = s.peak_l }
+        if s.peak_r > s.hold_r { s.hold_r = s.peak_r }
+    } else {
+        s.peak_l = if s.peak_l > 24 { s.peak_l - 24 } else { 0 }
+        s.peak_r = if s.peak_r > 24 { s.peak_r - 24 } else { 0 }
+        if s.hold_l > s.peak_l { s.hold_l = if s.hold_l > 8 { s.hold_l - 8 } else { 0 } }
+        if s.hold_r > s.peak_r { s.hold_r = if s.hold_r > 8 { s.hold_r - 8 } else { 0 } }
+    }
+
+    synthesize_preview_scope(mut s, s.playhead_step * 4 + s.playhead_frac / 25)
+    true
+}

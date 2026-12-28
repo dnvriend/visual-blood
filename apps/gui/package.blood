@@ -7,11 +7,12 @@ Package {
     test_caps: [.Fs, .Clock]
     deps: [
         Dep { name: "visual_blood_core", caps: [] }
+        Dep { name: "visual_blood_audio_ui", caps: [] }
         Dep {
             name: "blood_swift_kit"
             source: .Git {
                 url: "file:///Users/dennisvriend/projects/blood-swift-kit"
-                tag: "v0.9.14"
+                tag: "v0.9.17"
                 path: "pkg/blood_swift_kit"
             }
             caps: []

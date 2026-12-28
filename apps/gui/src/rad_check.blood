@@ -36,7 +36,13 @@ pub fn wire_component_event(mut s: IdeState, component_id: str, event_key_opt: s
     } else {
         event_key_opt.clone()
     }
-    let existing = if ev == "on_change" { c.on_change.clone() } else { c.on_click.clone() }
+    let existing = match ev {
+        "on_change" => c.on_change.clone(),
+        "on_submit" => c.on_submit.clone(),
+        "on_stream_token" => c.on_stream_token.clone(),
+        "on_stream_complete" => c.on_stream_complete.clone(),
+        _ => c.on_click.clone(),
+    }
     let handler_name = if existing.is_empty() {
         safe_ident("${c.id}_${ev}")
     } else {
@@ -60,10 +66,12 @@ pub fn wire_component_event(mut s: IdeState, component_id: str, event_key_opt: s
     }
     let sig = "pub fn ${handler_name}("
     if !code.contains(sig) {
-        let stub = if ev == "on_change" {
-            "\npub fn ${handler_name}(mut app: App, val: str) {\n    app.${fname}.status = \"Changed ${escape_blood_str(c.id)} -> $${val}\"\n}\n"
-        } else {
-            "\npub fn ${handler_name}(mut app: App) {\n    app.${fname}.status = \"Clicked ${escape_blood_str(c.id)} (${escape_blood_str(c.label)})\"\n}\n"
+        let stub = match ev {
+            "on_change" => "\npub fn ${handler_name}(mut app: App, val: str) {\n    app.${fname}.status = \"Changed ${escape_blood_str(c.id)} -> $${val}\"\n}\n",
+            "on_submit" => "\npub fn ${handler_name}(mut app: App, prompt: str) {\n    app.${fname}.status = \"Submitted to ${escape_blood_str(c.id)}: $${prompt}\"\n}\n",
+            "on_stream_token" => "\npub fn ${handler_name}(mut app: App, delta: str) {\n    // Called on every incoming streamed token chunk\n    let _ = delta\n}\n",
+            "on_stream_complete" => "\npub fn ${handler_name}(mut app: App, reply: str) {\n    app.${fname}.status = \"Reply complete ($${reply.len()} chars)\"\n}\n",
+            _ => "\npub fn ${handler_name}(mut app: App) {\n    app.${fname}.status = \"Clicked ${escape_blood_str(c.id)} (${escape_blood_str(c.label)})\"\n}\n",
         }
         code = "${code}${stub}"
     }
@@ -118,6 +126,20 @@ pub fn blood_completions_for(s: IdeState) -> Vec<str> {
             items.push(h.clone())
         }
     }
+    let has_chat = false
+    for f in s.project.forms {
+        for c in f.components { if c.kind == "TChatView" { has_chat = true } }
+    }
+    if has_chat {
+        for h in ["TChatView", "ChatMessage", "chat_append_user", "chat_append_assistant", "chat_push_delta", "chat_finish_stream", "chat_clear", "chat_extract_stream_delta"] {
+            items.push(h.clone())
+        }
+    }
+    if project_has_audio_ui(s.project) {
+        for h in ["TAudioStudioControl", "visual_blood_audio_ui.StudioState", "visual_blood_audio_ui.dispatch_key", "visual_blood_audio_ui.dispatch_mouse", "visual_blood_audio_ui.tick_studio"] {
+            items.push(h.clone())
+        }
+    }
     for f in s.project.forms {
         let fname = form_field_name(f.id)
         let is_main = f.id == main_id
@@ -147,6 +169,9 @@ pub fn blood_completions_for(s: IdeState) -> Vec<str> {
         for c in f.components {
             if !c.on_click.is_empty() { items.push(safe_ident(c.on_click)) }
             if !c.on_change.is_empty() { items.push(safe_ident(c.on_change)) }
+            if !c.on_submit.is_empty() { items.push(safe_ident(c.on_submit)) }
+            if !c.on_stream_token.is_empty() { items.push(safe_ident(c.on_stream_token)) }
+            if !c.on_stream_complete.is_empty() { items.push(safe_ident(c.on_stream_complete)) }
         }
     }
     items.push("on_form_event")
@@ -206,15 +231,23 @@ pub fn run_blood_check_on_unit(mut s: IdeState) -> Vec<visual_blood_core.CodeDia
     let unit_file = "${active_fname}_unit.blood"
 
     try { std.sys.Fs.make_dir_all(src_dir)? } catch { _ => return [] }
-    let eff_caps = visual_blood_core.emit_package_blood_caps(s.project, [".Fs", ".Clock", ".Stdio", ".Env", ".Process"])
-    let extra_deps = visual_blood_core.emit_package_blood_deps(s.project)
-    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    test_caps: ${eff_caps}\n    deps: [\n${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.9.14\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+    let base_caps: Vec<str> = if project_has_audio_engine(s.project) {
+        [".Fs", ".Clock", ".Stdio", ".Env", ".Process", ".Scheduler"]
+    } else {
+        [".Fs", ".Clock", ".Stdio", ".Env", ".Process"]
+    }
+    let eff_caps = visual_blood_core.emit_package_blood_caps(s.project, base_caps)
+    let extra_deps = "${visual_blood_core.emit_package_blood_deps(s.project)}${emit_audio_ui_pkg_dep(s.project)}"
+    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    test_caps: ${eff_caps}\n    deps: [\n${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.9.17\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
     try {
         std.sys.write_text("${root}/package.blood", pkg_manifest)?
     } catch {
         _ => return [],
     }
     if !stage_project_sources(s, unit_ns, src_dir) {
+        return []
+    }
+    if !stage_audio_ui_workspace(s.project, root) {
         return []
     }
 
@@ -264,12 +297,20 @@ pub fn run_blood_tests_on_project(mut s: IdeState) -> (bool, str) needs { std.sy
     let root = "/tmp/visual-blood-builds/${unit_ns}"
     let src_dir = "${root}/src"
     try { std.sys.Fs.make_dir_all(src_dir)? } catch { _ => return (false, "Failed to create staging dir") }
-    let eff_caps = visual_blood_core.emit_package_blood_caps(s.project, [".Fs", ".Clock", ".Stdio", ".Env", ".Process"])
-    let extra_deps = visual_blood_core.emit_package_blood_deps(s.project)
-    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    test_caps: ${eff_caps}\n    deps: [\n${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.9.14\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+    let base_caps: Vec<str> = if project_has_audio_engine(s.project) {
+        [".Fs", ".Clock", ".Stdio", ".Env", ".Process", ".Scheduler"]
+    } else {
+        [".Fs", ".Clock", ".Stdio", ".Env", ".Process"]
+    }
+    let eff_caps = visual_blood_core.emit_package_blood_caps(s.project, base_caps)
+    let extra_deps = "${visual_blood_core.emit_package_blood_deps(s.project)}${emit_audio_ui_pkg_dep(s.project)}"
+    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    test_caps: ${eff_caps}\n    deps: [\n${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.9.17\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
     try { std.sys.write_text("${root}/package.blood", pkg_manifest)? } catch { _ => return (false, "Failed to write package.blood") }
     if !stage_project_sources(s, unit_ns, src_dir) {
         return (false, "Failed to stage project sources")
+    }
+    if !stage_audio_ui_workspace(s.project, root) {
+        return (false, "Failed to stage visual_blood_audio_ui workspace")
     }
     let _ = ensure_staged_pkg_ready(blood_bin, root)
     let (ok, out) = run_step(blood_bin, ["test", "--guard"], root)

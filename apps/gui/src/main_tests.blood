@@ -977,3 +977,265 @@ test "Phase 3 components + blood-aws 1.5.0 + blood-smtp: codegen, bindings, insp
     assert comps_json.contains("office_read_sheet_table")
     assert comps_json.contains("secret_scan_text")
 }
+
+test "TChatView: streaming chatbot window, Bedrock/LLM bindings, poll loop, and autocomplete" {
+    let f = visual_blood_core.Form {
+        id: "ChatForm",
+        title: "Bedrock Streaming Chat",
+        components: [
+            visual_blood_core.Component {
+                id: "chat_bedrock",
+                kind: "TChatView",
+                label: "Bedrock Nova Micro",
+                text: "You are a concise assistant.",
+                binding: "br_nova",
+                on_submit: "on_chat_submit",
+                on_stream_token: "on_chat_token",
+                on_stream_complete: "on_chat_complete",
+                enter_to_submit: true,
+                auto_scroll: true,
+                x: 16,
+                y: 16,
+                w: 580,
+                h: 420,
+            },
+            visual_blood_core.Component {
+                id: "chat_llm",
+                kind: "TChatView",
+                label: "OpenAI Stream",
+                text: "Be brief.",
+                binding: "llm_1",
+                x: 612,
+                y: 16,
+                w: 520,
+                h: 420,
+            },
+        ],
+        non_visuals: [
+            visual_blood_core.NonVisual {
+                id: "br_nova",
+                kind: "TAwsBedrock",
+                target: "eu.amazon.nova-micro-v1:0",
+                query: "region=eu-central-1;max_tokens=1024",
+                transport: "bedrock",
+            },
+            visual_blood_core.NonVisual {
+                id: "llm_1",
+                kind: "TLlmClient",
+                target: "https://api.openai.com/v1/chat/completions",
+                query: "model=gpt-4o-mini",
+                transport: "openai",
+            },
+        ],
+    }
+    let p = visual_blood_core.Project {
+        name: "BedrockChatTest",
+        main_form: "ChatForm",
+        active_form: "ChatForm",
+        forms: [f],
+    }
+    let gui_src = emit_project_main("bedrock_chat_unit", p, "dark")
+    assert gui_src.contains("pub struct ChatMessage")
+    assert gui_src.contains("pub struct TChatView")
+    assert gui_src.contains("pub struct ChatStreamPool")
+    assert gui_src.contains("fn rad_chat_view(")
+    assert gui_src.contains("blood_swift_kit.set_poll_ms(40u64)")
+    assert gui_src.contains("chat_stream_poll(mut chat_pool)")
+    assert gui_src.contains("aws_bedrock_converse_stream_cmd(")
+    assert gui_src.contains("llm_stream_cmd(")
+    assert gui_src.contains("\"evt:ChatForm:chat_bedrock:draft\"")
+    assert gui_src.contains("if e.number == 1 && app.chatform.chat_bedrock.enter_to_submit && !app.chatform.chat_bedrock.streaming")
+    assert gui_src.contains("\"evt:ChatForm:chat_bedrock:send\"")
+    assert gui_src.contains("\"evt:ChatForm:chat_bedrock:enter_to_submit\"")
+    assert gui_src.contains("\"evt:ChatForm:chat_bedrock:auto_scroll\"")
+    assert gui_src.contains("blood_swift_kit.scroll_follow(chat.auto_scroll")
+    assert gui_src.contains("on_chat_submit(mut app, __p.clone())")
+    assert gui_src.contains("on_chat_token(mut app, cdelta.clone())")
+    assert gui_src.contains("on_chat_complete(mut app, chat_last_assistant_text(app.chatform.chat_bedrock))")
+    assert gui_src.contains("\"evt:ChatForm:chat_bedrock:system\"")
+    assert gui_src.contains("\"evt:ChatForm:chat_bedrock:toggle_system\"")
+    assert gui_src.contains("\"evt:ChatForm:chat_bedrock:model\"")
+    assert gui_src.contains("\"evt:ChatForm:chat_bedrock:profile\"")
+    assert gui_src.contains("chat_init_aws_profiles(mut app.chatform.chat_bedrock)")
+    assert gui_src.contains("chat_list_aws_profiles()")
+    assert gui_src.contains("\"evt:ChatForm:chat_bedrock:stop\"")
+    assert gui_src.contains("\"evt:ChatForm:chat_bedrock:clear\"")
+    assert gui_src.contains("eu.amazon.nova-micro-v1:0")
+    assert gui_src.contains("eu.amazon.nova-lite-v1:0")
+    assert gui_src.contains("chat_extract_stream_delta(")
+
+    let s = new_state_in_memory()
+    s.project = p
+    on_pure(mut s, move Msg.SelectComponent("chat_bedrock"))
+    let win_json = std.json.encode(build_window(s))
+    assert win_json.contains("Bedrock Nova Micro")
+    assert win_json.contains("Press Enter to send")
+    assert win_json.contains("Set system prompt...")
+
+    let comps_json = std.json.encode(blood_completions_for(s))
+    assert comps_json.contains("TChatView")
+    assert comps_json.contains("chat_push_delta")
+    assert comps_json.contains("chat_finish_stream")
+    assert comps_json.contains("app.chatform.chat_bedrock.streaming")
+    assert comps_json.contains("app.chatform.chat_bedrock.draft")
+    assert comps_json.contains("app.chatform.chat_bedrock.model")
+    assert comps_json.contains("app.chatform.chat_bedrock.system_prompt")
+    assert comps_json.contains("app.chatform.chat_bedrock.enter_to_submit")
+    assert comps_json.contains("app.chatform.chat_bedrock.auto_scroll")
+    assert comps_json.contains("on_chat_submit")
+    assert comps_json.contains("on_chat_token")
+    assert comps_json.contains("on_chat_complete")
+
+    let unit_src = emit_handler_unit("bedrock_chat_unit", s.project.forms[0])
+    assert unit_src.contains("pub fn on_chat_submit(mut app: App, prompt: str)")
+    assert unit_src.contains("pub fn on_chat_token(mut app: App, delta: str)")
+    assert unit_src.contains("pub fn on_chat_complete(mut app: App, reply: str)")
+}
+
+test "Composable Audio/DAW UI components: TTaktWorkbench composed of 5 sub-components, horizontal scroller, shortcuts, and codegen" {
+    let f = visual_blood_core.Form {
+        id: "TaktForm",
+        title: "Takt — Polyrhythmic Sequencer & Waveform Timeline",
+        width: 1120,
+        height: 700,
+        components: [
+            visual_blood_core.Component {
+                id: "takt_main",
+                kind: "TTaktWorkbench",
+                label: "Takt Studio",
+                text: "groove.toml",
+                x: 16,
+                y: 16,
+                w: 1080,
+                h: 622,
+            },
+        ],
+    }
+    let p = visual_blood_core.Project {
+        name: "TaktStudio",
+        main_form: "TaktForm",
+        active_form: "TaktForm",
+        forms: [f],
+    }
+
+    // Verify all 6 Audio custom components exist in Visual Blood's palette
+    for kind in ["TTransportBar", "TAudioTimeline", "TStereoMeterScope", "TParamFaderDeck", "TKeyHintBar", "TTaktWorkbench"] {
+        let item = visual_blood_core.palette_find(kind)
+        assert item.category == "Audio"
+        assert !item.is_non_visual
+    }
+
+    // Verify generated standalone app code composes all 5 sub-components + key/mouse/poll/sheet wiring
+    let gui_src = emit_project_main("takt_studio_unit", p, "dark")
+    assert gui_src.contains("pub struct TAudioStudioControl")
+    assert gui_src.contains("fn rad_audio_transport_node(")
+    assert gui_src.contains("fn rad_audio_timeline_node(")
+    assert gui_src.contains("blood_swift_kit.hscroll(")
+    assert gui_src.contains("fn rad_audio_meter_node(")
+    assert gui_src.contains("fn rad_audio_faders_node(")
+    assert gui_src.contains("fn rad_audio_hints_node(")
+    assert gui_src.contains("fn rad_takt_workbench_node(")
+    assert gui_src.contains("capture_keys: true")
+    assert gui_src.contains("blood_swift_kit.set_poll_ms(33u64)")
+    assert gui_src.contains("\"key_down\"")
+    assert gui_src.contains("\"evt:TaktForm:takt_main:transport\"")
+    assert gui_src.contains("\"evt:TaktForm:takt_main:timeline\"")
+    assert gui_src.contains("\"evt:TaktForm:takt_main:faders\"")
+    assert gui_src.contains("visual_blood_audio_ui.tick_studio(")
+    assert gui_src.contains("rad_audio_overlay_sheet(")
+
+    // Verify opt-in dependency is emitted only when Audio UI components are present
+    assert emit_audio_ui_pkg_dep(p).contains("visual_blood_audio_ui")
+    assert emit_audio_ui_pkg_dep(visual_blood_core.default_starter_project()).is_empty()
+
+    // Verify IDE Form Designer live preview renders composite workbench + autocomplete exposes symbols
+    let s = new_state_in_memory()
+    s.project = p
+    on_pure(mut s, move Msg.SelectComponent("takt_main"))
+    let win_json = std.json.encode(build_window(s))
+    assert win_json.contains("STEREO PEAK")
+    assert win_json.contains("TAKT")
+    assert win_json.contains("hscroll")
+    let comps_json = std.json.encode(blood_completions_for(s))
+    assert comps_json.contains("TAudioStudioControl")
+    assert comps_json.contains("visual_blood_audio_ui.dispatch_key")
+    assert comps_json.contains("app.taktform.takt_main.state")
+}
+
+test "TFrame visual composite component + shared TAudioEngine binding across 5 standalone Audio UI components" {
+    let frame = visual_blood_core.Form {
+        id: "TaktFrame",
+        title: "Takt Composite Frame",
+        width: 1080,
+        height: 622,
+        is_frame: true,
+        components: [
+            visual_blood_core.Component { id: "bar_transport", kind: "TTransportBar", label: "Transport", w: 1080, h: 54 },
+            visual_blood_core.Component { id: "timeline_main", kind: "TAudioTimeline", label: "Timeline", w: 1080, h: 288 },
+            visual_blood_core.Component { id: "meter_scope", kind: "TStereoMeterScope", label: "Meter", w: 1080, h: 84 },
+            visual_blood_core.Component { id: "fader_deck", kind: "TParamFaderDeck", label: "Faders", w: 1080, h: 152 },
+            visual_blood_core.Component { id: "hint_bar", kind: "TKeyHintBar", label: "Hints", w: 1080, h: 44 },
+        ],
+    }
+    let main_f = visual_blood_core.Form {
+        id: "TaktForm",
+        title: "TaktStudio",
+        width: 1120,
+        height: 692,
+        components: [
+            visual_blood_core.Component {
+                id: "takt_frame_host",
+                kind: "TFrame",
+                label: "TaktFrame",
+                text: "TaktFrame",
+                binding: "audio_engine",
+                w: 1080,
+                h: 622,
+            },
+        ],
+        non_visuals: [
+            visual_blood_core.NonVisual {
+                id: "audio_engine",
+                kind: "TAudioEngine",
+                target: "groove.toml",
+                query: ".",
+                transport: "coreaudio",
+            },
+        ],
+    }
+    let p = visual_blood_core.Project {
+        name: "TaktFrameLive",
+        main_form: "TaktForm",
+        active_form: "TaktForm",
+        forms: [main_f, frame],
+    }
+
+    // Verify all 5 sub-components inside TFrame share the single `audio_engine_state` and real CoreAudio worker
+    let gui_src = emit_project_main("takt_live_unit", p, "dark")
+    assert gui_src.contains("pub audio_engine_state: visual_blood_audio_ui.StudioState")
+    assert gui_src.contains("rad_audio_transport_node(form.audio_engine_state,")
+    assert gui_src.contains("rad_audio_timeline_node(form.audio_engine_state,")
+    assert gui_src.contains("rad_audio_meter_node(form.audio_engine_state)")
+    assert gui_src.contains("rad_audio_faders_node(form.audio_engine_state,")
+    assert gui_src.contains("rad_audio_hints_node(form.audio_engine_state,")
+    assert gui_src.contains("visual_blood_audio_engine.Macos, visual_blood_audio_engine.Live")
+    assert gui_src.contains("visual_blood_audio_engine.run_audio_worker(")
+    assert gui_src.contains("visual_blood_audio_engine.pull_audio_telemetry(")
+    assert gui_src.contains("rad_audio_handle_key_live(mut app.taktform.audio_engine_state,")
+    assert gui_src.contains("rad_audio_handle_mouse_live(mut app.taktform.audio_engine_state,")
+    assert !gui_src.contains("render_taktframe_body")
+
+    // Verify IDE Tool Palette lists `Project Frames` and Form Designer renders live TFrame preview
+    let s = new_state_in_memory()
+    s.project = p
+    let win_json = std.json.encode(build_window(s))
+    assert win_json.contains("Project Frames")
+    assert win_json.contains("TaktFrame (TFrame)")
+    assert win_json.contains("STEREO PEAK")
+
+    // Verify dropping `Frame:TaktFrame` from palette creates a TFrame component referencing TaktFrame
+    on_pure(mut s, move Msg.AddFromPalette("Frame:TaktFrame"))
+    assert s.project.forms[0].components.len() == 2
+    assert s.project.forms[0].components[1].kind == "TFrame"
+    assert s.project.forms[0].components[1].text == "TaktFrame"
+}

@@ -1,0 +1,301 @@
+namespace visual_blood_audio_engine
+
+priv fn ui_voice_to_engine(v: visual_blood_audio_ui.VoiceKind) -> VoiceKind {
+    match v {
+        .Kick => .Kick,
+        .Snare => .Snare,
+        .Clap => .Clap,
+        .ClosedHat => .ClosedHat,
+        .OpenHat => .OpenHat,
+        .LowTom => .Tom,
+        .Rim => .Rim,
+        .Bass => .Bass,
+        .Cowbell => .Cowbell,
+        .Chord => .Chord,
+        .Sample => .Snare,
+    }
+}
+
+priv fn engine_voice_to_ui(v: VoiceKind, sample_path: str) -> visual_blood_audio_ui.VoiceKind {
+    if !sample_path.trim().is_empty() {
+        return .Sample
+    }
+    match v {
+        .Kick => .Kick,
+        .Snare => .Snare,
+        .Clap => .Clap,
+        .ClosedHat => .ClosedHat,
+        .OpenHat => .OpenHat,
+        .Tom => .LowTom,
+        .Rim => .Rim,
+        .Bass => .Bass,
+        .Cowbell => .Cowbell,
+        .Chord => .Chord,
+    }
+}
+
+priv fn clamp_u8_from_i64(v: i64, lo: i64, hi: i64) -> u8 {
+    let c = if v < lo { lo } else if v > hi { hi } else { v }
+    c.to_u8()
+}
+
+priv fn clamp_i8_from_i64(v: i64, lo: i64, hi: i64) -> i8 {
+    let c = if v < lo { lo } else if v > hi { hi } else { v }
+    c.to_i8()
+}
+
+/// Convert a UI `BankState` into the zero-alloc DSP `Pattern`.
+pub fn bank_state_to_pattern(b: visual_blood_audio_ui.BankState) -> Pattern {
+    let bpm_u16 = (if b.bpm < 40 { 40 } else if b.bpm > 300 { 300 } else { b.bpm }).to_u16()
+    let sw_u8 = clamp_u8_from_i64(b.swing, 50, 75)
+    let pat = Pattern.empty(bpm_u16, sw_u8)
+    pat.fx = MasterFx {
+        delay_div: clamp_u8_from_i64(b.delay_div, 1, 8),
+        delay_feedback: clamp_u8_from_i64(b.delay_feedback, 0, 88),
+        reverb_size: clamp_u8_from_i64(b.reverb_size, 10, 92),
+        filter: clamp_i8_from_i64(b.filter, -64, 64),
+        drive: clamp_u8_from_i64(b.drive, 0, 100),
+        crush: clamp_u8_from_i64(b.crush, 0, 100),
+    }
+    let ti: u64 = 0
+    while ti < NUM_TRACKS && ti < b.tracks.len() {
+        let src = b.tracks[ti]
+        let dst = Track.default_for(ui_voice_to_engine(src.voice))
+        dst.length = clamp_u8_from_i64(src.length, 1, 32)
+        dst.volume = clamp_u8_from_i64(src.vol, 0, 100)
+        dst.pan = clamp_i8_from_i64(src.pan, -50, 50)
+        dst.tune = clamp_i8_from_i64(src.tune, -24, 24)
+        dst.decay = clamp_u8_from_i64(src.decay, 0, 100)
+        dst.tone = clamp_u8_from_i64(src.tone, 0, 100)
+        dst.delay_send = clamp_u8_from_i64(src.delay_send, 0, 100)
+        dst.reverb_send = clamp_u8_from_i64(src.reverb_send, 0, 100)
+        dst.sample_path = src.sample_name.clone()
+        dst.muted = src.mute
+        dst.solo = src.solo
+        let si: u64 = 0
+        while si < MAX_STEPS && si < src.steps.len() {
+            let ss = src.steps[si]
+            dst.steps[si] = Step {
+                active: ss.active,
+                velocity: clamp_u8_from_i64(ss.vel, 1, 127),
+                pitch: clamp_i8_from_i64(ss.pitch, -24, 24),
+                decay: clamp_i8_from_i64(ss.decay, -50, 50),
+                probability: clamp_u8_from_i64(ss.prob, 0, 100),
+                ratchet: clamp_u8_from_i64(ss.ratchet, 1, 4),
+                slide: ss.slide,
+            }
+            si = si + 1
+        }
+        pat.tracks[ti] = dst
+        ti = ti + 1
+    }
+    pat
+}
+
+/// Convert the currently active bank of `StudioState` into a DSP `Pattern`.
+pub fn active_pattern_of(s: visual_blood_audio_ui.StudioState) -> Pattern {
+    if s.banks.is_empty() {
+        return Pattern.empty(124, 54)
+    }
+    let bi = visual_blood_audio_ui.clamp_i64(s.active_bank, 0, (s.banks.len().to_i64()) - 1).to_u64()
+    bank_state_to_pattern(s.banks[bi])
+}
+
+/// Convert a full `StudioState` (all 4 banks) into a `Project` for TOML persistence.
+pub fn studio_to_project(s: visual_blood_audio_ui.StudioState) -> Project {
+    let p = Project.starter()
+    p.active_bank = clamp_u8_from_i64(s.active_bank, 0, 3)
+    let bi: u64 = 0
+    while bi < NUM_BANKS && bi < s.banks.len() {
+        p.banks[bi] = bank_state_to_pattern(s.banks[bi])
+        bi = bi + 1
+    }
+    p
+}
+
+/// Apply a decoded `Project` back onto `StudioState`.
+pub fn apply_project_to_studio(mut s: visual_blood_audio_ui.StudioState, p: Project) {
+    s.active_bank = p.active_bank.to_i64()
+    let names: Vec<str> = ["A", "B", "C", "D"]
+    let banks: Vec<visual_blood_audio_ui.BankState> = []
+    let bi: u64 = 0
+    while bi < NUM_BANKS {
+        let pat = p.banks[bi]
+        let tracks: Vec<visual_blood_audio_ui.TrackState> = []
+        let ti: u64 = 0
+        while ti < NUM_TRACKS {
+            let tr = pat.tracks[ti]
+            let steps: Vec<visual_blood_audio_ui.StepState> = []
+            let si: u64 = 0
+            while si < MAX_STEPS {
+                let st = tr.steps[si]
+                steps.push(visual_blood_audio_ui.StepState {
+                    active: st.active,
+                    vel: st.velocity.to_i64(),
+                    pitch: st.pitch.to_i64(),
+                    decay: st.decay.to_i64(),
+                    prob: st.probability.to_i64(),
+                    ratchet: st.ratchet.to_i64(),
+                    slide: st.slide,
+                })
+                si = si + 1
+            }
+            tracks.push(visual_blood_audio_ui.TrackState {
+                voice: engine_voice_to_ui(tr.kind, tr.sample_path.clone()),
+                sample_name: tr.sample_path.clone(),
+                mute: tr.muted,
+                solo: tr.solo,
+                length: tr.length.to_i64(),
+                vol: tr.volume.to_i64(),
+                tune: tr.tune.to_i64(),
+                decay: tr.decay.to_i64(),
+                tone: tr.tone.to_i64(),
+                pan: tr.pan.to_i64(),
+                delay_send: tr.delay_send.to_i64(),
+                reverb_send: tr.reverb_send.to_i64(),
+                euclid_hits: tr.euclid_pulses.to_i64(),
+                steps,
+            })
+            ti = ti + 1
+        }
+        banks.push(visual_blood_audio_ui.BankState {
+            name: names[bi].clone(),
+            bpm: pat.bpm.to_i64(),
+            swing: pat.swing.to_i64(),
+            delay_div: pat.fx.delay_div.to_i64(),
+            delay_feedback: pat.fx.delay_feedback.to_i64(),
+            reverb_size: pat.fx.reverb_size.to_i64(),
+            filter: pat.fx.filter.to_i64(),
+            drive: pat.fx.drive.to_i64(),
+            crush: pat.fx.crush.to_i64(),
+            tracks,
+        })
+        bi = bi + 1
+    }
+    s.banks = banks
+}
+
+/// Encode `StudioState` to hand-editable `.toml`.
+pub fn encode_studio_toml(s: visual_blood_audio_ui.StudioState) -> str {
+    try { encode(studio_to_project(s))? } catch { CodecError { .. } => "" }
+}
+
+/// Save `StudioState` to disk as `.toml`.
+pub fn save_studio_toml(path: str, s: visual_blood_audio_ui.StudioState) -> (bool, str) needs { std.sys.Fs } {
+    let body = encode_studio_toml(s)
+    if body.is_empty() {
+        return (false, "TOML encode failed")
+    }
+    try {
+        std.sys.write_text(path, body)?
+        (true, "Saved ${path} (${body.len()} bytes)")
+    } catch {
+        std.sys.IoError { .. } => (false, "Save error writing ${path}"),
+    }
+}
+
+/// Load a `.toml` project from disk into `StudioState`.
+pub fn load_studio_toml(path: str, mut s: visual_blood_audio_ui.StudioState) -> (bool, str) needs { std.sys.Fs } {
+    let raw = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => return (false, "Read error: ${path}"),
+        std.Malformed { .. } => return (false, "Invalid UTF-8 in ${path}"),
+    }
+    try {
+        let proj = decode(raw)?
+        apply_project_to_studio(mut s, proj)
+        s.file_name = path.clone()
+        s.dirty = false
+        (true, "Loaded ${path}")
+    } catch {
+        err => (false, "TOML error: ${err.msg}"),
+    }
+}
+
+/// Render `bars` bars of the active bank to lossless 16-bit 44.1 kHz stereo `.flac` bytes.
+pub fn bounce_state_to_flac_bytes(s: visual_blood_audio_ui.StudioState, bars: u64) -> Vec<u8> fails { BounceError } {
+    let pat = active_pattern_of(s)
+    to_flac(pat, bars, 0x7a47_c0de_1234_5678)?
+}
+
+/// Render and write a lossless 16-bit 44.1 kHz stereo `.flac` loop to disk (including any loaded `.flac` track samples).
+pub fn bounce_studio_flac(path: str, s: visual_blood_audio_ui.StudioState, bars: u64) -> (bool, str) needs { std.sys.Fs } {
+    let pat = active_pattern_of(s)
+    let bank = load_sample_bank_for_pattern(pat)
+    let flac_bytes = try {
+        to_flac_with_samples(pat, move bank, bars, 0x7a47_c0de_1234_5678)?
+    } catch {
+        err => return (false, "FLAC bounce error: ${err.msg}"),
+    }
+    let byte_len = flac_bytes.len()
+    try {
+        std.sys.Fs.write(path, flac_bytes)?
+        (true, "Bounced ${bars}-bar lossless FLAC -> ${path} (${byte_len} bytes)")
+    } catch {
+        std.sys.IoError { .. } => (false, "Write FLAC error: ${path}"),
+    }
+}
+
+/// Recursively discover `.flac` one-shot samples in `root_dir` using `pkg/walk`.
+pub fn scan_flac_dir(root_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let exists = try { std.sys.Fs.exists(root_dir)? } catch { std.sys.IoError { .. } => false }
+    if !exists { return out }
+    let opts = walk.Options.new([root_dir.clone()])
+    opts.max_depth = 6
+    opts.no_ignore = true
+    let w = walk.Walk.new(opts)
+    while w.next() is .Some(entry) {
+        if entry.kind is .File && (entry.name.ends_with(".flac") || entry.name.ends_with(".FLAC")) {
+            out.push(entry.path.clone())
+            if out.len() >= 1000 { break }
+        }
+    }
+    out
+}
+
+/// Rank sample paths using `pkg/fuzzy` smart-case matcher.
+pub fn fuzzy_rank_samples(query: str, files: Vec<str>) -> Vec<str> {
+    if query.trim().is_empty() {
+        return files.clone()
+    }
+    let m = fuzzy.Matcher.new(fuzzy.CaseMode.Smart)
+    let ranked = m.rank_lines(query, files.view_of(), 64, fuzzy.QueryMode.Fuzzy)
+    let out: Vec<str> = []
+    for r in ranked {
+        if r.index < files.len() {
+            out.push(files[r.index].clone())
+        }
+    }
+    out
+}
+
+/// Load all `.flac` samples referenced on `pat`'s tracks into a `SampleBank`.
+pub fn load_sample_bank_for_pattern(pat: Pattern) -> SampleBank needs { std.sys.Fs } {
+    let bank = SampleBank.empty()
+    for ti in 0..NUM_TRACKS {
+        let sp = pat.tracks[ti].sample_path.clone()
+        if sp.len() == 0 { continue }
+        let loaded: Option<SampleData> = try {
+            let raw = std.sys.Fs.read(sp)?
+            .Some(decode_flac(raw.view_of())?)
+        } catch {
+            std.sys.IoError { .. } => .None,
+            SampleError { .. } => .None,
+        }
+        bank.set_slot(ti, move loaded)
+    }
+    bank
+}
+
+/// Decode a single `.flac` file on disk for live track loading or auditioning.
+pub fn load_flac_file(path: str) -> Option<SampleData> needs { std.sys.Fs } {
+    try {
+        let raw = std.sys.Fs.read(path)?
+        .Some(decode_flac(raw.view_of())?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+        SampleError { .. } => .None,
+    }
+}

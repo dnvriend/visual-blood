@@ -1,0 +1,70 @@
+{
+  "name": "BedrockChatStudio",
+  "version": "0.1.0",
+  "main_form": "ChatForm",
+  "active_form": "ChatForm",
+  "options": {
+    "app_name": "BedrockChatStudio",
+    "bundle_id": "dev.visualblood.bedrock-chat-studio",
+    "short_version": "0.1.0",
+    "build_number": "1",
+    "min_macos": "15.0",
+    "output_dir": "dist",
+    "build_config": "debug",
+    "icon_path": "",
+    "codesign_identity": "-",
+    "obs_service_name": "bedrock-chat-studio",
+    "obs_environment": "dev",
+    "obs_trace_ui": false,
+    "obs_trace_http": false,
+    "obs_trace_db": false
+  },
+  "forms": [
+    {
+      "id": "ChatForm",
+      "title": "Bedrock Streaming Chat Studio (EU Nova Micro)",
+      "width": 920,
+      "height": 680,
+      "grid_size": 8,
+      "layout": "vstack",
+      "components": [
+        {
+          "id": "chat_main",
+          "kind": "TChatView",
+          "label": "Amazon Bedrock · EU Nova Micro",
+          "x": 16,
+          "y": 16,
+          "w": 880,
+          "h": 540,
+          "text": "You are a concise, helpful enterprise AI assistant running on Amazon Bedrock EU Nova Micro inside a native macOS Blood application.",
+          "binding": "br_nova",
+          "parent": "",
+          "on_click": "",
+          "on_change": "",
+          "on_submit": "on_chat_submit",
+          "on_stream_token": "on_chat_token",
+          "on_stream_complete": "on_chat_complete",
+          "enter_to_submit": true,
+          "auto_scroll": true
+        }
+      ],
+      "non_visuals": [
+        {
+          "id": "br_nova",
+          "kind": "TAwsBedrock",
+          "target": "eu.amazon.nova-micro-v1:0",
+          "query": "region=eu-central-1;max_tokens=1024;models=eu.amazon.nova-micro-v1:0|eu.amazon.nova-lite-v1:0|eu.anthropic.claude-haiku-4-5-20251001-v1:0",
+          "path": "",
+          "methods": "POST",
+          "auth": "aws_sigv4",
+          "transport": "bedrock",
+          "port": 0,
+          "level": "info",
+          "sink": "file",
+          "enabled": true
+        }
+      ],
+      "code": ""
+    }
+  ]
+}

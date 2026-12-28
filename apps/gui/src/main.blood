@@ -91,6 +91,7 @@ pub enum Msg {
     EditFormProp(str, str)
     EditOnClick(str)
     EditOnChange(str)
+    EditComponentProp(str, str)
     EditCoord(str, str)
     JumpHandler(str)
     Undo
@@ -541,19 +542,39 @@ pub fn on_pure(mut s: IdeState, move msg: Msg) {
         },
         .AddFromPalette(kind) => {
             push_undo(mut s)
-            let spec = visual_blood_core.palette_find(kind)
-            let new_id = "${kind}_${s.next_seq}"
-            s.next_seq = s.next_seq + 1
-            if spec.is_non_visual {
-                visual_blood_core.add_non_visual(mut s.project, kind, new_id, "configured", "")
-                s.selected_id = new_id.clone()
-                s.status = "Added non-visual ${kind} (${new_id})"
-            } else {
-                let y = 96 + (s.next_seq * 24)
-                visual_blood_core.add_component(mut s.project, kind, new_id, spec.label, 32, y)
+            if kind.starts_with("Frame:") && kind.len() > 6 {
+                let frame_id = kind[6..kind.len()].clone()
+                let new_id = "frame_${frame_id}_${s.next_seq}"
+                s.next_seq = s.next_seq + 1
+                visual_blood_core.add_component(mut s.project, "TFrame", new_id.clone(), frame_id.clone(), 16, 16)
+                visual_blood_core.set_component_prop(mut s.project, new_id.clone(), "text", frame_id.clone())
+                match visual_blood_core.find_form(s.project, frame_id.clone()) {
+                    .Some(ff) => {
+                        let fi = visual_blood_core.active_form_index(s.project)
+                        let ci = s.project.forms[fi].components.len() - 1
+                        s.project.forms[fi].components[ci].w = ff.width
+                        s.project.forms[fi].components[ci].h = ff.height
+                    },
+                    .None => (),
+                }
                 s.selected_id = new_id.clone()
                 s.mode = .Design
-                s.status = "Dropped ${kind} (${new_id}) snapped to grid"
+                s.status = "Dropped visual composite frame ${frame_id} (${new_id})"
+            } else {
+                let spec = visual_blood_core.palette_find(kind)
+                let new_id = "${kind}_${s.next_seq}"
+                s.next_seq = s.next_seq + 1
+                if spec.is_non_visual {
+                    visual_blood_core.add_non_visual(mut s.project, kind, new_id, "configured", "")
+                    s.selected_id = new_id.clone()
+                    s.status = "Added non-visual ${kind} (${new_id})"
+                } else {
+                    let y = 96 + (s.next_seq * 24)
+                    visual_blood_core.add_component(mut s.project, kind, new_id, spec.label, 32, y)
+                    s.selected_id = new_id.clone()
+                    s.mode = .Design
+                    s.status = "Dropped ${kind} (${new_id}) snapped to grid"
+                }
             }
         },
         .NudgeSelected(dx, dy) => {
@@ -620,6 +641,10 @@ pub fn on_pure(mut s: IdeState, move msg: Msg) {
         .EditOnChange(v) => {
             s.dirty = true
             visual_blood_core.set_component_prop(mut s.project, s.selected_id, "on_change", v)
+        },
+        .EditComponentProp(prop, v) => {
+            s.dirty = true
+            visual_blood_core.set_component_prop(mut s.project, s.selected_id, prop, v)
         },
         .EditCoord(axis, raw) => {
             let n = parse_int_or(raw, -1)
@@ -924,6 +949,10 @@ fn on_live(mut s: IdeState, move msg: Msg) needs { std.sys.Fs, std.sys.Clock } {
                 s.last_disk_json = loaded.last_disk_json
                 s.dirty = false
                 s.mcp_sync_count = s.mcp_sync_count + 1
+                if !s.project.forms.is_empty() {
+                    s.mode = .Design
+                    s.dock_tree = dock_sync_forms(s.dock_tree.clone(), s.project.forms.clone(), s.project.active_form.clone())
+                }
                 s.status = "MCP switched project -> ${s.project.name}"
                 return
             }

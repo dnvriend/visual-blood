@@ -14,6 +14,11 @@ pub struct Component {
     pub parent: str = ""
     pub on_click: str = ""
     pub on_change: str = ""
+    pub on_submit: str = ""
+    pub on_stream_token: str = ""
+    pub on_stream_complete: str = ""
+    pub enter_to_submit: bool = true
+    pub auto_scroll: bool = true
 }
 
 @derive(Eq, std.Json)
@@ -40,6 +45,7 @@ pub struct Form {
     pub height: i64 = 720
     pub grid_size: i64 = 8
     pub layout: str = "vstack"
+    pub is_frame: bool = false
     pub components: Vec<Component> = []
     pub non_visuals: Vec<NonVisual> = []
     pub code: str = ""
@@ -85,6 +91,15 @@ pub fn main_form_id(p: Project) -> str {
         return p.forms[0].id.clone()
     }
     "Form1"
+}
+
+pub fn find_form(p: Project, form_id: str) -> Option<Form> {
+    for f in p.forms {
+        if f.id == form_id {
+            return .Some(f.clone())
+        }
+    }
+    .None
 }
 
 pub fn set_main_form(mut p: Project, form_id: str) {
@@ -270,6 +285,16 @@ pub fn set_component_prop(mut p: Project, id: str, prop: str, val: str) {
                 p.forms[fi].components[i].on_click = val.clone()
             } else if prop == "on_change" {
                 p.forms[fi].components[i].on_change = val.clone()
+            } else if prop == "on_submit" {
+                p.forms[fi].components[i].on_submit = val.clone()
+            } else if prop == "on_stream_token" {
+                p.forms[fi].components[i].on_stream_token = val.clone()
+            } else if prop == "on_stream_complete" {
+                p.forms[fi].components[i].on_stream_complete = val.clone()
+            } else if prop == "enter_to_submit" {
+                p.forms[fi].components[i].enter_to_submit = (val == "true" || val == "1")
+            } else if prop == "auto_scroll" {
+                p.forms[fi].components[i].auto_scroll = (val == "true" || val == "1")
             }
             return
         }
@@ -334,6 +359,9 @@ pub fn set_form_prop(mut p: Project, prop: str, val: str) {
     } else if prop == "grid_size" {
         let n = try { std.text.parse_i64(val.trim())? } catch { _ => p.forms[fi].grid_size }
         if n >= 1 && n <= 64 { p.forms[fi].grid_size = n }
+    } else if prop == "is_frame" {
+        let t = val.trim()
+        p.forms[fi].is_frame = t == "true" || t == "1" || t == "on"
     }
 }
 

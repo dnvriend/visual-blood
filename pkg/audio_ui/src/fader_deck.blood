@@ -1,0 +1,357 @@
+namespace visual_blood_audio_ui
+
+pub const FADER_W: i64 = 1080
+pub const FADER_H: i64 = 152
+
+const FADER_LEFT_X: i64 = 96
+const FADER_RIGHT_X: i64 = 636
+const FADER_BAR_W: i64 = 356
+const FADER_ROW_Y0: i64 = 34
+const FADER_ROW_H: i64 = 22
+
+priv fn draw_fader_row(
+    mut b: DrawBuf,
+    x_label: i64,
+    x_bar: i64,
+    y: i64,
+    label: str,
+    val_str: str,
+    norm_pct: i64,
+    bipolar: bool,
+    focused: bool,
+    accent: str,
+) {
+    if focused {
+        draw_rrect(mut b, x_label - 4, y + 1, 86, 18, 3, COL_AMBER)
+        draw_text(mut b, x_label, y + 3, "▸${label}", COL_BG, 11, true)
+    } else {
+        draw_text(mut b, x_label + 4, y + 3, label, COL_TEXT, 11, true)
+    }
+
+    // Track line
+    let cy = y + 10
+    draw_rrect(mut b, x_bar, cy - 2, FADER_BAR_W, 4, 2, COL_SLIDER_BG)
+
+    let pct = clamp_i64(norm_pct, 0, 100)
+    let thumb_x = x_bar + (FADER_BAR_W * pct) / 100
+    if bipolar {
+        let mid_x = x_bar + FADER_BAR_W / 2
+        let fx = if thumb_x < mid_x { thumb_x } else { mid_x }
+        let fw = if thumb_x < mid_x { mid_x - thumb_x } else { thumb_x - mid_x }
+        if fw > 0 {
+            draw_rrect(mut b, fx, cy - 2, fw, 4, 2, accent)
+        }
+        draw_line(mut b, mid_x, cy - 5, mid_x, cy + 5, COL_DIM, 1)
+    } else {
+        let fw = thumb_x - x_bar
+        if fw > 0 {
+            draw_rrect(mut b, x_bar, cy - 2, fw, 4, 2, accent)
+        }
+    }
+
+    // Thumb knob
+    draw_rrect(mut b, thumb_x - 4, y + 3, 8, 14, 2, if focused { COL_AMBER } else { COL_WHITE })
+
+    // Right-aligned value readout
+    draw_text_right(mut b, x_bar + FADER_BAR_W + 6, y + 3, 66, val_str, if focused { COL_AMBER } else { COL_TEXT }, 11, true)
+}
+
+fn fmt_signed(v: i64, suffix: str) -> str {
+    if v > 0 { "+${v}${suffix}" } else { "${v}${suffix}" }
+}
+
+fn fmt_pan(pan: i64) -> str {
+    if pan == 0 {
+        "C"
+    } else if pan < 0 {
+        "L${-pan}"
+    } else {
+        "R${pan}"
+    }
+}
+
+/// Custom Component #4 (`TParamFaderDeck`):
+/// Interactive dual-column hardware fader deck with `SND` / `FX` / `BUS` tabs on the left
+/// and per-step `P-LOCKS` + Velocity + `[~SLD]` pill on the right. Supports click AND drag-scrub.
+pub fn render_fader_deck_cmds(s: StudioState) -> str {
+    let b = draw_buf_new()
+    let bi = clamp_i64(s.active_bank, 0, NUM_BANKS - 1).to_u64()
+    let bank = s.banks[bi]
+    let ti = clamp_i64(s.cursor_track, 0, NUM_TRACKS - 1).to_u64()
+    let tr = bank.tracks[ti]
+    let si = clamp_i64(s.cursor_step, 0, MAX_STEPS - 1).to_u64()
+    let st = tr.steps[si]
+
+    draw_rect(mut b, 0, 0, FADER_W, FADER_H, COL_BG)
+    draw_line(mut b, 538, 6, 538, FADER_H - 6, COL_BORDER, 1)
+
+    // Left panel tabs: SND | FX | BUS (x: 12..164, y: 6..26)
+    let tab_labels: Vec<str> = ["SND", "FX", "BUS"]
+    let t: i64 = 0
+    while t < 3 {
+        let tx = 12 + t * 50
+        let active = (t == 0 && s.left_tab == .Sound) || (t == 1 && s.left_tab == .Sends) || (t == 2 && s.left_tab == .Master)
+        draw_rrect(mut b, tx, 6, 44, 20, 3, if active { COL_AMBER } else { COL_SURFACE_ALT })
+        draw_text_center(mut b, tx, 6, 44, 20, tab_labels[t.to_u64()], if active { COL_BG } else { COL_MUTED }, 11, true)
+        t = t + 1
+    }
+
+    // Track voice header on left side
+    draw_text_right(mut b, 280, 9, 244, "${ti + 1} · ${voice_full_name(tr.voice)}", COL_AMBER, 11, true)
+
+    match s.left_tab {
+        .Sound => {
+            draw_fader_row(mut b, 12, FADER_LEFT_X, FADER_ROW_Y0, "VOL", "${tr.vol}", tr.vol, false, s.param_focus == .TrackVol, COL_TEXT)
+            draw_fader_row(mut b, 12, FADER_LEFT_X, FADER_ROW_Y0 + FADER_ROW_H, "TUNE", fmt_signed(tr.tune, "st"), ((tr.tune + 24) * 100) / 48, true, s.param_focus == .TrackTune, COL_CYAN)
+            draw_fader_row(mut b, 12, FADER_LEFT_X, FADER_ROW_Y0 + FADER_ROW_H * 2, "DECAY", "${tr.decay}", tr.decay, false, s.param_focus == .TrackDecay, COL_TEXT)
+            draw_fader_row(mut b, 12, FADER_LEFT_X, FADER_ROW_Y0 + FADER_ROW_H * 3, "TONE", "${tr.tone}", tr.tone, false, s.param_focus == .TrackTone, COL_TEXT)
+            draw_fader_row(mut b, 12, FADER_LEFT_X, FADER_ROW_Y0 + FADER_ROW_H * 4, "PAN", fmt_pan(tr.pan), ((tr.pan + 50) * 100) / 100, true, s.param_focus == .TrackPan, COL_CYAN)
+        },
+        .Sends => {
+            draw_fader_row(mut b, 12, FADER_LEFT_X, FADER_ROW_Y0, "DLY SND", "${tr.delay_send}%", tr.delay_send, false, s.param_focus == .TrackDelay, COL_CYAN)
+            draw_fader_row(mut b, 12, FADER_LEFT_X, FADER_ROW_Y0 + FADER_ROW_H, "REV SND", "${tr.reverb_send}%", tr.reverb_send, false, s.param_focus == .TrackReverb, COL_CYAN)
+            draw_fader_row(mut b, 12, FADER_LEFT_X, FADER_ROW_Y0 + FADER_ROW_H * 2, "DLY DIV", "${bank.delay_div}/16", ((bank.delay_div - 1) * 100) / 7, false, s.param_focus == .FxDelayDiv, COL_AMBER)
+            draw_fader_row(mut b, 12, FADER_LEFT_X, FADER_ROW_Y0 + FADER_ROW_H * 3, "FDBK", "${bank.delay_feedback}%", bank.delay_feedback, false, s.param_focus == .FxDelayFeedback, COL_AMBER)
+            draw_fader_row(mut b, 12, FADER_LEFT_X, FADER_ROW_Y0 + FADER_ROW_H * 4, "REV SZE", "${bank.reverb_size}%", bank.reverb_size, false, s.param_focus == .FxReverbSize, COL_AMBER)
+        },
+        .Master => {
+            let flt_pct = ((bank.filter + 64) * 100) / 128
+            draw_fader_row(mut b, 12, FADER_LEFT_X, FADER_ROW_Y0, "FILTER", filter_badge_text(bank.filter), flt_pct, true, s.param_focus == .FxFilter, COL_AMBER)
+            draw_fader_row(mut b, 12, FADER_LEFT_X, FADER_ROW_Y0 + FADER_ROW_H, "DRIVE", "${bank.drive}%", bank.drive, false, s.param_focus == .FxDrive, COL_TEXT)
+            draw_fader_row(mut b, 12, FADER_LEFT_X, FADER_ROW_Y0 + FADER_ROW_H * 2, "CRUSH", "${bank.crush}%", bank.crush, false, s.param_focus == .FxCrush, COL_CYAN)
+
+            // Row 3: Voice Engine SWAP button
+            let y3 = FADER_ROW_Y0 + FADER_ROW_H * 3
+            draw_text(mut b, 16, y3 + 3, "V  ENG", COL_MUTED, 11, true)
+            draw_text(mut b, FADER_LEFT_X, y3 + 3, voice_full_name(tr.voice), COL_AMBER, 11, true)
+            draw_rrect(mut b, 464, y3 + 1, 60, 18, 3, COL_SURFACE_ALT)
+            draw_text_center(mut b, 464, y3 + 1, 60, 18, "SWAP", COL_TEXT, 10, true)
+
+            // Row 4: Sample LOAD button
+            let y4 = FADER_ROW_Y0 + FADER_ROW_H * 4
+            draw_text(mut b, 16, y4 + 3, "L  SMP", COL_MUTED, 11, true)
+            let smp_txt = if tr.sample_name.is_empty() { "(built-in synth)" } else { tr.sample_name.clone() }
+            draw_text(mut b, FADER_LEFT_X, y4 + 3, smp_txt, if tr.sample_name.is_empty() { COL_DIM } else { COL_CYAN }, 11, false)
+            draw_rrect(mut b, 464, y4 + 1, 60, 18, 3, COL_SURFACE_ALT)
+            draw_text_center(mut b, 464, y4 + 1, 60, 18, "LOAD", COL_CYAN, 10, true)
+        },
+    }
+
+    // Right panel: STEP P-LOCKS header
+    let st_num = if s.cursor_step + 1 < 10 { "0${s.cursor_step + 1}" } else { "${s.cursor_step + 1}" }
+    draw_text(mut b, 552, 9, "STEP ${st_num}   P-LOCKS", COL_CYAN, 11, true)
+    let lock_txt = if step_has_lock(st) { "LOCK" } else { "CLEAN" }
+    let lock_col = if step_has_lock(st) { COL_CYAN } else { COL_DIM }
+    draw_text_right(mut b, 860, 9, 208, "VEL ${st.vel}   ${lock_txt}", lock_col, 11, true)
+
+    draw_fader_row(mut b, 552, FADER_RIGHT_X, FADER_ROW_Y0, "PITCH", fmt_signed(st.pitch, "st"), ((st.pitch + 24) * 100) / 48, true, s.param_focus == .StepPitch, COL_AMBER)
+    draw_fader_row(mut b, 552, FADER_RIGHT_X, FADER_ROW_Y0 + FADER_ROW_H, "DECAY", fmt_signed(st.decay, "%"), ((st.decay + 50) * 100) / 100, true, s.param_focus == .StepDecay, COL_CYAN)
+    draw_fader_row(mut b, 552, FADER_RIGHT_X, FADER_ROW_Y0 + FADER_ROW_H * 2, "PROB", "${st.prob}%", st.prob, false, s.param_focus == .StepProb, COL_TEXT)
+    draw_fader_row(mut b, 552, FADER_RIGHT_X, FADER_ROW_Y0 + FADER_ROW_H * 3, "RATCHET", "${st.ratchet}x", ((st.ratchet - 1) * 100) / 3, false, s.param_focus == .StepRatchet, COL_TEXT)
+
+    // Row 4 on right: VEL bar + clickable [~SLD] pill
+    let y4 = FADER_ROW_Y0 + FADER_ROW_H * 4
+    draw_text(mut b, 556, y4 + 3, "v  VEL", COL_MUTED, 11, true)
+    let vel_bar_w: i64 = 300
+    draw_rrect(mut b, FADER_RIGHT_X, y4 + 4, vel_bar_w, 12, 2, COL_SLIDER_BG)
+    let vel_fill = (clamp_i64(st.vel, 0, 127) * vel_bar_w) / 127
+    draw_rrect(mut b, FADER_RIGHT_X, y4 + 4, vel_fill, 12, 2, COL_MUTED)
+    draw_text_right(mut b, FADER_RIGHT_X + vel_bar_w + 4, y4 + 3, 44, "${st.vel}", COL_TEXT, 11, true)
+
+    // [~SLD] pill (x: 1002..1068)
+    draw_rrect(mut b, 1002, y4 + 1, 66, 18, 3, if st.slide { COL_CYAN } else { COL_SURFACE_ALT })
+    draw_text_center(mut b, 1002, y4 + 1, 66, 18, if st.slide { "~SLD" } else { "SLD" }, if st.slide { COL_BG } else { COL_MUTED }, 10, true)
+
+    draw_buf_finish(b)
+}
+
+fn apply_left_fader(mut s: StudioState, row: i64, pct: i64) {
+    let bi = clamp_i64(s.active_bank, 0, NUM_BANKS - 1).to_u64()
+    let ti = clamp_i64(s.cursor_track, 0, NUM_TRACKS - 1).to_u64()
+    let p = clamp_i64(pct, 0, 100)
+    match s.left_tab {
+        .Sound => {
+            if row == 0 {
+                s.param_focus = .TrackVol
+                s.banks[bi].tracks[ti].vol = p
+                s.status_msg = "Track ${ti + 1} VOL -> ${p}"
+            } else if row == 1 {
+                s.param_focus = .TrackTune
+                let v = (p * 48) / 100 - 24
+                s.banks[bi].tracks[ti].tune = v
+                s.status_msg = "Track ${ti + 1} TUNE -> ${fmt_signed(v, "st")}"
+            } else if row == 2 {
+                s.param_focus = .TrackDecay
+                s.banks[bi].tracks[ti].decay = p
+                s.status_msg = "Track ${ti + 1} DECAY -> ${p}"
+            } else if row == 3 {
+                s.param_focus = .TrackTone
+                s.banks[bi].tracks[ti].tone = p
+                s.status_msg = "Track ${ti + 1} TONE -> ${p}"
+            } else if row == 4 {
+                s.param_focus = .TrackPan
+                let v = p - 50
+                s.banks[bi].tracks[ti].pan = v
+                s.status_msg = "Track ${ti + 1} PAN -> ${fmt_pan(v)}"
+            }
+        },
+        .Sends => {
+            if row == 0 {
+                s.param_focus = .TrackDelay
+                s.banks[bi].tracks[ti].delay_send = p
+                s.status_msg = "Track ${ti + 1} DELAY SEND -> ${p}%"
+            } else if row == 1 {
+                s.param_focus = .TrackReverb
+                s.banks[bi].tracks[ti].reverb_send = p
+                s.status_msg = "Track ${ti + 1} REVERB SEND -> ${p}%"
+            } else if row == 2 {
+                s.param_focus = .FxDelayDiv
+                let d = clamp_i64(1 + (p * 7) / 100, 1, 8)
+                s.banks[bi].delay_div = d
+                s.status_msg = "Delay division -> ${d}/16"
+            } else if row == 3 {
+                s.param_focus = .FxDelayFeedback
+                s.banks[bi].delay_feedback = p
+                s.status_msg = "Delay feedback -> ${p}%"
+            } else if row == 4 {
+                s.param_focus = .FxReverbSize
+                s.banks[bi].reverb_size = p
+                s.status_msg = "Reverb size -> ${p}%"
+            }
+        },
+        .Master => {
+            if row == 0 {
+                s.param_focus = .FxFilter
+                let v = (p * 128) / 100 - 64
+                s.banks[bi].filter = clamp_i64(v, -64, 64)
+                s.status_msg = "Master DJ filter -> ${filter_badge_text(s.banks[bi].filter)}"
+            } else if row == 1 {
+                s.param_focus = .FxDrive
+                s.banks[bi].drive = p
+                s.status_msg = "Master drive -> ${p}%"
+            } else if row == 2 {
+                s.param_focus = .FxCrush
+                s.banks[bi].crush = p
+                s.status_msg = "Master bitcrush -> ${p}%"
+            }
+        },
+    }
+    s.dirty = true
+    synthesize_preview_scope(mut s, s.playhead_step)
+}
+
+fn apply_right_fader(mut s: StudioState, row: i64, pct: i64) {
+    let bi = clamp_i64(s.active_bank, 0, NUM_BANKS - 1).to_u64()
+    let ti = clamp_i64(s.cursor_track, 0, NUM_TRACKS - 1).to_u64()
+    let si = clamp_i64(s.cursor_step, 0, MAX_STEPS - 1).to_u64()
+    let p = clamp_i64(pct, 0, 100)
+    if row == 0 {
+        s.param_focus = .StepPitch
+        let v = (p * 48) / 100 - 24
+        s.banks[bi].tracks[ti].steps[si].pitch = v
+        s.status_msg = "Step ${si + 1} PITCH -> ${fmt_signed(v, "st")}"
+    } else if row == 1 {
+        s.param_focus = .StepDecay
+        let v = p - 50
+        s.banks[bi].tracks[ti].steps[si].decay = v
+        s.status_msg = "Step ${si + 1} DECAY -> ${fmt_signed(v, "%")}"
+    } else if row == 2 {
+        s.param_focus = .StepProb
+        s.banks[bi].tracks[ti].steps[si].prob = p
+        s.status_msg = "Step ${si + 1} PROB -> ${p}%"
+    } else if row == 3 {
+        s.param_focus = .StepRatchet
+        let r = clamp_i64(1 + (p * 3 + 50) / 100, 1, 4)
+        s.banks[bi].tracks[ti].steps[si].ratchet = r
+        s.status_msg = "Step ${si + 1} RATCHET -> ${r}x"
+    } else if row == 4 {
+        let vel = clamp_i64((p * 127) / 100, 1, 127)
+        s.banks[bi].tracks[ti].steps[si].vel = vel
+        s.status_msg = "Step ${si + 1} VEL -> ${vel}"
+    }
+    s.dirty = true
+}
+
+/// Handle mouse click (`phase=0`), drag-scrub (`phase=1`), and release (`phase=2`) on `TParamFaderDeck`.
+pub fn fader_deck_mouse(mut s: StudioState, x: i64, y: i64, phase: i64) {
+    if phase == 2 {
+        s.drag_fader_idx = -1
+        s.drag_fader_side = 0
+        return
+    }
+    // Tab bar clicks (only on mouse-down)
+    if phase == 0 && y < FADER_ROW_Y0 {
+        if x >= 12 && x <= 56 {
+            s.left_tab = .Sound
+            s.status_msg = "Track Sound (SND) parameters"
+            return
+        }
+        if x >= 62 && x <= 106 {
+            s.left_tab = .Sends
+            s.status_msg = "FX Sends & Delay/Reverb parameters"
+            return
+        }
+        if x >= 112 && x <= 156 {
+            s.left_tab = .Master
+            s.status_msg = "Master FX Bus (Filter, Drive, Crush, Voice/Sample)"
+            return
+        }
+        return
+    }
+
+    let row = clamp_i64((y - FADER_ROW_Y0) / FADER_ROW_H, 0, 4)
+
+    // Continue active fader drag smoothly even if cursor drifts vertically
+    if phase == 1 && s.drag_fader_idx >= 0 {
+        if s.drag_fader_side == 1 {
+            let pct = ((x - FADER_LEFT_X) * 100) / FADER_BAR_W
+            apply_left_fader(mut s, s.drag_fader_idx, pct)
+        } else if s.drag_fader_side == 2 {
+            let bw = if s.drag_fader_idx == 4 { 300 } else { FADER_BAR_W }
+            let pct = ((x - FADER_RIGHT_X) * 100) / bw
+            apply_right_fader(mut s, s.drag_fader_idx, pct)
+        }
+        return
+    }
+
+    // Left column interactions
+    if x < 538 {
+        if s.left_tab == .Master && row == 3 && phase == 0 {
+            let bi = clamp_i64(s.active_bank, 0, NUM_BANKS - 1).to_u64()
+            let ti = clamp_i64(s.cursor_track, 0, NUM_TRACKS - 1).to_u64()
+            let next_v = voice_next(s.banks[bi].tracks[ti].voice)
+            s.banks[bi].tracks[ti].voice = next_v
+            s.banks[bi].tracks[ti].sample_name = ""
+            s.dirty = true
+            s.status_msg = "Track ${ti + 1} voice -> ${voice_full_name(next_v)}"
+            return
+        }
+        if s.left_tab == .Master && row == 4 && phase == 0 {
+            s.show_picker = true
+            s.status_msg = "Fuzzy .flac sample browser open (Esc to close)"
+            return
+        }
+        s.drag_fader_idx = row
+        s.drag_fader_side = 1
+        let pct = ((x - FADER_LEFT_X) * 100) / FADER_BAR_W
+        apply_left_fader(mut s, row, pct)
+        return
+    }
+
+    // Right column: [~SLD] toggle pill on row 4
+    if row == 4 && x >= 1000 && phase == 0 {
+        let bi = clamp_i64(s.active_bank, 0, NUM_BANKS - 1).to_u64()
+        let ti = clamp_i64(s.cursor_track, 0, NUM_TRACKS - 1).to_u64()
+        let si = clamp_i64(s.cursor_step, 0, MAX_STEPS - 1).to_u64()
+        s.banks[bi].tracks[ti].steps[si].slide = !s.banks[bi].tracks[ti].steps[si].slide
+        s.dirty = true
+        s.status_msg = "Step ${si + 1} 303 slide: ${if s.banks[bi].tracks[ti].steps[si].slide { "ON" } else { "OFF" }}"
+        return
+    }
+
+    s.drag_fader_idx = row
+    s.drag_fader_side = 2
+    let bw = if row == 4 { 300 } else { FADER_BAR_W }
+    let pct = ((x - FADER_RIGHT_X) * 100) / bw
+    apply_right_fader(mut s, row, pct)
+}

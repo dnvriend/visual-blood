@@ -1,0 +1,568 @@
+namespace visual_blood_gui
+
+// Streaming TChatView runtime & provider codegen (AWS Bedrock ConverseStream, OpenAI/Anthropic/Ollama SSE, local GGUF, demo fallback).
+
+pub fn project_has_chat_view(project: visual_blood_core.Project) -> bool {
+    for f in project.forms {
+        for c in f.components {
+            if c.kind == "TChatView" { return true }
+        }
+    }
+    false
+}
+
+fn emit_chat_json_helpers() -> str {
+    let out = "pub fn chat_kv_opt(spec: str, key: str, fallback: str) -> str {\n"
+    out = "${out}    let prefix = \"$${key}=\"\n"
+    out = "${out}    for part in spec.split(\";\") {\n"
+    out = "${out}        let t = part.trim()\n"
+    out = "${out}        if t.starts_with(prefix) && t.len() > prefix.len() {\n"
+    out = "${out}            return t[prefix.len()..t.len()].trim().clone()\n"
+    out = "${out}        }\n"
+    out = "${out}    }\n"
+    out = "${out}    fallback.clone()\n"
+    out = "${out}}\n\n"
+    out = "${out}pub fn chat_json_escape(s: str) -> str {\n"
+    out = "${out}    s.replace(\"\\\\\", \"\\\\\\\\\").replace(\"\\\"\", \"\\\\\\\"\").replace(\"\\r\", \"\").replace(\"\\n\", \"\\\\n\").replace(\"\\t\", \"\\\\t\")\n"
+    out = "${out}}\n\n"
+    out = "${out}pub fn chat_json_extract_str(line: str, key: str) -> str {\n"
+    out = "${out}    let needle = \"\\\"$${key}\\\":\"\n"
+    out = "${out}    let pos = try { line.find(needle)? } catch { _ => return \"\" }\n"
+    out = "${out}    let bs = std.bytes.of_str(line)\n"
+    out = "${out}    let i: u64 = pos + needle.len()\n"
+    out = "${out}    while i < bs.len() && (bs[i] == 32u8 || bs[i] == 9u8) { i = i + 1 }\n"
+    out = "${out}    if i >= bs.len() || bs[i] != 34u8 { return \"\" }\n"
+    out = "${out}    i = i + 1\n"
+    out = "${out}    let buf = std.bytes.Bytes.with_capacity(64)\n"
+    out = "${out}    while i < bs.len() {\n"
+    out = "${out}        let b = bs[i]\n"
+    out = "${out}        if b == 34u8 { break }\n"
+    out = "${out}        if b == 92u8 && (i + 1) < bs.len() {\n"
+    out = "${out}            let nxt = bs[i + 1]\n"
+    out = "${out}            if nxt == 110u8 { buf.push_byte(10u8) }\n"
+    out = "${out}            else if nxt == 116u8 { buf.push_byte(9u8) }\n"
+    out = "${out}            else if nxt == 114u8 { () }\n"
+    out = "${out}            else { buf.push_byte(nxt) }\n"
+    out = "${out}            i = i + 2\n"
+    out = "${out}        } else {\n"
+    out = "${out}            buf.push_byte(b)\n"
+    out = "${out}            i = i + 1\n"
+    out = "${out}        }\n"
+    out = "${out}    }\n"
+    out = "${out}    try { buf.to_str()? } catch { _ => \"\" }\n"
+    out = "${out}}\n\n"
+    out = "${out}pub fn chat_extract_stream_delta(line: str, protocol: str) -> str {\n"
+    out = "${out}    if protocol == \"raw\" { return line.clone() }\n"
+    out = "${out}    let trimmed = line.trim()\n"
+    out = "${out}    if trimmed.is_empty() || trimmed == \"data: [DONE]\" || trimmed == \"[DONE]\" { return \"\" }\n"
+    out = "${out}    let payload = if trimmed.starts_with(\"data:\") {\n"
+    out = "${out}        trimmed[5..trimmed.len()].trim()\n"
+    out = "${out}    } else {\n"
+    out = "${out}        trimmed\n"
+    out = "${out}    }\n"
+    out = "${out}    if payload.is_empty() || payload == \"[DONE]\" { return \"\" }\n"
+    out = "${out}    let d = chat_json_extract_str(payload, \"delta\")\n"
+    out = "${out}    if !d.is_empty() { return d }\n"
+    out = "${out}    let c = chat_json_extract_str(payload, \"content\")\n"
+    out = "${out}    if !c.is_empty() { return c }\n"
+    out = "${out}    chat_json_extract_str(payload, \"text\")\n"
+    out = "${out}}\n\n"
+    out
+}
+
+fn emit_chat_state_helpers() -> str {
+    let out = "pub fn chat_append_user(mut chat: TChatView, text: str) {\n"
+    out = "${out}    let clean = text.trim()\n"
+    out = "${out}    if clean.is_empty() { return }\n"
+    out = "${out}    chat.messages.push(ChatMessage { role: \"user\", content: clean.clone() })\n"
+    out = "${out}}\n\n"
+    out = "${out}pub fn chat_append_assistant(mut chat: TChatView, text: str) {\n"
+    out = "${out}    chat.messages.push(ChatMessage { role: \"assistant\", content: text.clone() })\n"
+    out = "${out}}\n\n"
+    out = "${out}pub fn chat_push_delta(mut chat: TChatView, delta: str) {\n"
+    out = "${out}    if delta.is_empty() { return }\n"
+    out = "${out}    if chat.messages.is_empty() || chat.messages[chat.messages.len() - 1].role != \"assistant\" {\n"
+    out = "${out}        chat.messages.push(ChatMessage { role: \"assistant\", content: delta.clone() })\n"
+    out = "${out}    } else {\n"
+    out = "${out}        let idx = chat.messages.len() - 1\n"
+    out = "${out}        let prev = chat.messages[idx].content.clone()\n"
+    out = "${out}        chat.messages[idx].content = \"$${prev}$${delta}\"\n"
+    out = "${out}    }\n"
+    out = "${out}    chat.token_count = chat.token_count + 1\n"
+    out = "${out}}\n\n"
+    out = "${out}pub fn chat_finish_stream(mut chat: TChatView) {\n"
+    out = "${out}    chat.streaming = false\n"
+    out = "${out}}\n\n"
+    out = "${out}pub fn chat_clear(mut chat: TChatView) {\n"
+    out = "${out}    chat.messages = []\n"
+    out = "${out}    chat.streaming = false\n"
+    out = "${out}    chat.token_count = 0\n"
+    out = "${out}}\n\n"
+    out = "${out}pub fn chat_last_assistant_text(chat: TChatView) -> str {\n"
+    out = "${out}    let i: u64 = chat.messages.len()\n"
+    out = "${out}    while i > 0 {\n"
+    out = "${out}        i = i - 1\n"
+    out = "${out}        if chat.messages[i].role == \"assistant\" {\n"
+    out = "${out}            return chat.messages[i].content.clone()\n"
+    out = "${out}        }\n"
+    out = "${out}    }\n"
+    out = "${out}    \"\"\n"
+    out = "${out}}\n\n"
+    out
+}
+
+fn emit_chat_widget_renderer() -> str {
+    let out = "fn rad_chat_view(chat: TChatView, ev: str, min_h: f64) -> blood_swift_kit.Node {\n"
+    out = "${out}    let hdr: Vec<blood_swift_kit.Node> = [\n"
+    out = "${out}        blood_swift_kit.symbol(\"sparkles\"),\n"
+    out = "${out}        blood_swift_kit.text(if chat.caption.is_empty() { \"AI Chat\" } else { chat.caption.clone() }, \"bold\"),\n"
+    out = "${out}    ]\n"
+    out = "${out}    if !chat.profiles.is_empty() {\n"
+    out = "${out}        hdr.push(blood_swift_kit.with_frame(blood_swift_kit.picker(\"Profile\", chat.profiles.clone(), chat.selected_profile_index, \"$${ev}:profile\"), 185.0, 0.0))\n"
+    out = "${out}    }\n"
+    out = "${out}    if !chat.models.is_empty() {\n"
+    out = "${out}        hdr.push(blood_swift_kit.with_frame(blood_swift_kit.picker(\"Model\", chat.models.clone(), chat.selected_model_index, \"$${ev}:model\"), 240.0, 0.0))\n"
+    out = "${out}    } else if !chat.binding.is_empty() {\n"
+    out = "${out}        hdr.push(blood_swift_kit.badge(chat.binding.clone()))\n"
+    out = "${out}    }\n"
+    out = "${out}    hdr.push(blood_swift_kit.spacer())\n"
+    out = "${out}    if chat.streaming {\n"
+    out = "${out}        hdr.push(blood_swift_kit.spinner(true))\n"
+    out = "${out}        hdr.push(blood_swift_kit.badge(\"Streaming · $${chat.token_count} tok\"))\n"
+    out = "${out}    } else if chat.token_count > 0 {\n"
+    out = "${out}        hdr.push(blood_swift_kit.badge(\"$${chat.token_count} chunks\"))\n"
+    out = "${out}    }\n"
+    out = "${out}    hdr.push(blood_swift_kit.button(if chat.show_system { \"Hide System\" } else { \"System\" }, \"$${ev}:toggle_system\", \"\"))\n"
+    out = "${out}    hdr.push(blood_swift_kit.button(\"Clear\", \"$${ev}:clear\", \"\"))\n"
+    out = "${out}    let msg_nodes: Vec<blood_swift_kit.Node> = []\n"
+    out = "${out}    if chat.messages.is_empty() {\n"
+    out = "${out}        msg_nodes.push(blood_swift_kit.empty_state(if chat.caption.is_empty() { \"AI Chat\" } else { chat.caption.clone() }, \"bubble.left.and.text.bubble.right\", \"Type a prompt below and press Enter or click Send to stream a live response.\"))\n"
+    out = "${out}    } else {\n"
+    out = "${out}        let i: u64 = 0\n"
+    out = "${out}        while i < chat.messages.len() {\n"
+    out = "${out}            let m = chat.messages[i].clone()\n"
+    out = "${out}            let is_last = (i + 1u64) == chat.messages.len()\n"
+    out = "${out}            if m.role == \"user\" {\n"
+    out = "${out}                msg_nodes.push(blood_swift_kit.hstack(8.0, 0.0, [\n"
+    out = "${out}                    blood_swift_kit.spacer(),\n"
+    out = "${out}                    blood_swift_kit.with_chrome(\n"
+    out = "${out}                        blood_swift_kit.vstack(2.0, 10.0, [\n"
+    out = "${out}                            blood_swift_kit.caption(\"You\"),\n"
+    out = "${out}                            blood_swift_kit.markdown(m.content.clone()),\n"
+    out = "${out}                        ]),\n"
+    out = "${out}                        \"accent_soft\", \"primary\", \"accent\", 10.0\n"
+    out = "${out}                    ),\n"
+    out = "${out}                ]))\n"
+    out = "${out}            } else {\n"
+    out = "${out}                let body_txt = if chat.streaming && is_last {\n"
+    out = "${out}                    if m.content.is_empty() { \"Thinking… ▍\" } else { \"$${m.content} ▍\" }\n"
+    out = "${out}                } else if m.content.is_empty() {\n"
+    out = "${out}                    \"(empty response)\"\n"
+    out = "${out}                } else {\n"
+    out = "${out}                    m.content.clone()\n"
+    out = "${out}                }\n"
+    out = "${out}                let bot_lbl = if chat.model.is_empty() { \"Assistant\" } else { \"Assistant · $${chat.model}\" }\n"
+    out = "${out}                msg_nodes.push(blood_swift_kit.hstack(8.0, 0.0, [\n"
+    out = "${out}                    blood_swift_kit.with_chrome(\n"
+    out = "${out}                        blood_swift_kit.vstack(2.0, 10.0, [\n"
+    out = "${out}                            blood_swift_kit.caption(bot_lbl),\n"
+    out = "${out}                            blood_swift_kit.markdown(body_txt),\n"
+    out = "${out}                        ]),\n"
+    out = "${out}                        \"panel\", \"primary\", \"separator\", 10.0\n"
+    out = "${out}                    ),\n"
+    out = "${out}                    blood_swift_kit.spacer(),\n"
+    out = "${out}                ]))\n"
+    out = "${out}            }\n"
+    out = "${out}            i = i + 1\n"
+    out = "${out}        }\n"
+    out = "${out}    }\n"
+    out = "${out}    let action_btn = if chat.streaming {\n"
+    out = "${out}        blood_swift_kit.destructive_button(\"Stop\", \"$${ev}:stop\", \"\")\n"
+    out = "${out}    } else {\n"
+    out = "${out}        blood_swift_kit.primary_button(\"Send\", \"$${ev}:send\", \"\")\n"
+    out = "${out}    }\n"
+    out = "${out}    let stack_parts: Vec<blood_swift_kit.Node> = [\n"
+    out = "${out}        blood_swift_kit.with_chrome(blood_swift_kit.hstack(6.0, 8.0, hdr), \"header\", \"primary\", \"\", 0.0),\n"
+    out = "${out}        blood_swift_kit.divider(),\n"
+    out = "${out}    ]\n"
+    out = "${out}    if chat.show_system {\n"
+    out = "${out}        stack_parts.push(blood_swift_kit.with_chrome(\n"
+    out = "${out}            blood_swift_kit.hstack(6.0, 6.0, [\n"
+    out = "${out}                blood_swift_kit.caption(\"System:\"),\n"
+    out = "${out}                blood_swift_kit.text_field(\"Set system prompt...\", chat.system_prompt.clone(), \"$${ev}:system\"),\n"
+    out = "${out}            ]),\n"
+    out = "${out}            \"chrome\", \"primary\", \"\", 0.0\n"
+    out = "${out}        ))\n"
+    out = "${out}        stack_parts.push(blood_swift_kit.divider())\n"
+    out = "${out}    }\n"
+    out = "${out}    stack_parts.push(blood_swift_kit.scroll_follow(chat.auto_scroll, \"$${chat.messages.len()}:$${chat.token_count}\", [blood_swift_kit.vstack(8.0, 10.0, msg_nodes)]))\n"
+    out = "${out}    stack_parts.push(blood_swift_kit.divider())\n"
+    out = "${out}    let input_ph = if chat.enter_to_submit { chat.placeholder.clone() } else { \"Ask anything...\" }\n"
+    out = "${out}    stack_parts.push(blood_swift_kit.hstack(8.0, 8.0, [\n"
+    out = "${out}        blood_swift_kit.text_field(input_ph, chat.draft.clone(), \"$${ev}:draft\"),\n"
+    out = "${out}        blood_swift_kit.checkbox(\"Enter ↵\", chat.enter_to_submit, \"$${ev}:enter_to_submit\"),\n"
+    out = "${out}        blood_swift_kit.checkbox(\"Auto-scroll\", chat.auto_scroll, \"$${ev}:auto_scroll\"),\n"
+    out = "${out}        action_btn,\n"
+    out = "${out}    ]))\n"
+    out = "${out}    let root = blood_swift_kit.with_chrome(\n"
+    out = "${out}        blood_swift_kit.with_style(blood_swift_kit.vstack(0.0, 0.0, stack_parts), \"expand\"),\n"
+    out = "${out}        \"panel\", \"primary\", \"separator\", 8.0\n"
+    out = "${out}    )\n"
+    out = "${out}    if min_h > 80.0 { blood_swift_kit.with_frame(root, 0.0, min_h) } else { root }\n"
+    out = "${out}}\n\n"
+    out
+}
+
+fn emit_chat_stream_pool() -> str {
+    let out = "pub struct ChatStreamPool {\n"
+    out = "${out}    pub active_key: str = \"\"\n"
+    out = "${out}    pub protocol: str = \"sse\"\n"
+    out = "${out}    pub buf: str = \"\"\n"
+    out = "${out}    pub children: Vec<std.sys.IoChild> = []\n"
+    out = "${out}}\n\n"
+    out = "${out}pub fn chat_stream_stop(mut pool: ChatStreamPool) needs { std.sys.Process } {\n"
+    out = "${out}    while !pool.children.is_empty() {\n"
+    out = "${out}        try {\n"
+    out = "${out}            let c = pool.children.pop()?\n"
+    out = "${out}            std.sys.IoChild.abort(move c)\n"
+    out = "${out}        } catch { _ => () }\n"
+    out = "${out}    }\n"
+    out = "${out}    pool.active_key = \"\"\n"
+    out = "${out}    pool.buf = \"\"\n"
+    out = "${out}}\n\n"
+    out = "${out}pub fn chat_stream_close(move pool: ChatStreamPool) needs { std.sys.Process } {\n"
+    out = "${out}    for c in move pool.children {\n"
+    out = "${out}        std.sys.IoChild.abort(move c)\n"
+    out = "${out}    }\n"
+    out = "${out}}\n\n"
+    out = "${out}pub fn chat_stream_spawn(mut pool: ChatStreamPool, key: str, protocol: str, cmd: std.sys.Command) -> bool needs { std.sys.Process } {\n"
+    out = "${out}    chat_stream_stop(mut pool)\n"
+    out = "${out}    let opts = std.sys.SpawnOptions {\n"
+    out = "${out}        stdin: std.sys.StdinMode.Null,\n"
+    out = "${out}        stdout: std.sys.Stream.Capture,\n"
+    out = "${out}        stderr: std.sys.Stream.MergeStdout,\n"
+    out = "${out}        own_group: true,\n"
+    out = "${out}        reset_sigpipe: true,\n"
+    out = "${out}    }\n"
+    out = "${out}    try {\n"
+    out = "${out}        let child = std.sys.spawn_io(cmd, opts)?\n"
+    out = "${out}        pool.children.push(move child)\n"
+    out = "${out}        pool.active_key = key.clone()\n"
+    out = "${out}        pool.protocol = protocol.clone()\n"
+    out = "${out}        pool.buf = \"\"\n"
+    out = "${out}        true\n"
+    out = "${out}    } catch { _ => false }\n"
+    out = "${out}}\n\n"
+    out = "${out}pub fn chat_stream_poll(mut pool: ChatStreamPool) -> (str, str, bool) needs { std.sys.Process } {\n"
+    out = "${out}    if pool.children.is_empty() { return (\"\", \"\", false) }\n"
+    out = "${out}    let key = pool.active_key.clone()\n"
+    out = "${out}    let delta = \"\"\n"
+    out = "${out}    let finished = false\n"
+    out = "${out}    try {\n"
+    out = "${out}        let c = pool.children.pop()?\n"
+    out = "${out}        let rbuf = std.bytes.Bytes.with_capacity(4096)\n"
+    out = "${out}        let n = try { std.sys.IoChild.read_stdout_within(mut c, mut rbuf, 2000000u64)? } catch { _ => 0u64 }\n"
+    out = "${out}        if n > 0 {\n"
+    out = "${out}            let chunk = try { rbuf.to_str()? } catch { _ => \"\" }\n"
+    out = "${out}            if !chunk.is_empty() {\n"
+    out = "${out}                if pool.protocol == \"raw\" {\n"
+    out = "${out}                    delta = chunk\n"
+    out = "${out}                } else {\n"
+    out = "${out}                    pool.buf = \"$${pool.buf}$${chunk}\"\n"
+    out = "${out}                    loop {\n"
+    out = "${out}                        let nl = try { pool.buf.find(\"\\n\")? } catch { _ => break }\n"
+    out = "${out}                        let line = pool.buf[0..nl].clone()\n"
+    out = "${out}                        pool.buf = pool.buf[nl + 1..pool.buf.len()].clone()\n"
+    out = "${out}                        let tok = chat_extract_stream_delta(line, pool.protocol.clone())\n"
+    out = "${out}                        if !tok.is_empty() { delta = \"$${delta}$${tok}\" }\n"
+    out = "${out}                    }\n"
+    out = "${out}                }\n"
+    out = "${out}            }\n"
+    out = "${out}        }\n"
+    out = "${out}        let exited = try { std.sys.IoChild.try_wait(mut c)? } catch { _ => .None }\n"
+    out = "${out}        match exited {\n"
+    out = "${out}            .Some(_) => {\n"
+    out = "${out}                std.sys.IoChild.abort(move c)\n"
+    out = "${out}                if !pool.buf.trim().is_empty() {\n"
+    out = "${out}                    let tail = chat_extract_stream_delta(pool.buf.clone(), pool.protocol.clone())\n"
+    out = "${out}                    if !tail.is_empty() { delta = \"$${delta}$${tail}\" }\n"
+    out = "${out}                    pool.buf = \"\"\n"
+    out = "${out}                }\n"
+    out = "${out}                pool.active_key = \"\"\n"
+    out = "${out}                finished = true\n"
+    out = "${out}            },\n"
+    out = "${out}            .None => pool.children.push(move c),\n"
+    out = "${out}        }\n"
+    out = "${out}    } catch { _ => () }\n"
+    out = "${out}    (key, delta, finished)\n"
+    out = "${out}}\n\n"
+    out
+}
+
+fn emit_chat_aws_profile_helpers() -> str {
+    let out = "pub fn chat_list_aws_profiles() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {\n"
+    out = "${out}    let home = std.sys.Env.var(\"HOME\") ?? \"\"\n"
+    out = "${out}    let found: Vec<str> = []\n"
+    out = "${out}    if !home.is_empty() {\n"
+    out = "${out}        let files: Vec<str> = [\"$${home}/.aws/config\", \"$${home}/.aws/credentials\"]\n"
+    out = "${out}        for fp in files {\n"
+    out = "${out}            let txt = try { std.sys.Fs.read_text(fp)? } catch { _ => \"\" }\n"
+    out = "${out}            for ln in txt.lines() {\n"
+    out = "${out}                let t = ln.trim()\n"
+    out = "${out}                if t.starts_with(\"[\") && t.ends_with(\"]\") && t.len() > 2 {\n"
+    out = "${out}                    let inner = t[1..t.len() - 1].trim()\n"
+    out = "${out}                    let name = if inner.starts_with(\"profile \") { inner[8..inner.len()].trim().clone() } else if inner.starts_with(\"sso-session \") || inner.starts_with(\"services \") { \"\" } else { inner.clone() }\n"
+    out = "${out}                    if !name.is_empty() {\n"
+    out = "${out}                        let dup = false\n"
+    out = "${out}                        for f in found { if f == name { dup = true } }\n"
+    out = "${out}                        if !dup { found.push(name) }\n"
+    out = "${out}                    }\n"
+    out = "${out}                }\n"
+    out = "${out}            }\n"
+    out = "${out}        }\n"
+    out = "${out}    }\n"
+    out = "${out}    if found.is_empty() { found.push(\"default\") }\n"
+    out = "${out}    found\n"
+    out = "${out}}\n\n"
+    out = "${out}pub fn chat_aws_profile_region(profile: str, fallback: str) -> str needs { std.sys.Env, std.sys.Fs } {\n"
+    out = "${out}    let home = std.sys.Env.var(\"HOME\") ?? \"\"\n"
+    out = "${out}    if !home.is_empty() && !profile.trim().is_empty() {\n"
+    out = "${out}        let txt = try { std.sys.Fs.read_text(\"$${home}/.aws/config\")? } catch { _ => \"\" }\n"
+    out = "${out}        let want1 = \"[profile $${profile.trim()}]\"\n"
+    out = "${out}        let want2 = \"[$${profile.trim()}]\"\n"
+    out = "${out}        let in_sec = false\n"
+    out = "${out}        for ln in txt.lines() {\n"
+    out = "${out}            let t = ln.trim()\n"
+    out = "${out}            if t.starts_with(\"[\") && t.ends_with(\"]\") { in_sec = (t == want1 || t == want2); continue }\n"
+    out = "${out}            if in_sec && t.starts_with(\"region\") {\n"
+    out = "${out}                let parts = t.split(\"=\")\n"
+    out = "${out}                if parts.len() >= 2 && !parts[1].trim().is_empty() { return parts[1].trim().clone() }\n"
+    out = "${out}            }\n"
+    out = "${out}        }\n"
+    out = "${out}    }\n"
+    out = "${out}    fallback.clone()\n"
+    out = "${out}}\n\n"
+    out = "${out}pub fn chat_init_aws_profiles(mut chat: TChatView) needs { std.sys.Env, std.sys.Fs } {\n"
+    out = "${out}    let profs = chat_list_aws_profiles()\n"
+    out = "${out}    chat.profiles = profs.clone()\n"
+    out = "${out}    let env_pf = std.sys.Env.var(\"AWS_PROFILE\") ?? \"\"\n"
+    out = "${out}    let idx: i64 = 0\n"
+    out = "${out}    if !env_pf.is_empty() {\n"
+    out = "${out}        let i: u64 = 0\n"
+    out = "${out}        while i < profs.len() {\n"
+    out = "${out}            if profs[i] == env_pf { idx = i.to_i64() }\n"
+    out = "${out}            i = i + 1\n"
+    out = "${out}        }\n"
+    out = "${out}    }\n"
+    out = "${out}    chat.selected_profile_index = idx\n"
+    out = "${out}    if !profs.is_empty() { chat.profile = profs[idx.to_u64()].clone() }\n"
+    out = "${out}}\n\n"
+    out
+}
+
+fn emit_chat_provider_cmds() -> str {
+    let py_bedrock = "import sys,json,subprocess\nm,sp,pr,rg,pf=sys.argv[1:6]\ntry:\n import boto3\n sess=boto3.Session(profile_name=pf,region_name=rg) if pf.strip() else boto3.Session(region_name=rg)\n cl=sess.client('bedrock-runtime')\n kw={'modelId':m,'messages':[{'role':'user','content':[{'text':pr}]}]}\n if sp.strip(): kw['system']=[{'text':sp}]\n rs=cl.converse_stream(**kw)\n for ev in rs.get('stream',[]):\n  t=ev.get('contentBlockDelta',{}).get('delta',{}).get('text')\n  if t: print(json.dumps({'delta':t}),flush=True)\nexcept Exception as e:\n cmd=['aws','bedrock-runtime','converse','--region',rg,'--model-id',m,'--messages',json.dumps([{'role':'user','content':[{'text':pr}]}]),'--output','json']\n if pf.strip(): cmd[1:1]=['--profile',pf]\n p=subprocess.run(cmd,capture_output=True,text=True)\n if p.returncode==0:\n  d=json.loads(p.stdout)\n  for b in d.get('output',{}).get('message',{}).get('content',[]):\n   if 'text' in b: print(json.dumps({'delta':b['text']}),flush=True)\n else:\n  print(json.dumps({'delta':'Bedrock error: '+(p.stderr.strip() or str(e))}),flush=True)"
+    let esc_py = escape_blood_str(py_bedrock)
+    let out = "pub fn aws_bedrock_converse(model_id: str, prompt: str, aws_region: str, aws_profile: str) -> str needs { std.sys.Process } {\n"
+    out = "${out}    let msgs = \"[{\\\"role\\\":\\\"user\\\",\\\"content\\\":[{\\\"text\\\":\\\"$${chat_json_escape(prompt)}\\\"}]}]\"\n"
+    out = "${out}    let args: Vec<str> = [\"bedrock-runtime\", \"converse\", \"--region\", aws_region.clone(), \"--model-id\", model_id.clone(), \"--messages\", msgs, \"--output\", \"json\"]\n"
+    out = "${out}    if !aws_profile.trim().is_empty() { args.push(\"--profile\"); args.push(aws_profile.trim().clone()) }\n"
+    out = "${out}    let cmd = std.sys.Command { program: \"aws\", args: args, cwd: \".\", stdout: std.sys.Stream.Capture, stderr: std.sys.Stream.MergeStdout, timeout_ns: 60000000000u64 }\n"
+    out = "${out}    try { std.sys.Process.run_status(cmd)?.stdout } catch { _ => \"\" }\n"
+    out = "${out}}\n\n"
+    out = "${out}pub fn aws_bedrock_converse_stream_cmd(model_id: str, system_prompt: str, prompt: str, aws_region: str, aws_profile: str) -> std.sys.Command {\n"
+    out = "${out}    std.sys.Command {\n"
+    out = "${out}        program: \"/usr/bin/env\",\n"
+    out = "${out}        args: [\"python3\", \"-u\", \"-c\", \"${esc_py}\", model_id.clone(), system_prompt.clone(), prompt.clone(), aws_region.clone(), aws_profile.clone()],\n"
+    out = "${out}        cwd: \".\",\n"
+    out = "${out}        stdout: std.sys.Stream.Capture,\n"
+    out = "${out}        stderr: std.sys.Stream.MergeStdout,\n"
+    out = "${out}        timeout_ns: 0u64,\n"
+    out = "${out}    }\n"
+    out = "${out}}\n\n"
+    out = "${out}pub fn llm_stream_cmd(endpoint: str, model: str, system_prompt: str, prompt: str, api_key: str, transport: str) -> std.sys.Command needs { std.sys.Env } {\n"
+    out = "${out}    if transport == \"local-gguf\" {\n"
+    out = "${out}        return std.sys.Command { program: \"llama-cli\", args: [\"-m\", endpoint.clone(), \"-p\", prompt.clone(), \"-n\", \"512\", \"--no-display-prompt\"], cwd: \".\", stdout: std.sys.Stream.Capture, stderr: std.sys.Stream.MergeStdout, timeout_ns: 0u64 }\n"
+    out = "${out}    }\n"
+    out = "${out}    let ep = if endpoint.trim().is_empty() { \"https://api.openai.com/v1/chat/completions\" } else { endpoint.trim().clone() }\n"
+    out = "${out}    let esc_p = chat_json_escape(prompt)\n"
+    out = "${out}    let esc_s = chat_json_escape(system_prompt)\n"
+    out = "${out}    let args: Vec<str> = [\"-sSN\", \"--no-buffer\", \"-X\", \"POST\", \"-H\", \"Content-Type: application/json\"]\n"
+    out = "${out}    if transport == \"anthropic\" {\n"
+    out = "${out}        let key = if !api_key.trim().is_empty() { api_key.trim().clone() } else { std.sys.Env.var(\"ANTHROPIC_API_KEY\") ?? \"\" }\n"
+    out = "${out}        if !key.is_empty() { args.push(\"-H\"); args.push(\"x-api-key: $${key}\") }\n"
+    out = "${out}        args.push(\"-H\"); args.push(\"anthropic-version: 2023-06-01\")\n"
+    out = "${out}        let body = \"{\\\"model\\\":\\\"$${model}\\\",\\\"max_tokens\\\":1024,\\\"stream\\\":true,\\\"system\\\":\\\"$${esc_s}\\\",\\\"messages\\\":[{\\\"role\\\":\\\"user\\\",\\\"content\\\":\\\"$${esc_p}\\\"}]}\"\n"
+    out = "${out}        args.push(\"-d\"); args.push(body); args.push(ep)\n"
+    out = "${out}    } else {\n"
+    out = "${out}        let key = if !api_key.trim().is_empty() { api_key.trim().clone() } else { std.sys.Env.var(\"OPENAI_API_KEY\") ?? \"\" }\n"
+    out = "${out}        if !key.is_empty() { args.push(\"-H\"); args.push(\"Authorization: Bearer $${key}\") }\n"
+    out = "${out}        let body = if ep.contains(\"/responses\") {\n"
+    out = "${out}            \"{\\\"model\\\":\\\"$${model}\\\",\\\"stream\\\":true,\\\"instructions\\\":\\\"$${esc_s}\\\",\\\"input\\\":\\\"$${esc_p}\\\"}\"\n"
+    out = "${out}        } else {\n"
+    out = "${out}            \"{\\\"model\\\":\\\"$${model}\\\",\\\"stream\\\":true,\\\"messages\\\":[{\\\"role\\\":\\\"system\\\",\\\"content\\\":\\\"$${esc_s}\\\"},{\\\"role\\\":\\\"user\\\",\\\"content\\\":\\\"$${esc_p}\\\"}]}\"\n"
+    out = "${out}        }\n"
+    out = "${out}        args.push(\"-d\"); args.push(body); args.push(ep)\n"
+    out = "${out}    }\n"
+    out = "${out}    std.sys.Command { program: \"/usr/bin/curl\", args: args, cwd: \".\", stdout: std.sys.Stream.Capture, stderr: std.sys.Stream.MergeStdout, timeout_ns: 0u64 }\n"
+    out = "${out}}\n\n"
+    out = "${out}pub fn chat_demo_stream_cmd(prompt: str) -> std.sys.Command {\n"
+    out = "${out}    let script = \"for w in Streaming reply from Visual Blood TChatView. Bind to TAwsBedrock or TLlmClient in the Object Inspector for live LLM tokens. Echo:; do printf '%s ' \\\"$$$$w\\\"; sleep 0.03; done; printf '%s\\\\n' \\\"$$$$1\\\"\"\n"
+    out = "${out}    std.sys.Command {\n"
+    out = "${out}        program: \"/bin/sh\",\n"
+    out = "${out}        args: [\"-c\", script, \"_\", prompt.clone()],\n"
+    out = "${out}        cwd: \".\",\n"
+    out = "${out}        stdout: std.sys.Stream.Capture,\n"
+    out = "${out}        stderr: std.sys.Stream.MergeStdout,\n"
+    out = "${out}        timeout_ns: 0u64,\n"
+    out = "${out}    }\n"
+    out = "${out}}\n\n"
+    out
+}
+
+fn chat_push_unique_model(mut list: Vec<str>, item: str) {
+    let t = item.trim()
+    if t.is_empty() { return }
+    for ex in list {
+        if ex == t { return }
+    }
+    list.push(t.clone())
+}
+
+fn chat_query_opt_codegen(spec: str, key: str) -> str {
+    let prefix = "${key}="
+    for part in spec.split(";") {
+        let t = part.trim()
+        if t.starts_with(prefix) && t.len() > prefix.len() {
+            return t[prefix.len()..t.len()].trim().clone()
+        }
+    }
+    ""
+}
+
+pub fn emit_chat_init_models(f: visual_blood_core.Form, c: visual_blood_core.Component) -> (str, str) {
+    let models: Vec<str> = []
+    match find_nv_by_id(f.non_visuals.clone(), c.binding) {
+        .Some(nv) => {
+            let custom = chat_query_opt_codegen(nv.query, "models")
+            if nv.kind == "TAwsBedrock" {
+                chat_push_unique_model(mut models, nv.target)
+                if !custom.is_empty() {
+                    for part in custom.split("|") { chat_push_unique_model(mut models, part) }
+                } else {
+                    chat_push_unique_model(mut models, "eu.amazon.nova-micro-v1:0")
+                    chat_push_unique_model(mut models, "eu.amazon.nova-lite-v1:0")
+                    chat_push_unique_model(mut models, "eu.anthropic.claude-haiku-4-5-20251001-v1:0")
+                }
+            } else if nv.kind == "TLlmClient" {
+                let qm = chat_query_opt_codegen(nv.query, "model")
+                chat_push_unique_model(mut models, qm)
+                if !custom.is_empty() {
+                    for part in custom.split("|") { chat_push_unique_model(mut models, part) }
+                } else {
+                    chat_push_unique_model(mut models, "gpt-4o-mini")
+                    chat_push_unique_model(mut models, "gpt-4o")
+                    chat_push_unique_model(mut models, "claude-3-5-haiku-latest")
+                }
+            } else {
+                chat_push_unique_model(mut models, "demo-stream")
+            }
+        },
+        .None => chat_push_unique_model(mut models, "demo-stream"),
+    }
+    let lit = "["
+    let first = true
+    for m in models {
+        if !first { lit = "${lit}, " }
+        lit = "${lit}\"${escape_blood_str(m)}\""
+        first = false
+    }
+    lit = "${lit}]"
+    let sel = if models.is_empty() { "" } else { escape_blood_str(models[0]) }
+    (lit, sel)
+}
+
+pub fn emit_chat_dispatch_cases(
+    f: visual_blood_core.Form,
+    c: visual_blood_core.Component,
+    fname: str,
+    cid: str,
+    ev_key: str,
+) -> (str, str) {
+    let send_body = "let __p = app.${fname}.${cid}.draft.trim().clone(); if !__p.is_empty() { chat_append_user(mut app.${fname}.${cid}, __p.clone()); app.${fname}.${cid}.draft = \"\"; chat_append_assistant(mut app.${fname}.${cid}, \"\"); app.${fname}.${cid}.streaming = true; app.${fname}.${cid}.token_count = 0; app.${fname}.status = \"Streaming...\"; blood_swift_kit.render(render_app(app)); "
+    let model_sync = ""
+    let bound_nv = find_nv_by_id(f.non_visuals.clone(), c.binding)
+    match bound_nv {
+        .Some(nv) => {
+            let bnvid = safe_ident(nv.id)
+            if nv.kind == "TAwsBedrock" {
+                model_sync = "app.${fname}.${bnvid}.target = e.value.clone(); "
+                send_body = "${send_body}let __pf = if !app.${fname}.${cid}.profile.trim().is_empty() { app.${fname}.${cid}.profile.clone() } else { chat_kv_opt(app.${fname}.${bnvid}.query.clone(), \"profile\", \"\") }; let __rg = chat_aws_profile_region(__pf.clone(), chat_kv_opt(app.${fname}.${bnvid}.query.clone(), \"region\", \"eu-central-1\")); let __mid = if !app.${fname}.${cid}.model.trim().is_empty() { app.${fname}.${cid}.model.clone() } else { app.${fname}.${bnvid}.target.clone() }; let __cmd = aws_bedrock_converse_stream_cmd(__mid, app.${fname}.${cid}.system_prompt.clone(), __p.clone(), __rg, __pf); if !chat_stream_spawn(mut chat_pool, \"${ev_key}\", \"sse\", __cmd) { chat_finish_stream(mut app.${fname}.${cid}); app.${fname}.status = \"Bedrock stream spawn failed\" }; "
+            } else if nv.kind == "TLlmClient" {
+                send_body = "${send_body}let __md = if !app.${fname}.${cid}.model.trim().is_empty() { app.${fname}.${cid}.model.clone() } else { chat_kv_opt(app.${fname}.${bnvid}.query.clone(), \"model\", \"gpt-4o-mini\") }; let __tr = app.${fname}.${bnvid}.transport.clone(); let __proto = if __tr == \"local-gguf\" { \"raw\" } else { \"sse\" }; let __cmd = llm_stream_cmd(app.${fname}.${bnvid}.target.clone(), __md, app.${fname}.${cid}.system_prompt.clone(), __p.clone(), app.${fname}.${bnvid}.token.clone(), __tr); if !chat_stream_spawn(mut chat_pool, \"${ev_key}\", __proto, __cmd) { chat_finish_stream(mut app.${fname}.${cid}); app.${fname}.status = \"LLM stream spawn failed\" }; "
+            } else {
+                send_body = "${send_body}let __cmd = chat_demo_stream_cmd(__p.clone()); let _ = chat_stream_spawn(mut chat_pool, \"${ev_key}\", \"raw\", __cmd); "
+            }
+        },
+        .None => {
+            if c.on_submit.is_empty() && c.on_change.is_empty() {
+                send_body = "${send_body}let __cmd = chat_demo_stream_cmd(__p.clone()); let _ = chat_stream_spawn(mut chat_pool, \"${ev_key}\", \"raw\", __cmd); "
+            }
+        },
+    }
+    if !c.on_submit.is_empty() {
+        let fn_name = safe_ident(c.on_submit)
+        send_body = "${send_body}${fn_name}(mut app, __p.clone()); "
+    }
+    if !c.on_change.is_empty() {
+        let fn_name = safe_ident(c.on_change)
+        send_body = "${send_body}${fn_name}(mut app, __p.clone()); "
+    }
+    send_body = "${send_body}}"
+    let disp = "                        \"${ev_key}:draft\" => { app.${fname}.${cid}.draft = e.value.clone(); if e.number == 1 && app.${fname}.${cid}.enter_to_submit && !app.${fname}.${cid}.streaming { ${send_body} } },\n"
+    disp = "${disp}                        \"${ev_key}:send\" => { if !app.${fname}.${cid}.streaming { ${send_body} } },\n"
+    disp = "${disp}                        \"${ev_key}:enter_to_submit\" => { app.${fname}.${cid}.enter_to_submit = e.number != 0 },\n"
+    disp = "${disp}                        \"${ev_key}:auto_scroll\" => { app.${fname}.${cid}.auto_scroll = e.number != 0 },\n"
+    disp = "${disp}                        \"${ev_key}:system\" => { app.${fname}.${cid}.system_prompt = e.value.clone() },\n"
+    disp = "${disp}                        \"${ev_key}:toggle_system\" => { app.${fname}.${cid}.show_system = !app.${fname}.${cid}.show_system },\n"
+    disp = "${disp}                        \"${ev_key}:model\" => { app.${fname}.${cid}.selected_model_index = e.number; app.${fname}.${cid}.model = e.value.clone(); ${model_sync}app.${fname}.status = \"Model: $${e.value}\" },\n"
+    disp = "${disp}                        \"${ev_key}:profile\" => { app.${fname}.${cid}.selected_profile_index = e.number; app.${fname}.${cid}.profile = e.value.clone(); app.${fname}.status = \"AWS Profile: $${e.value}\" },\n"
+    disp = "${disp}                        \"${ev_key}:stop\" => { chat_stream_stop(mut chat_pool); app.${fname}.${cid}.streaming = false; app.${fname}.status = \"Stream stopped\" },\n"
+    disp = "${disp}                        \"${ev_key}:clear\" => { chat_stream_stop(mut chat_pool); chat_clear(mut app.${fname}.${cid}); app.${fname}.status = \"Chat cleared\" },\n"
+    let tok_hook = if !c.on_stream_token.is_empty() {
+        " ${safe_ident(c.on_stream_token)}(mut app, cdelta.clone());"
+    } else {
+        ""
+    }
+    let done_hook = if !c.on_stream_complete.is_empty() {
+        "\n                                    ${safe_ident(c.on_stream_complete)}(mut app, chat_last_assistant_text(app.${fname}.${cid}))"
+    } else {
+        ""
+    }
+    let poll = "                            \"${ev_key}\" => {\n"
+    poll = "${poll}                                if !cdelta.is_empty() { chat_push_delta(mut app.${fname}.${cid}, cdelta.clone());${tok_hook} }\n"
+    poll = "${poll}                                if cdone {\n"
+    poll = "${poll}                                    chat_finish_stream(mut app.${fname}.${cid})\n"
+    poll = "${poll}                                    app.${fname}.status = \"Stream complete ($${app.${fname}.${cid}.token_count} chunks)\"${done_hook}\n"
+    poll = "${poll}                                }\n"
+    poll = "${poll}                            },\n"
+    (disp, poll)
+}
+
+pub fn emit_chat_runtime_helpers(project: visual_blood_core.Project) -> str {
+    let has_chat = project_has_chat_view(project)
+    let has_llm = project_has_nv_kind(project, "TAwsBedrock") || project_has_nv_kind(project, "TLlmClient")
+    if !has_chat && !has_llm {
+        return ""
+    }
+    let out = "// --- TChatView Streaming Chatbot Runtime (Bedrock ConverseStream, OpenAI/Anthropic/Ollama SSE, Local GGUF) ---\n"
+    out = "${out}${emit_chat_json_helpers()}"
+    if has_chat {
+        out = "${out}${emit_chat_state_helpers()}"
+        out = "${out}${emit_chat_widget_renderer()}"
+        out = "${out}${emit_chat_stream_pool()}"
+        out = "${out}${emit_chat_aws_profile_helpers()}"
+    }
+    out = "${out}${emit_chat_provider_cmds()}"
+    out
+}

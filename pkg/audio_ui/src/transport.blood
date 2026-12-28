@@ -1,0 +1,187 @@
+namespace visual_blood_audio_ui
+
+pub const TRANSPORT_W: i64 = 1080
+pub const TRANSPORT_H: i64 = 54
+
+fn fmt_two_digit(n: i64) -> str {
+    if n < 10 { "0${n}" } else { "${n}" }
+}
+
+fn filter_badge_text(filter_val: i64) -> str {
+    if filter_val < 0 {
+        "LP ${-filter_val}"
+    } else if filter_val > 0 {
+        "HP ${filter_val}"
+    } else {
+        "FLAT"
+    }
+}
+
+/// Custom Component #1 (`TTransportBar`):
+/// Hardware transport bar with Play/Stop, 7-segment BPM readout, Swing, Bank A–D,
+/// Page P1/P2, Sequencer/Audacity-Waveform toggle, Zoom, DJ Filter pill, and Bar/Step clock.
+pub fn render_transport_bar_cmds(s: StudioState) -> str {
+    let b = draw_buf_new()
+    let bi = clamp_i64(s.active_bank, 0, NUM_BANKS - 1).to_u64()
+    let bank = s.banks[bi]
+
+    draw_rect(mut b, 0, 0, TRANSPORT_W, TRANSPORT_H, COL_SURFACE)
+    draw_line(mut b, 0, TRANSPORT_H - 1, TRANSPORT_W, TRANSPORT_H - 1, COL_BORDER, 1)
+
+    // TAKT logo badge
+    draw_text_center(mut b, 8, 8, 56, 38, "TAKT", COL_AMBER, 13, true)
+
+    // PLAY / STOP button (x: 70..158)
+    let play_bg = if s.playing { COL_AMBER } else { COL_SURFACE_ALT }
+    let play_fg = if s.playing { COL_BG } else { COL_TEXT }
+    let play_lbl = if s.playing { "■ STOP" } else { "▶ PLAY" }
+    draw_rrect(mut b, 70, 7, 88, 40, 4, play_bg)
+    if !s.playing {
+        draw_rrect_stroke(mut b, 70, 7, 88, 40, 4, COL_AMBER, 1)
+    }
+    draw_text_center(mut b, 70, 7, 88, 40, play_lbl, play_fg, 12, true)
+
+    // 7-segment BPM readout (x: 168..242)
+    draw_seven_seg_bpm(mut b, 168, 10, bank.bpm, COL_WHITE)
+
+    // BPM - / + micro buttons (x: 246..294)
+    draw_text(mut b, 248, 8, "BPM", COL_MUTED, 10, true)
+    draw_rrect(mut b, 246, 24, 22, 22, 3, COL_SURFACE_ALT)
+    draw_text_center(mut b, 246, 24, 22, 22, "-", COL_TEXT, 13, true)
+    draw_rrect(mut b, 272, 24, 22, 22, 3, COL_SURFACE_ALT)
+    draw_text_center(mut b, 272, 24, 22, 22, "+", COL_TEXT, 13, true)
+
+    // Swing readout (x: 302..374)
+    draw_text(mut b, 304, 10, "SWG", COL_MUTED, 10, true)
+    draw_text(mut b, 304, 26, "${bank.swing}%", COL_TEXT, 12, true)
+
+    // Banks A B C D (x: 368..524)
+    let bank_names: Vec<str> = ["A", "B", "C", "D"]
+    let i: i64 = 0
+    while i < 4 {
+        let bx = 368 + i * 38
+        let is_active = s.active_bank == i
+        draw_rrect(mut b, bx, 8, 34, 38, 3, if is_active { COL_AMBER } else { COL_SURFACE_ALT })
+        draw_text_center(mut b, bx, 8, 34, 38, bank_names[i.to_u64()], if is_active { COL_BG } else { COL_TEXT }, 13, true)
+        i = i + 1
+    }
+
+    // Page P1 / P2 toggle (x: 528..568)
+    let page_lbl = if s.page == 0 { "P1" } else { "P2" }
+    draw_rrect(mut b, 528, 8, 40, 38, 3, if s.page == 1 { COL_CYAN } else { COL_SURFACE_ALT })
+    draw_text_center(mut b, 528, 8, 40, 38, page_lbl, if s.page == 1 { COL_BG } else { COL_TEXT }, 12, true)
+
+    // View mode segmented toggle: SEQ | WAVE (Audacity timeline) (x: 578..686)
+    let is_seq = s.view_mode == .Sequencer
+    draw_rrect(mut b, 578, 8, 52, 38, 3, if is_seq { COL_CYAN } else { COL_SURFACE_ALT })
+    draw_text_center(mut b, 578, 8, 52, 38, "SEQ", if is_seq { COL_BG } else { COL_MUTED }, 11, true)
+    draw_rrect(mut b, 634, 8, 56, 38, 3, if !is_seq { COL_CYAN } else { COL_SURFACE_ALT })
+    draw_text_center(mut b, 634, 8, 56, 38, "WAVE", if !is_seq { COL_BG } else { COL_MUTED }, 11, true)
+
+    // Zoom - / + controls (x: 700..788)
+    draw_rrect(mut b, 700, 12, 22, 30, 3, COL_SURFACE_ALT)
+    draw_text_center(mut b, 700, 12, 22, 30, "−", COL_TEXT, 13, true)
+    draw_text_center(mut b, 722, 12, 44, 30, "${s.zoom_pct}%", COL_MUTED, 11, true)
+    draw_rrect(mut b, 766, 12, 22, 30, 3, COL_SURFACE_ALT)
+    draw_text_center(mut b, 766, 12, 22, 30, "+", COL_TEXT, 13, true)
+
+    // Live DJ Filter badge (x: 798..864)
+    let flt_txt = filter_badge_text(bank.filter)
+    let flt_col = if bank.filter != 0 { COL_CYAN } else { COL_DIM }
+    draw_rrect(mut b, 798, 12, 66, 30, 3, COL_SURFACE_ALT)
+    if bank.filter != 0 {
+        draw_rrect_stroke(mut b, 798, 12, 66, 30, 3, COL_CYAN, 1)
+    }
+    draw_text_center(mut b, 798, 12, 66, 30, flt_txt, flt_col, 11, true)
+
+    // Bar / Step / Status clock (x: 874..1072)
+    let bar = (s.playhead_step / 16) + 1
+    let step_in_bar = (s.playhead_step % 16) + 1
+    let bar_str = "BAR ${fmt_two_digit(bar)}"
+    let step_str = "${fmt_two_digit(step_in_bar)}/16"
+    draw_text(mut b, 882, 19, bar_str, COL_MUTED, 12, true)
+    draw_text(mut b, 944, 19, step_str, COL_AMBER, 12, true)
+    let live_txt = if s.playing { "LIVE" } else { "IDLE" }
+    let live_col = if s.playing { COL_GREEN } else { COL_DIM }
+    draw_text(mut b, 1018, 19, live_txt, live_col, 12, true)
+
+    draw_buf_finish(b)
+}
+
+/// Handle mouse click on `TTransportBar`.
+pub fn transport_bar_click(mut s: StudioState, x: i64, y: i64, shift: bool) {
+    let _ = y
+    let bi = clamp_i64(s.active_bank, 0, NUM_BANKS - 1).to_u64()
+    if x >= 70 && x <= 158 {
+        s.playing = !s.playing
+        s.status_msg = if s.playing { "Playing Bank ${s.banks[bi].name} · ${s.banks[bi].bpm} BPM" } else { "Stopped" }
+        return
+    }
+    if x >= 246 && x <= 268 {
+        let delta = if shift { -5 } else { -1 }
+        s.banks[bi].bpm = clamp_i64(s.banks[bi].bpm + delta, 40, 240)
+        s.status_msg = "Tempo ${s.banks[bi].bpm} BPM"
+        return
+    }
+    if x >= 272 && x <= 294 {
+        let delta = if shift { 5 } else { 1 }
+        s.banks[bi].bpm = clamp_i64(s.banks[bi].bpm + delta, 40, 240)
+        s.status_msg = "Tempo ${s.banks[bi].bpm} BPM"
+        return
+    }
+    if x >= 302 && x <= 360 {
+        let delta = if shift { -2 } else { 2 }
+        s.banks[bi].swing = clamp_i64(s.banks[bi].swing + delta, 50, 75)
+        s.status_msg = "Swing ${s.banks[bi].swing}%"
+        return
+    }
+    if x >= 368 && x < 520 {
+        let idx = (x - 368) / 38
+        if idx >= 0 && idx < 4 {
+            s.active_bank = idx
+            s.playhead_step = 0
+            s.play_accum_ms = 0
+            synthesize_preview_scope(mut s, 0)
+            s.status_msg = "Switched to Bank ${s.banks[idx.to_u64()].name} (${s.banks[idx.to_u64()].bpm} BPM)"
+        }
+        return
+    }
+    if x >= 528 && x <= 568 {
+        s.page = if s.page == 0 { 1 } else { 0 }
+        s.cursor_step = (s.cursor_step % PAGE_STEPS) + s.page * PAGE_STEPS
+        s.status_msg = if s.page == 0 { "Page 1 (steps 01–16)" } else { "Page 2 (steps 17–32)" }
+        return
+    }
+    if x >= 578 && x <= 630 {
+        s.view_mode = ViewMode.Sequencer
+        s.status_msg = "Sequencer Step Grid view"
+        return
+    }
+    if x >= 634 && x <= 690 {
+        s.view_mode = ViewMode.Waveform
+        s.status_msg = "Audacity Horizontal Waveform Timeline view (scroll horizontally, click ruler to scrub)"
+        return
+    }
+    if x >= 700 && x <= 722 {
+        s.zoom_pct = clamp_i64(s.zoom_pct - 25, 75, 250)
+        s.status_msg = "Timeline zoom ${s.zoom_pct}%"
+        return
+    }
+    if x >= 766 && x <= 788 {
+        s.zoom_pct = clamp_i64(s.zoom_pct + 25, 75, 250)
+        s.status_msg = "Timeline zoom ${s.zoom_pct}%"
+        return
+    }
+    if x >= 798 && x <= 864 {
+        s.banks[bi].filter = 0
+        synthesize_preview_scope(mut s, s.playhead_step)
+        s.status_msg = "Master DJ filter snapped FLAT"
+        return
+    }
+    if x >= 874 {
+        s.playhead_step = 0
+        s.playhead_frac = 0
+        s.play_accum_ms = 0
+        s.status_msg = "Rewound playhead to Bar 01 · Step 01"
+    }
+}

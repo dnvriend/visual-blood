@@ -2,6 +2,8 @@ Workspace {
     toolchain: "0.0.25"
     members: [
         "pkg/core",
+        "pkg/audio_ui",
+        "pkg/audio_engine",
         "pkg/drivers",
         "apps/cli",
         "apps/gui",

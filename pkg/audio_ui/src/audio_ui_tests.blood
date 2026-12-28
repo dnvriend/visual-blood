@@ -1,0 +1,157 @@
+namespace visual_blood_audio_ui
+
+test "TTransportBar renders 7-segment BPM, banks, SEQ/WAVE switch and responds to clicks" {
+    let s = default_studio_state()
+    let json = render_transport_bar_cmds(s)
+    assert json.starts_with("[")
+    assert json.ends_with("]")
+    assert json.contains("TAKT")
+    assert json.contains("▶ PLAY")
+    assert json.contains("WAVE")
+
+    // Click PLAY button (x=100, y=20)
+    dispatch_mouse(mut s, "transport", "100:20", 0)
+    assert s.playing
+    assert render_transport_bar_cmds(s).contains("■ STOP")
+
+    // Click Bank C (x=450, y=20)
+    dispatch_mouse(mut s, "transport", "450:20", 0)
+    assert s.active_bank == 2
+    assert s.banks[2].bpm == 118
+
+    // Click WAVE view mode button (x=660, y=20)
+    dispatch_mouse(mut s, "transport", "660:20", 0)
+    assert s.view_mode == .Waveform
+    assert timeline_canvas_width(s) >= 1400
+}
+
+test "TAudioTimeline renders both Takt step pads and Audacity horizontal waveforms with vertical playhead" {
+    let s = default_studio_state()
+    let rail_json = render_track_rail_cmds(s)
+    assert rail_json.contains("1 BD")
+    assert rail_json.contains("8 BS")
+
+    let seq_json = render_timeline_canvas_cmds(s)
+    assert seq_json.contains("\"op\":\"line\"")
+    assert seq_json.contains(COL_AMBER)
+
+    // Click Mute on track 1 (x=78, y=42)
+    dispatch_mouse(mut s, "rail", "78:42", 0)
+    assert s.banks[0].tracks[0].mute
+
+    // Click Solo on track 1 (x=100, y=42)
+    dispatch_mouse(mut s, "rail", "100:42", 0)
+    assert s.banks[0].tracks[0].solo
+
+    // Click step 2 on track 1 (pad currently off) -> toggles ON, then drag to step 3 paints ON
+    assert !s.banks[0].tracks[0].steps[1].active
+    assert !s.banks[0].tracks[0].steps[2].active
+    dispatch_mouse(mut s, "timeline", "84:42", 0)
+    assert s.banks[0].tracks[0].steps[1].active
+    dispatch_mouse(mut s, "timeline", "142:42", 1)
+    assert s.banks[0].tracks[0].steps[2].active
+    dispatch_mouse(mut s, "timeline", "142:42", 2)
+    assert !s.drag_paint_active
+
+    // Switch to Audacity Waveform view and verify `"wave"` peak ops + vertical playhead scrub + Shift+drag selection
+    let _ = dispatch_key(mut s, "g", 0)
+    assert s.view_mode == .Waveform
+    let wave_json = render_timeline_canvas_cmds(s)
+    assert wave_json.contains("\"op\":\"wave\"")
+
+    // Ruler click scrubs playhead
+    dispatch_mouse(mut s, "timeline", "320:10", 0)
+    assert s.playhead_step > 0
+
+    // Shift+drag selects loop region (number = 10 for shift+down, 11 for shift+drag)
+    dispatch_mouse(mut s, "timeline", "100:10", 10)
+    dispatch_mouse(mut s, "timeline", "400:10", 11)
+    assert s.sel_start_step >= 0
+    assert s.sel_end_step > s.sel_start_step
+}
+
+test "TStereoMeterScope, TParamFaderDeck drag-scrub, and TKeyHintBar work cleanly" {
+    let s = default_studio_state()
+    let meter_json = render_meter_scope_cmds(s)
+    assert meter_json.contains("STEREO PEAK")
+    assert meter_json.contains("\"op\":\"polyline\"")
+
+    // Switch left fader deck to BUS tab (x=130, y=14), then scrub FILTER fader (row 0)
+    dispatch_mouse(mut s, "faders", "130:14", 0)
+    assert s.left_tab == .Master
+    dispatch_mouse(mut s, "faders", "160:40", 0)
+    assert s.banks[0].filter < 0
+    dispatch_mouse(mut s, "faders", "400:40", 1)
+    assert s.banks[0].filter > 0
+    dispatch_mouse(mut s, "faders", "400:40", 2)
+    assert s.drag_fader_idx == -1
+
+    // Toggle [~SLD] pill on right panel (x=1030, y=130)
+    let before_slide = s.banks[0].tracks[7].steps[10].slide
+    dispatch_mouse(mut s, "faders", "1030:130", 0)
+    assert s.banks[0].tracks[7].steps[10].slide != before_slide
+
+    // Hints bar renders and clicking Space hint toggles playback
+    let hints_json = render_key_hints_cmds(s)
+    assert hints_json.contains("Space")
+    assert !s.playing
+    dispatch_mouse(mut s, "hints", "24:30", 0)
+    assert s.playing
+}
+
+test "Full keyboard shortcut matrix, Euclidean rhythms, simulation clock, and fuzzy sample picker" {
+    let s = default_studio_state()
+
+    // Navigation & step edit
+    let _ = dispatch_key(mut s, "k", 0)
+    assert s.cursor_track == 6
+    let _ = dispatch_key(mut s, "ArrowRight", 0)
+    assert s.cursor_step == 11
+    let _ = dispatch_key(mut s, "x", 0)
+    assert s.banks[0].tracks[6].steps[11].active
+    let _ = dispatch_key(mut s, "r", 0)
+    assert s.banks[0].tracks[6].steps[11].ratchet == 2
+    let _ = dispatch_key(mut s, "S", 0)
+    assert s.banks[0].tracks[6].steps[11].slide
+    let _ = dispatch_key(mut s, "0", 0)
+    assert !step_has_lock(s.banks[0].tracks[6].steps[11])
+
+    // Tempo, swing, DJ filter, bank switch, Euclidean rhythm
+    let _ = dispatch_key(mut s, "}", 0)
+    assert s.banks[0].bpm == 129
+    let _ = dispatch_key(mut s, "(", 0)
+    assert s.banks[0].filter == -4
+    let _ = dispatch_key(mut s, "\\", 0)
+    assert s.banks[0].filter == 0
+    let _ = dispatch_key(mut s, "e", 0)
+    assert s.banks[0].tracks[6].euclid_hits == 1
+    let _ = dispatch_key(mut s, "C", 0)
+    assert s.active_bank == 2
+
+    // Simulation playback tick advances playhead & updates meters/scope
+    let _ = dispatch_key(mut s, "Space", 0)
+    assert s.playing
+    let start_step = s.playhead_step
+    let ticked = tick_studio(mut s, 250)
+    assert ticked
+    assert s.playhead_step != start_step
+    assert s.scope.len() == 64
+
+    // Fuzzy sample browser filter & load
+    let _ = dispatch_key(mut s, "L", 0)
+    assert s.show_picker
+    s.picker_query = "snare"
+    let hits = filtered_samples(s)
+    assert hits.len() >= 4
+    load_sample_onto_cursor_track(mut s, hits[0].clone())
+    assert !s.show_picker
+    assert s.banks[2].tracks[6].voice == .Sample
+
+    // Help & quit
+    let _ = dispatch_key(mut s, "?", 0)
+    assert s.show_help
+    assert shortcut_help_rows().len() >= 15
+    let _ = dispatch_key(mut s, "Escape", 0)
+    assert !s.show_help
+    assert dispatch_key(mut s, "q", 0)
+}
