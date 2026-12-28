@@ -14,10 +14,10 @@ All non-visual components use **zero-overhead opt-in codegen**: dependencies, ca
 | **Choices** | 7 | `TComboBox`, `TPopUpButton`, `TListBox`, `TOutlineList`, `TRadioGroup`, `TSegmentedControl`, `TMenuButton` |
 | **Values** | 5 | `TSlider`, `TStepper`, `TDatePicker`, `TTimePicker`, `TColorPicker` |
 | **Display** | 8 | `TProgressBar`, `TGauge`, `TSpinner`, `TSeparator`, `TSymbol`, `TChart`, `TImage`, `TEmptyState` |
-| **Layout** | 7 | `TTabControl`, `TCard`, `TVStack`, `THStack`, `TSplitView`, `TDisclosureGroup`, `TDropZone` |
+| **Layout** | 8 | `TTabControl`, `TCard`, `TVStack`, `THStack`, `TSplitView`, `TDisclosureGroup`, `TDropZone`, `TFrame` (recursive reusable visual composite component) |
 | **Data** | 1 | `TDataGrid` (sortable, selectable table with live `TDataSource` / service binding) |
 | **Business** | 1 | `TFormBuilder` (structured printable business form -> text, PDF, or `TPrinter`) |
-| **Audio** | 6 | `TTransportBar`, `TAudioTimeline` (Audacity horizontal waveform scroller + polyrhythmic step grid + vertical playhead line), `TStereoMeterScope`, `TParamFaderDeck`, `TKeyHintBar`, `TTaktWorkbench` (composite workbench of all 5) |
+| **Audio** | 19 | **13 Atomic**: `TTransportPlay`, `TBpmSwing`, `TBankPage`, `TViewModeZoom`, `TBarClock`, `TTrackRail`, `TStepWaveCanvas`, `TStereoVuMeter`, `TOscilloscope`, `TTrackMixerDeck`, `TStepLockDeck`, `TStudioStatusBar`, `TShortcutBar` · **6 Composite**: `TTransportBar`, `TAudioTimeline`, `TStereoMeterScope`, `TParamFaderDeck`, `TKeyHintBar`, `TTaktWorkbench` |
 
 ---
 

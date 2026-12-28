@@ -70,6 +70,8 @@ pub struct StepState {
 pub struct TrackState {
     pub voice: VoiceKind = VoiceKind.Kick
     pub sample_name: str = ""
+    pub sample_peaks: Vec<i64> = []
+    pub sample_duration_ms: i64 = 0
     pub mute: bool = false
     pub solo: bool = false
     pub length: i64 = 16
@@ -98,6 +100,32 @@ pub struct BankState {
     pub tracks: Vec<TrackState> = []
 }
 
+/// Dynamic pixel layout derived from `StudioState.viewport_w` / `viewport_h` so every atomic
+/// and grouped component fills any window or macOS Full Screen resolution cleanly.
+@derive(Eq)
+pub struct StudioLayout {
+    pub total_w: i64
+    pub total_h: i64
+    pub transport_h: i64
+    pub tr_play_w: i64
+    pub tr_bpm_w: i64
+    pub tr_bank_w: i64
+    pub tr_mode_w: i64
+    pub tr_clock_w: i64
+    pub timeline_h: i64
+    pub ruler_h: i64
+    pub track_row_h: i64
+    pub rail_w: i64
+    pub canvas_view_w: i64
+    pub meter_h: i64
+    pub left_col_w: i64
+    pub right_col_w: i64
+    pub fader_h: i64
+    pub status_h: i64
+    pub shortcut_h: i64
+    pub hints_h: i64
+}
+
 @derive(Eq)
 pub struct StudioState {
     pub banks: Vec<BankState> = []
@@ -113,6 +141,8 @@ pub struct StudioState {
     pub playhead_frac: i64 = 0
     pub play_accum_ms: i64 = 0
     pub zoom_pct: i64 = 100
+    pub viewport_w: i64 = 1080
+    pub viewport_h: i64 = 622
     pub sel_start_step: i64 = -1
     pub sel_end_step: i64 = -1
     pub drag_paint_active: bool = false
@@ -129,9 +159,80 @@ pub struct StudioState {
     pub picker_query: str = ""
     pub picker_files: Vec<str> = []
     pub picker_cursor: i64 = 0
+    pub sample_dir: str = "."
     pub file_name: str = "groove.toml"
-    pub status_msg: str = "Ready · Space play, x step, g wave/seq, t FX/Bus, L samples, ? help"
+    pub file_path: str = ""
+    pub pending_io: str = ""
+    pub status_msg: str = "Ready · Space play, x step, g wave/seq, o open, w save, O load music, ? help"
     pub dirty: bool = false
+}
+
+/// Compute exact responsive pixel geometry for all 13 atomic Audio UI components from the current viewport.
+pub fn compute_layout(s: StudioState) -> StudioLayout {
+    let total_w = clamp_i64(s.viewport_w, 860, 4096)
+    let total_h = clamp_i64(s.viewport_h, 520, 2400)
+
+    let transport_h = if total_h >= 880 { 60 } else { 54 }
+    let status_h = if total_h >= 880 { 26 } else { 22 }
+    let shortcut_h = if total_h >= 880 { 24 } else { 22 }
+    let hints_h = status_h + shortcut_h
+    let meter_h = clamp_i64((total_h * 13) / 100, 84, 128)
+    let base_fader_h = clamp_i64((total_h * 24) / 100, 152, 224)
+
+    let raw_tl_h = total_h - transport_h - meter_h - base_fader_h - hints_h
+    let safe_tl_h = if raw_tl_h < 252 { 252 } else { raw_tl_h }
+    let ruler_h = if safe_tl_h >= 400 { 32 } else { 28 }
+    let track_row_h = clamp_i64((safe_tl_h - ruler_h) / NUM_TRACKS, 28, 96)
+    let timeline_h = ruler_h + track_row_h * NUM_TRACKS
+    let rem_h = total_h - transport_h - timeline_h - meter_h - hints_h
+    let fader_h = if rem_h >= 144 { rem_h } else { base_fader_h }
+
+    let tr_play_w = clamp_i64((total_w * 23) / 100, 220, 340)
+    let tr_bpm_w = clamp_i64((total_w * 18) / 100, 186, 270)
+    let tr_bank_w = clamp_i64((total_w * 19) / 100, 198, 280)
+    let tr_mode_w = clamp_i64((total_w * 24) / 100, 250, 380)
+    let used_tr = tr_play_w + tr_bpm_w + tr_bank_w + tr_mode_w
+    let tr_clock_w = if total_w - used_tr >= 140 { total_w - used_tr } else { 140 }
+
+    let rail_w = clamp_i64((total_w * 14) / 100, 152, 220)
+    let canvas_view_w = if total_w - rail_w >= 480 { total_w - rail_w } else { 480 }
+    let left_col_w = total_w / 2
+    let right_col_w = total_w - left_col_w
+
+    StudioLayout {
+        total_w,
+        total_h,
+        transport_h,
+        tr_play_w,
+        tr_bpm_w,
+        tr_bank_w,
+        tr_mode_w,
+        tr_clock_w,
+        timeline_h,
+        ruler_h,
+        track_row_h,
+        rail_w,
+        canvas_view_w,
+        meter_h,
+        left_col_w,
+        right_col_w,
+        fader_h,
+        status_h,
+        shortcut_h,
+        hints_h,
+    }
+}
+
+/// Update the live viewport dimensions (from `window_resize` / fullscreen events). Returns `true` if changed.
+pub fn set_viewport(mut s: StudioState, w: i64, h: i64) -> bool {
+    let nw = clamp_i64(w, 860, 4096)
+    let nh = clamp_i64(h, 520, 2400)
+    if nw == s.viewport_w && nh == s.viewport_h {
+        return false
+    }
+    s.viewport_w = nw
+    s.viewport_h = nh
+    true
 }
 
 pub fn voice_code(v: VoiceKind) -> str {
@@ -333,6 +434,114 @@ fn bank_init() -> BankState {
     }
 }
 
+fn bank_dub_techno(name: str) -> BankState {
+    let tracks: Vec<TrackState> = [
+        new_track(.Kick, 16, 90, "X...X...X...X..."),
+        new_track(.Rim, 16, 72, "....x.......g..."),
+        new_track(.Clap, 16, 68, "............x..."),
+        new_track(.ClosedHat, 16, 70, "..x...x...x...x."),
+        new_track(.OpenHat, 16, 64, "......g.......g."),
+        new_track(.Chord, 16, 84, "..X.......g....."),
+        new_track(.LowTom, 12, 70, "...g.....g.."),
+        new_track(.Bass, 16, 86, "x..g..x...g..x.."),
+    ]
+    tracks[5].delay_send = 68
+    tracks[5].reverb_send = 72
+    tracks[5].steps[2].pitch = 3
+    tracks[5].steps[10].pitch = -2
+    tracks[7].steps[6].slide = true
+    tracks[7].steps[13].pitch = 5
+    BankState {
+        name: name.clone(),
+        bpm: 118,
+        swing: 54,
+        delay_div: 3,
+        delay_feedback: 64,
+        reverb_size: 78,
+        filter: -12,
+        drive: 22,
+        crush: 0,
+        tracks,
+    }
+}
+
+fn bank_acid_303(name: str) -> BankState {
+    let tracks: Vec<TrackState> = [
+        new_track(.Kick, 16, 92, "X...X...X...X..."),
+        new_track(.Snare, 16, 80, "....X.......X..."),
+        new_track(.Clap, 16, 74, "....x.......x..g"),
+        new_track(.ClosedHat, 16, 76, "x.x.x.x.x.x.x.x."),
+        new_track(.OpenHat, 16, 72, "..x...x...x...x."),
+        new_track(.Cowbell, 16, 68, ".......x......g."),
+        new_track(.Rim, 16, 66, ".g.......g......"),
+        new_track(.Bass, 16, 90, "X.x.g.X.x.X.g.x."),
+    ]
+    tracks[7].tone = 82
+    tracks[7].decay = 68
+    tracks[7].steps[2].pitch = 12
+    tracks[7].steps[2].slide = true
+    tracks[7].steps[6].pitch = 7
+    tracks[7].steps[6].slide = true
+    tracks[7].steps[10].pitch = 3
+    tracks[7].steps[12].pitch = 10
+    tracks[7].steps[12].slide = true
+    tracks[7].steps[14].pitch = -2
+    BankState {
+        name: name.clone(),
+        bpm: 136,
+        swing: 52,
+        delay_div: 2,
+        delay_feedback: 44,
+        reverb_size: 46,
+        filter: 0,
+        drive: 36,
+        crush: 4,
+        tracks,
+    }
+}
+
+/// Load a built-in music groove preset into the active bank (or `"Starter Pack"` to reset all 4 banks).
+pub fn apply_music_preset(mut s: StudioState, preset_name: str) {
+    let lo = preset_name.trim().lower()
+    if lo == "starter" || lo == "starter pack" || lo == "reset" {
+        s.banks = [bank_house(), bank_breakbeat(), bank_polyrhythm(), bank_init()]
+        s.active_bank = 0
+        s.playhead_step = 0
+        s.dirty = false
+        s.status_msg = "Loaded Starter Pack (House / Breakbeat / Polyrhythm / Init)"
+        synthesize_preview_scope(mut s, 0)
+        return
+    }
+    let bi = clamp_i64(s.active_bank, 0, NUM_BANKS - 1).to_u64()
+    let bname = s.banks[bi].name.clone()
+    let next = if lo.contains("dub") {
+        bank_dub_techno(bname)
+    } else if lo.contains("acid") || lo.contains("303") {
+        bank_acid_303(bname)
+    } else if lo.contains("break") {
+        let b = bank_breakbeat()
+        b.name = bname.clone()
+        b
+    } else if lo.contains("poly") {
+        let b = bank_polyrhythm()
+        b.name = bname.clone()
+        b
+    } else if lo.contains("blank") || lo.contains("init") {
+        let b = bank_init()
+        b.name = bname.clone()
+        b
+    } else {
+        let b = bank_house()
+        b.name = bname.clone()
+        b
+    }
+    s.banks[bi] = next
+    s.playhead_step = 0
+    s.dirty = true
+    s.status_msg = "Loaded music preset '${preset_name}' into Bank ${bname} (${s.banks[bi].bpm} BPM)"
+    synthesize_preview_scope(mut s, 0)
+}
+
 fn default_sample_catalog() -> Vec<str> {
     [
         "808/kick-sub.flac",
@@ -375,6 +584,8 @@ pub fn default_studio_state() -> StudioState {
         playhead_frac: 0,
         play_accum_ms: 0,
         zoom_pct: 100,
+        viewport_w: 1080,
+        viewport_h: 622,
         peak_l: 680,
         peak_r: 640,
         hold_l: 760,
@@ -419,14 +630,26 @@ pub fn rotate_track_steps(mut tr: TrackState) {
     tr.steps[0] = last
 }
 
-/// Pure deterministic pseudo-waveform generator for Audacity Waveform view per track.
+/// Waveform peak generator for Audacity `WAVE` view.
+/// When real decoded audio peaks (`tr.sample_peaks`) are present on a loaded music/sample track,
+/// resamples the TRUE audio waveform; otherwise synthesizes deterministic drum/bass envelopes.
 pub fn track_waveform_peaks(tr: TrackState, total_steps: i64, buckets: i64) -> Vec<i64> {
     let out: Vec<i64> = []
-    let len = clamp_i64(tr.length, 1, MAX_STEPS)
     let n = clamp_i64(buckets, 16, 256)
+    if !tr.sample_peaks.is_empty() && !tr.mute {
+        let src_len = tr.sample_peaks.len().to_i64()
+        let i: i64 = 0
+        while i < n {
+            let si = clamp_i64((i * src_len) / n, 0, src_len - 1).to_u64()
+            let scaled = (tr.sample_peaks[si] * clamp_i64(tr.vol, 20, 100)) / 90
+            out.push(clamp_i64(scaled, 24, 980))
+            i = i + 1
+        }
+        return out
+    }
+    let len = clamp_i64(tr.length, 1, MAX_STEPS)
     let i: i64 = 0
     while i < n {
-        // Map bucket to fractional step in 0..total_steps
         let step_x100 = (i * total_steps * 100) / n
         let step_idx = (step_x100 / 100) % len
         let sub = step_x100 % 100
@@ -481,7 +704,6 @@ pub fn synthesize_preview_scope(mut s: StudioState, phase: i64) {
     let out: Vec<i64> = []
     let i: i64 = 0
     while i < SCOPE_LEN {
-        // Triangle + 2nd harmonic approximation (pure integer, zero float drift)
         let p1 = (i * 5 + phase * 7) % 64
         let tri1 = if p1 < 16 { p1 * 62 } else if p1 < 48 { (32 - p1) * 62 } else { (p1 - 64) * 62 }
         let p2 = (i * 11 + phase * 13) % 64
@@ -495,8 +717,7 @@ pub fn synthesize_preview_scope(mut s: StudioState, phase: i64) {
     s.scope = out
 }
 
-/// UI-only simulation clock (`dt_ms` from `poll` ticks) so the playhead, stereo VU meters,
-/// and oscilloscope animate smoothly before the CoreAudio backend is attached.
+/// UI-only simulation clock (`dt_ms` from `poll` ticks) for standalone UI previews without CoreAudio.
 pub fn tick_studio(mut s: StudioState, dt_ms: i64) -> bool {
     let bi = clamp_i64(s.active_bank, 0, NUM_BANKS - 1).to_u64()
     let bpm = clamp_i64(s.banks[bi].bpm, 40, 240)
@@ -532,7 +753,6 @@ pub fn tick_studio(mut s: StudioState, dt_ms: i64) -> bool {
     }
     s.playhead_frac = clamp_i64((s.play_accum_ms * 100) / step_ms, 0, 99)
 
-    // Compute stereo peak from audible active tracks on current step
     if stepped {
         let any_solo = false
         for tr in s.banks[bi].tracks {

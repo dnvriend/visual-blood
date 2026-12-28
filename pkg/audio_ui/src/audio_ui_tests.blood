@@ -155,3 +155,45 @@ test "Full keyboard shortcut matrix, Euclidean rhythms, simulation clock, and fu
     assert !s.show_help
     assert dispatch_key(mut s, "q", 0)
 }
+
+test "13 granular atomic components render independently, handle clicks, and scale responsively in fullscreen" {
+    let s = default_studio_state()
+    // Resize to 1920x1080 fullscreen
+    assert set_viewport(mut s, 1920, 1080)
+    let lo = compute_layout(s)
+    assert lo.total_w == 1920
+    assert lo.total_h == 1080
+    assert lo.tr_play_w + lo.tr_bpm_w + lo.tr_bank_w + lo.tr_mode_w + lo.tr_clock_w == lo.total_w
+    assert lo.left_col_w + lo.right_col_w == lo.total_w
+    assert lo.rail_w + lo.canvas_view_w == lo.total_w
+    assert lo.transport_h + lo.timeline_h + lo.meter_h + lo.fader_h + lo.hints_h == lo.total_h
+    assert lo.track_row_h > 50
+
+    // All 13 atomic components render valid non-empty JSON draw commands
+    assert render_transport_play_cmds(s).contains("PLAY")
+    assert render_bpm_swing_cmds(s).contains("SWG")
+    assert render_bank_page_cmds(s).contains("P1")
+    assert render_view_mode_zoom_cmds(s).contains("WAVE")
+    assert render_bar_clock_cmds(s).contains("MUSIC")
+    assert render_track_rail_cmds(s).contains("1 BD")
+    assert render_timeline_canvas_cmds(s).contains("\"op\":\"line\"")
+    assert render_stereo_vu_cmds(s).contains("STEREO PEAK")
+    assert render_oscilloscope_cmds(s).contains("SCOPE")
+    assert render_track_mixer_cmds(s).contains("SND")
+    assert render_step_lock_cmds(s).contains("P-LOCKS")
+    assert render_studio_status_cmds(s).contains("groove.toml")
+    assert render_shortcut_bar_cmds(s).contains("Music")
+
+    // Atomic clicks work independently
+    dispatch_mouse(mut s, "play", "80:20", 0)
+    assert s.playing
+    dispatch_mouse(mut s, "clock", "${lo.tr_clock_w - 20}:20", 0)
+    assert s.pending_io == "open_music"
+
+    // Music preset loader + real sample peaks waveform
+    apply_music_preset(mut s, "Dub Techno")
+    assert s.banks[0].bpm == 118
+    load_sample_onto_cursor_track_with_peaks(mut s, "demo.wav", [100, 500, 900, 300], 4200)
+    assert s.banks[0].tracks[s.cursor_track.to_u64()].sample_peaks.len() == 4
+    assert s.banks[0].tracks[s.cursor_track.to_u64()].decay == 100
+}

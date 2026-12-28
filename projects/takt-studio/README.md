@@ -1,19 +1,34 @@
-# TaktStudio — Composable Audio / DAW UI Demo for Visual Blood
+# TaktStudio — Composable Audio / DAW Workbench for Visual Blood
 
-Demonstrates **composable custom UI components** built in 100% pure Blood (`pkg/audio_ui`) and registered in Visual Blood's **Audio** palette category:
+Built 100% in pure Blood `0.0.25` using **13 atomic Audio UI components** grouped into **5 reusable `TFrame` sub-frames** inside **`TaktFrame`**, bound to one shared **`TAudioEngine`** (live macOS CoreAudio + 10-voice synth + multi-format audio loader + `.toml` persistence + lossless `.flac` bounce).
 
-| Component | Role |
-|---|---|
-| `TTransportBar` | Play/Stop, 7-segment BPM readout, Swing, Banks `A–D`, Page `P1/P2`, `SEQ`/`WAVE` mode switch, Zoom, DJ Filter pill, Bar/Step clock |
-| `TAudioTimeline` | Fixed left Track Control Panel (`M`/`S`/`LN`) + native `hscroll` horizontal scrollable canvas with Audacity-style symmetric peak waveforms (`WAVE`), polyrhythmic step pads (`SEQ`), ruler scrub, Shift+drag selection, and full-height vertical playhead line |
-| `TStereoMeterScope` | Dual 38-segment stereo L/R VU peak meters with peak-hold + live 64-sample CRT oscilloscope |
-| `TParamFaderDeck` | Interactive click & drag-scrub `SND`/`FX`/`BUS` + `STEP P-LOCKS` faders, bipolar center-zero tracks (`TUNE`, `PAN`, `FILTER`, `PITCH`, `DECAY`), and `[~SLD]` pill |
-| `TKeyHintBar` | Live status readout + clickable keyboard shortcut legend chips |
-| `TTaktWorkbench` | **Composite custom component** composing all 5 sub-components above + fuzzy `.flac` sample browser sheet (`L`) + keyboard shortcuts sheet (`?`) |
+## Component Hierarchy (Visual `TFrame` Composition)
 
-## Mouse & Keyboard Shortcuts
+```text
+TaktForm (Main Form · TAudioEngine + File Menu + Studio Menu)
+└── TFrame: TaktFrame (vstack, full-bleed responsive fullscreen)
+    ├── TFrame: TransportFrame (hstack)
+    │   ├── TTransportPlay    — TAKT badge, PLAY/STOP, quick OPEN & SAVE project buttons
+    │   ├── TBpmSwing         — 7-segment BPM readout, BPM -/+, Swing %
+    │   ├── TBankPage         — Banks A/B/C/D + Page P1/P2
+    │   ├── TViewModeZoom     — SEQ/WAVE switch, Timeline Zoom -/+, Live DJ Filter pill
+    │   └── TBarClock         — Bar/Step clock, LIVE/IDLE, quick MUSIC import button
+    ├── TFrame: TimelineFrame (hstack)
+    │   ├── TTrackRail        — Fixed Track Control Panel (1..8, voice code, M, S, LN)
+    │   └── TStepWaveCanvas   — Scrollable Step Grid (SEQ) / Audacity Peak Waveforms (WAVE) + Playhead
+    ├── TFrame: MeterFrame (hstack)
+    │   ├── TStereoVuMeter    — Dual segmented L/R stereo peak VU meter with peak-hold ticks
+    │   └── TOscilloscope     — Live 64-sample CRT oscilloscope
+    ├── TFrame: FaderFrame (hstack)
+    │   ├── TTrackMixerDeck   — SND / FX / BUS track, send, and master performance faders
+    │   └── TStepLockDeck     — Per-step P-LOCKS (Pitch, Decay, Prob, Ratchet), Velocity & [~SLD]
+    └── TFrame: StatusFrame (vstack)
+        ├── TStudioStatusBar  — Live status readout + active project file / dirty indicator
+        └── TShortcutBar      — Clickable keyboard shortcut legend chips
+```
 
-- **Playback & Navigation:** `Space` play/stop, `h/j/k/l` or Arrow keys move cursor, `R` rewind to bar 1
-- **Sequencer & Audacity Timeline:** `g` switch `SEQ` ↔ `WAVE`, `z`/`Z` zoom timeline for horizontal scrolling, click/drag pads to paint steps, Shift+click pad to cycle velocity, click/drag ruler to scrub vertical playhead line, Shift+drag ruler/waveform to select loop region
-- **Track & Step Locks:** `x`/`Enter` toggle step, `v` velocity, `S` 303 slide, `r` ratchet `1x..4x`, `0` clear p-locks, `1`–`8`/`m`/`s` mute/solo, `<`/`>` polyrhythm length (`1..32`), `e`/`E` Euclidean rhythm / rotate, `V` swap voice, `L` fuzzy `.flac` sample picker
-- **FX & Performance:** `t` cycle `SND`/`FX`/`BUS`, `f`/`F` focus param, `+`/`-` or drag fader to scrub, `(`/`)`/`\` live DJ filter sweep / snap flat, `[`/`]` (`{`/`}`) BPM ±1 (±5), `,`/`.` swing ±2%, `A`–`D` switch bank, `?` help overlay, `q` quit
+## Features & Shortcuts
+
+- **Project File Load / Save (`.toml`):** `File → New Project (⌘N)`, `Open Project… (⌘O / o)`, `Save Project (⌘S / w)`, `Save Project As… (⇧⌘S / W)`, `Export 4-Bar FLAC… (⌘E / b / B)`, plus `OPEN`/`SAVE` buttons in the transport bar.
+- **Load Other Music & Samples:** `File → Load Audio / Music File… (⌘I / O / MUSIC button)` loads `.flac`, `.wav`, `.mp3`, `.m4a`, `.aiff`, `.caf`, or `.aac` onto any track, extracts real 128-bucket peak waveforms for `WAVE` view, and sustains long clips cleanly. `File → Choose Sample Folder…` or `L` opens the fuzzy audio library browser, and `Studio → Load Preset: …` switches between House, Breakbeat, Polyrhythm, Dub Techno, and Acid 303 grooves.
+- **Full Screen & Dynamic Resizing:** Resizing the window or entering macOS Full Screen dynamically scales every atomic component (step pad rows, Audacity waveform lanes, VU meter bars, oscilloscope, fader tracks, and transport sections) edge-to-edge.

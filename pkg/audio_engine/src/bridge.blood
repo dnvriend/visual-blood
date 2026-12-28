@@ -219,8 +219,8 @@ pub fn bounce_state_to_flac_bytes(s: visual_blood_audio_ui.StudioState, bars: u6
     to_flac(pat, bars, 0x7a47_c0de_1234_5678)?
 }
 
-/// Render and write a lossless 16-bit 44.1 kHz stereo `.flac` loop to disk (including any loaded `.flac` track samples).
-pub fn bounce_studio_flac(path: str, s: visual_blood_audio_ui.StudioState, bars: u64) -> (bool, str) needs { std.sys.Fs } {
+/// Render and write a lossless 16-bit 44.1 kHz stereo `.flac` loop to disk (including any loaded track samples/music).
+pub fn bounce_studio_flac(path: str, s: visual_blood_audio_ui.StudioState, bars: u64) -> (bool, str) needs { std.sys.Fs, std.sys.Process } {
     let pat = active_pattern_of(s)
     let bank = load_sample_bank_for_pattern(pat)
     let flac_bytes = try {
@@ -237,8 +237,22 @@ pub fn bounce_studio_flac(path: str, s: visual_blood_audio_ui.StudioState, bars:
     }
 }
 
-/// Recursively discover `.flac` one-shot samples in `root_dir` using `pkg/walk`.
-pub fn scan_flac_dir(root_dir: str) -> Vec<str> needs { std.sys.Fs } {
+/// True if `name` has a supported audio/music file extension (`.flac`, `.wav`, `.mp3`, `.m4a`, `.aiff`, `.aif`, `.caf`, `.aac`, `.alac`).
+pub fn is_supported_audio_file(name: str) -> bool {
+    let lo = name.lower()
+    lo.ends_with(".flac")
+        || lo.ends_with(".wav")
+        || lo.ends_with(".mp3")
+        || lo.ends_with(".m4a")
+        || lo.ends_with(".aiff")
+        || lo.ends_with(".aif")
+        || lo.ends_with(".caf")
+        || lo.ends_with(".aac")
+        || lo.ends_with(".alac")
+}
+
+/// Recursively discover audio/music files (`.flac`, `.wav`, `.mp3`, `.m4a`, `.aiff`, `.caf`, etc.) in `root_dir`.
+pub fn scan_audio_dir(root_dir: str) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = []
     let exists = try { std.sys.Fs.exists(root_dir)? } catch { std.sys.IoError { .. } => false }
     if !exists { return out }
@@ -247,7 +261,7 @@ pub fn scan_flac_dir(root_dir: str) -> Vec<str> needs { std.sys.Fs } {
     opts.no_ignore = true
     let w = walk.Walk.new(opts)
     while w.next() is .Some(entry) {
-        if entry.kind is .File && (entry.name.ends_with(".flac") || entry.name.ends_with(".FLAC")) {
+        if entry.kind is .File && is_supported_audio_file(entry.name) {
             out.push(entry.path.clone())
             if out.len() >= 1000 { break }
         }
@@ -255,7 +269,12 @@ pub fn scan_flac_dir(root_dir: str) -> Vec<str> needs { std.sys.Fs } {
     out
 }
 
-/// Rank sample paths using `pkg/fuzzy` smart-case matcher.
+/// Backwards-compatible alias for `scan_audio_dir`.
+pub fn scan_flac_dir(root_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    scan_audio_dir(root_dir)
+}
+
+/// Rank sample/music paths using `pkg/fuzzy` smart-case matcher.
 pub fn fuzzy_rank_samples(query: str, files: Vec<str>) -> Vec<str> {
     if query.trim().is_empty() {
         return files.clone()
@@ -271,19 +290,60 @@ pub fn fuzzy_rank_samples(query: str, files: Vec<str>) -> Vec<str> {
     out
 }
 
-/// Load all `.flac` samples referenced on `pat`'s tracks into a `SampleBank`.
-pub fn load_sample_bank_for_pattern(pat: Pattern) -> SampleBank needs { std.sys.Fs } {
-    let bank = SampleBank.empty()
-    for ti in 0..NUM_TRACKS {
-        let sp = pat.tracks[ti].sample_path.clone()
-        if sp.len() == 0 { continue }
-        let loaded: Option<SampleData> = try {
-            let raw = std.sys.Fs.read(sp)?
-            .Some(decode_flac(raw.view_of())?)
+/// Decode any macOS-supported audio/music file (`.flac`, `.wav`, `.mp3`, `.m4a`, `.aiff`, `.caf`, `.aac`, `.alac`)
+/// into normalized stereo `SampleData`. Uses pure-Blood decoders for `.flac` and PCM `.wav`,
+/// and Apple's native `/usr/bin/afconvert` (zero Homebrew deps) for compressed/other music formats.
+pub fn load_audio_file(path: str) -> Option<SampleData> needs { std.sys.Fs, std.sys.Process } {
+    let lo = path.lower()
+    if lo.ends_with(".flac") {
+        let fl = load_flac_file(path)
+        if fl.is_some() { return fl }
+    }
+    if lo.ends_with(".wav") {
+        let wv: Option<SampleData> = try {
+            let raw = std.sys.Fs.read(path)?
+            .Some(decode_wav(raw.view_of())?)
         } catch {
             std.sys.IoError { .. } => .None,
             SampleError { .. } => .None,
         }
+        if wv.is_some() { return wv }
+    }
+    // Fallback via native macOS CoreAudio afconvert -> 44.1kHz 16-bit stereo PCM WAV
+    let tmp_wav = "/tmp/takt_studio_import.wav"
+    let cmd = std.sys.Command {
+        program: "/usr/bin/afconvert",
+        args: ["-f", "WAVE", "-d", "LEI16@44100", "-c", "2", path.clone(), tmp_wav.clone()],
+        cwd: "/tmp",
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.MergeStdout,
+        timeout_ns: 20000000000u64,
+    }
+    let ok = try {
+        let res = std.sys.Process.run_status(cmd)?
+        match res.status { .Code { code } => code == 0, _ => false }
+    } catch {
+        _ => false,
+    }
+    if !ok { return .None }
+    let decoded: Option<SampleData> = try {
+        let raw = std.sys.Fs.read(tmp_wav)?
+        .Some(decode_wav(raw.view_of())?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+        SampleError { .. } => .None,
+    }
+    try { std.sys.Fs.remove(tmp_wav)? } catch { _ => () }
+    decoded
+}
+
+/// Load all audio samples/music referenced on `pat`'s tracks into a `SampleBank`.
+pub fn load_sample_bank_for_pattern(pat: Pattern) -> SampleBank needs { std.sys.Fs, std.sys.Process } {
+    let bank = SampleBank.empty()
+    for ti in 0..NUM_TRACKS {
+        let sp = pat.tracks[ti].sample_path.clone()
+        if sp.len() == 0 { continue }
+        let loaded = load_audio_file(sp)
         bank.set_slot(ti, move loaded)
     }
     bank
@@ -297,5 +357,18 @@ pub fn load_flac_file(path: str) -> Option<SampleData> needs { std.sys.Fs } {
     } catch {
         std.sys.IoError { .. } => .None,
         SampleError { .. } => .None,
+    }
+}
+
+/// Decode any audio/music file and also return its 128-bucket real waveform peaks and duration in ms.
+pub fn load_audio_with_peaks(path: str) -> (Option<SampleData>, Vec<i64>, i64) needs { std.sys.Fs, std.sys.Process } {
+    match load_audio_file(path) {
+        .Some(sd) => {
+            let peaks = extract_sample_peaks(sd, 128)
+            let sr = if sd.sample_rate > 0 { sd.sample_rate.to_i64() } else { 44100 }
+            let dur_ms = (sd.len_frames().to_i64() * 1000) / sr
+            (.Some(sd), peaks, dur_ms)
+        },
+        .None => (.None, [], 0),
     }
 }

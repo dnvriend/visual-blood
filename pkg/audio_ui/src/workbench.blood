@@ -1,8 +1,6 @@
 namespace visual_blood_audio_ui
 
-// Composite Custom Component #6 (`TTaktWorkbench` / `TTaktSequencer`):
-// Composes `TTransportBar` + `TAudioTimeline` (Track Rail + Horizontal Scroll Canvas)
-// + `TStereoMeterScope` + `TParamFaderDeck` + `TKeyHintBar`, with unified keyboard & mouse dispatch.
+// Unified keyboard & mouse dispatcher for the 13 atomic Audio UI components and composite `TTaktWorkbench`.
 
 fn param_focus_next(p: ParamFocus) -> ParamFocus {
     match p {
@@ -135,7 +133,7 @@ fn adjust_focused_param(mut s: StudioState, dir: i64) {
     synthesize_preview_scope(mut s, s.playhead_step)
 }
 
-/// Filter sample catalog case-insensitively by substring/subsequence for the Fuzzy `.flac` Sample Picker.
+/// Filter sample/music catalog case-insensitively by substring for the Fuzzy Sample Picker.
 pub fn filtered_samples(s: StudioState) -> Vec<str> {
     let q = s.picker_query.trim().lower()
     if q.is_empty() {
@@ -150,38 +148,91 @@ pub fn filtered_samples(s: StudioState) -> Vec<str> {
     out
 }
 
-pub fn load_sample_onto_cursor_track(mut s: StudioState, sample_path: str) {
+/// Assign an audio/music file onto the selected track (with optional real waveform peaks and duration).
+/// If the track currently has no active steps, activates step 1 so loaded music plays right away.
+pub fn load_sample_onto_cursor_track_with_peaks(mut s: StudioState, sample_path: str, peaks: Vec<i64>, dur_ms: i64) {
     let bi = clamp_i64(s.active_bank, 0, NUM_BANKS - 1).to_u64()
     let ti = clamp_i64(s.cursor_track, 0, NUM_TRACKS - 1).to_u64()
     if sample_path.trim().is_empty() {
         s.banks[bi].tracks[ti].voice = VoiceKind.Kick
         s.banks[bi].tracks[ti].sample_name = ""
+        s.banks[bi].tracks[ti].sample_peaks = []
+        s.banks[bi].tracks[ti].sample_duration_ms = 0
         s.status_msg = "Track ${ti + 1} restored to built-in synth"
     } else {
         s.banks[bi].tracks[ti].voice = VoiceKind.Sample
         s.banks[bi].tracks[ti].sample_name = sample_path.clone()
-        s.status_msg = "Track ${ti + 1} loaded sample ${sample_path}"
+        s.banks[bi].tracks[ti].sample_peaks = peaks.clone()
+        s.banks[bi].tracks[ti].sample_duration_ms = dur_ms
+        // If loading a longer music clip (> 2s) and track has no active steps (or multiple short drum hits), ensure step 1 triggers it cleanly.
+        let any_active = false
+        for st in s.banks[bi].tracks[ti].steps {
+            if st.active { any_active = true }
+        }
+        if !any_active {
+            s.banks[bi].tracks[ti].steps[0].active = true
+            s.banks[bi].tracks[ti].steps[0].vel = 112
+        }
+        if dur_ms > 2000 {
+            s.banks[bi].tracks[ti].decay = 100
+        }
+        s.status_msg = "Track ${ti + 1} loaded ${sample_path}"
     }
     s.show_picker = false
     s.dirty = true
 }
 
-/// Unified mouse event router for the composite `TTaktWorkbench`.
-/// `sub` is `"transport"`, `"rail"`, `"timeline"`, `"faders"`, or `"hints"`.
+pub fn load_sample_onto_cursor_track(mut s: StudioState, sample_path: str) {
+    load_sample_onto_cursor_track_with_peaks(mut s, sample_path, [], 0)
+}
+
+/// Unified mouse event router for all 13 atomic Audio UI components AND legacy composite components.
 /// `number` carries BloodSwiftKit's `phase + (shift ? 10 : 0)`.
 pub fn dispatch_mouse(mut s: StudioState, sub: str, val: str, number: i64) {
     let (x, y) = parse_xy(val)
     let phase = number % 10
     let shift = (number / 10) % 2 == 1
     match sub {
-        "transport" => {
-            if phase == 0 { transport_bar_click(mut s, x, y, shift) }
+        // Atomic Transport components
+        "play" => {
+            if phase == 0 { transport_play_click(mut s, x, y, shift) }
         },
+        "bpm" => {
+            if phase == 0 { bpm_swing_click(mut s, x, y, shift) }
+        },
+        "bank" => {
+            if phase == 0 { bank_page_click(mut s, x, y) }
+        },
+        "mode" => {
+            if phase == 0 { view_mode_zoom_click(mut s, x, y) }
+        },
+        "clock" => {
+            if phase == 0 { bar_clock_click(mut s, x, y) }
+        },
+        // Atomic Timeline components
         "rail" => {
             if phase == 0 { track_rail_click(mut s, x, y, shift) }
         },
         "timeline" => {
             timeline_canvas_mouse(mut s, x, y, phase, shift)
+        },
+        // Atomic Fader Deck components
+        "mixer" => {
+            track_mixer_mouse(mut s, x, y, phase)
+        },
+        "plocks" => {
+            step_lock_mouse(mut s, x, y, phase)
+        },
+        // Atomic Status & Shortcut components
+        "status" => {
+            if phase == 0 { studio_status_click(mut s, x, shift) }
+        },
+        "shortcuts" => {
+            if phase == 0 { shortcut_bar_click(mut s, x) }
+        },
+        // Legacy composite components
+        "transport" => {
+            if phase == 0 { transport_bar_click(mut s, x, y, shift) }
         },
         "faders" => {
             fader_deck_mouse(mut s, x, y, phase)
@@ -196,7 +247,6 @@ pub fn dispatch_mouse(mut s: StudioState, sub: str, val: str, number: i64) {
 /// Unified keyboard shortcut dispatcher (`key_down` events from BloodSwiftKit `capture_keys: true`).
 /// Returns `true` if the shortcut requests closing the app (`q`).
 pub fn dispatch_key(mut s: StudioState, key: str, mods: i64) -> bool {
-    let _ = mods
     if key == "Escape" {
         if s.show_picker || s.show_help {
             s.show_picker = false
@@ -289,12 +339,35 @@ pub fn dispatch_key(mut s: StudioState, key: str, mods: i64) -> bool {
             let nv = voice_next(s.banks[bi].tracks[ti].voice)
             s.banks[bi].tracks[ti].voice = nv
             s.banks[bi].tracks[ti].sample_name = ""
+            s.banks[bi].tracks[ti].sample_peaks = []
+            s.banks[bi].tracks[ti].sample_duration_ms = 0
             s.dirty = true
             s.status_msg = "Track ${ti + 1} voice -> ${voice_full_name(nv)}"
         },
         "L" => {
             s.show_picker = true
-            s.status_msg = "Sample picker open"
+            s.status_msg = "Audio / sample picker open"
+        },
+        "O" => {
+            s.pending_io = "open_music"
+            s.status_msg = "Load audio / music file (.flac, .wav, .mp3, .m4a, .aiff)..."
+        },
+        "o" => {
+            s.pending_io = "open_project"
+            s.status_msg = "Open Takt project (.toml)..."
+        },
+        "w" => {
+            s.pending_io = "save_project"
+            s.dirty = false
+            s.status_msg = "Saving ${s.file_name}..."
+        },
+        "W" => {
+            s.pending_io = "save_project_as"
+            s.status_msg = "Save Takt project as..."
+        },
+        "b" => {
+            s.pending_io = "bounce_flac"
+            s.status_msg = "Bouncing 4-bar lossless FLAC..."
         },
         "t" => {
             s.left_tab = match s.left_tab {
@@ -440,13 +513,6 @@ pub fn dispatch_key(mut s: StudioState, key: str, mods: i64) -> bool {
             s.dirty = true
             s.status_msg = "Cleared track ${ti + 1}"
         },
-        "w" => {
-            s.dirty = false
-            s.status_msg = "Saved ${s.file_name} (UI mock — wire codec.encode in backend phase)"
-        },
-        "b" => {
-            s.status_msg = "Bounce 4-bar FLAC queued (UI mock — wire bounce.to_flac in backend phase)"
-        },
         "?" => {
             s.show_help = !s.show_help
         },
@@ -462,6 +528,9 @@ pub fn dispatch_key(mut s: StudioState, key: str, mods: i64) -> bool {
 pub fn shortcut_help_rows() -> Vec<Vec<str>> {
     [
         ["Space", "Play / Stop transport"],
+        ["o / w / W · File Menu", "Open project (.toml) · Save · Save As"],
+        ["O / L · Music Button", "Load audio/music file (.flac/.wav/.mp3/.m4a/.aiff) · Fuzzy browser"],
+        ["b / B · File Menu", "Bounce 4-bar lossless .flac loop"],
         ["h / j / k / l · Arrows", "Move step / track cursor"],
         ["x / Enter · Click / Drag", "Toggle or paint steps across grid"],
         ["g · SEQ / WAVE", "Switch Sequencer Grid ↔ Audacity Waveform Timeline"],
@@ -475,7 +544,7 @@ pub fn shortcut_help_rows() -> Vec<Vec<str>> {
         ["1–8 / m / s", "Quick mute / Mute / Solo track"],
         ["< / > · Tab", "Track polyrhythm length (1..32) / Page P1–P2"],
         ["e / E", "Euclidean rhythm / Rotate track hits"],
-        ["V / L", "Swap synth voice / Open fuzzy .flac sample browser"],
+        ["V / L", "Swap synth voice / Open fuzzy sample & music browser"],
         ["[ ] / { } · , / .", "Tempo ±1 (±5) BPM · Swing ±2%"],
         ["A / B / C / D · R / c", "Switch bank · Reset playhead · Clear track"],
         ["? / Esc / q", "Toggle help · Dismiss modal / selection · Quit"],

@@ -1239,3 +1239,80 @@ test "TFrame visual composite component + shared TAudioEngine binding across 5 s
     assert s.project.forms[0].components[1].kind == "TFrame"
     assert s.project.forms[0].components[1].text == "TaktFrame"
 }
+
+test "Nested TFrame composition (hstack/vstack groups of 13 atomic Audio components), fullscreen window_resize, and File menu I/O" {
+    let transport_f = visual_blood_core.Form {
+        id: "TransportFrame",
+        title: "Transport Group",
+        width: 1080,
+        height: 54,
+        layout: "hstack",
+        is_frame: true,
+        components: [
+            visual_blood_core.Component { id: "ctl_play", kind: "TTransportPlay", label: "Play", w: 248, h: 54 },
+            visual_blood_core.Component { id: "ctl_bpm", kind: "TBpmSwing", label: "BPM", w: 194, h: 54 },
+            visual_blood_core.Component { id: "ctl_bank", kind: "TBankPage", label: "Bank", w: 205, h: 54 },
+            visual_blood_core.Component { id: "ctl_mode", kind: "TViewModeZoom", label: "Mode", w: 259, h: 54 },
+            visual_blood_core.Component { id: "ctl_clock", kind: "TBarClock", label: "Clock", w: 174, h: 54 },
+        ],
+    }
+    let meter_f = visual_blood_core.Form {
+        id: "MeterFrame",
+        title: "Meter Group",
+        width: 1080,
+        height: 84,
+        layout: "hstack",
+        is_frame: true,
+        components: [
+            visual_blood_core.Component { id: "ctl_vu", kind: "TStereoVuMeter", label: "VU", w: 540, h: 84 },
+            visual_blood_core.Component { id: "ctl_scope", kind: "TOscilloscope", label: "Scope", w: 540, h: 84 },
+        ],
+    }
+    let root_frame = visual_blood_core.Form {
+        id: "TaktFrame",
+        title: "Root Studio Frame",
+        width: 1080,
+        height: 622,
+        layout: "vstack",
+        is_frame: true,
+        components: [
+            visual_blood_core.Component { id: "grp_transport", kind: "TFrame", label: "Transport", text: "TransportFrame", w: 1080, h: 54 },
+            visual_blood_core.Component { id: "grp_meters", kind: "TFrame", label: "Meters", text: "MeterFrame", w: 1080, h: 84 },
+        ],
+    }
+    let main_f = visual_blood_core.Form {
+        id: "TaktForm",
+        title: "TaktStudio",
+        width: 1120,
+        height: 660,
+        components: [
+            visual_blood_core.Component { id: "host", kind: "TFrame", label: "TaktFrame", text: "TaktFrame", binding: "audio_engine", w: 1120, h: 660 },
+        ],
+        non_visuals: [
+            visual_blood_core.NonVisual { id: "audio_engine", kind: "TAudioEngine", target: "groove.toml", query: ".", transport: "coreaudio" },
+            visual_blood_core.NonVisual { id: "menu_file", kind: "TMainMenu", target: "File", query: "Open Project… | Save Project | Load Audio / Music File…" },
+        ],
+    }
+    let p = visual_blood_core.Project {
+        name: "TaktNested",
+        main_form: "TaktForm",
+        active_form: "TaktForm",
+        forms: [main_f, root_frame, transport_f, meter_f],
+    }
+
+    let src = emit_project_main("takt_nested_unit", p, "dark")
+    // Nested hstack layout inside nested TFrame
+    assert src.contains("blood_swift_kit.hstack(0.0, 0.0, ch_host_grp_transport)")
+    assert src.contains("blood_swift_kit.hstack(0.0, 0.0, ch_host_grp_meters)")
+    assert src.contains("rad_audio_play_node(form.audio_engine_state,")
+    assert src.contains("rad_audio_bpm_node(form.audio_engine_state,")
+    assert src.contains("rad_audio_vu_node(form.audio_engine_state)")
+    assert src.contains("rad_audio_scope_node(form.audio_engine_state)")
+    // Fullscreen window_resize + native macOS File menu I/O wired
+    assert src.contains("\"window_resize\"")
+    assert src.contains("visual_blood_audio_ui.set_viewport(mut app.taktform.audio_engine_state, rw, rh)")
+    assert src.contains("rad_audio_handle_menu_live(mut app.taktform.audio_engine_state,")
+    assert src.contains("blood_swift_kit.open_file_dialog(\"Open Takt Project (.toml)\", \"toml\")")
+    assert src.contains("blood_swift_kit.save_file_dialog(\"Save Takt Project (.toml)\", def_name)")
+    assert src.contains("blood_swift_kit.open_file_dialog(\"Load Audio / Music File\", \"flac,wav,mp3,m4a,aiff,aif,caf,aac\")")
+}

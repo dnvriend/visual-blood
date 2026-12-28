@@ -1,15 +1,40 @@
 namespace visual_blood_gui
 
-// Composable Audio / DAW / Sequencer UI custom components + TFrame visual composite expansion
-// + Shared TAudioEngine CoreAudio (AudioToolbox) live backend codegen.
+// Composable Audio / DAW / Sequencer UI custom components (13 atomic + 6 composite)
+// + Recursive layout-aware TFrame visual composition
+// + Shared TAudioEngine CoreAudio (AudioToolbox) live backend, project .toml load/save,
+//   multi-format music/audio loading, and responsive fullscreen window resizing.
 
 pub fn is_audio_ui_kind(kind: str) -> bool {
-    kind == "TTransportBar"
+    kind == "TTransportPlay"
+        || kind == "TBpmSwing"
+        || kind == "TBankPage"
+        || kind == "TViewModeZoom"
+        || kind == "TBarClock"
+        || kind == "TTrackRail"
+        || kind == "TStepWaveCanvas"
+        || kind == "TStereoVuMeter"
+        || kind == "TOscilloscope"
+        || kind == "TTrackMixerDeck"
+        || kind == "TStepLockDeck"
+        || kind == "TStudioStatusBar"
+        || kind == "TShortcutBar"
+        || kind == "TTransportBar"
         || kind == "TAudioTimeline"
         || kind == "TStereoMeterScope"
         || kind == "TParamFaderDeck"
         || kind == "TKeyHintBar"
         || kind == "TTaktWorkbench"
+}
+
+pub fn form_has_audio_ui(form: visual_blood_core.Form) -> bool {
+    for c in form.components {
+        if is_audio_ui_kind(c.kind) { return true }
+    }
+    for nv in form.non_visuals {
+        if nv.kind == "TAudioEngine" { return true }
+    }
+    false
 }
 
 pub fn project_has_audio_ui(project: visual_blood_core.Project) -> bool {
@@ -73,11 +98,15 @@ pub fn primary_audio_engine_info(project: visual_blood_core.Project) -> (str, st
     ("", "", "groove.toml", ".")
 }
 
-/// Expand any `TFrame` component on `form` into its referenced Frame Form's children,
-/// inheriting the `TFrame`'s `binding` onto children whose own `binding` is empty.
-pub fn expand_frame_children(project: visual_blood_core.Project, c: visual_blood_core.Component) -> Vec<visual_blood_core.Component> {
+/// Recursively expand a `TFrame` component into its referenced Frame Form's children (including nested `TFrame`s
+/// and `THStack`/`TVStack`/`TSplitView` groups), inheriting `binding` down the entire subtree.
+pub fn expand_frame_children_rec(
+    project: visual_blood_core.Project,
+    c: visual_blood_core.Component,
+    depth: i64,
+) -> Vec<visual_blood_core.Component> {
     let out: Vec<visual_blood_core.Component> = []
-    if c.kind != "TFrame" { return out }
+    if c.kind != "TFrame" || depth >= 5 { return out }
     match visual_blood_core.find_form(project, c.text.trim()) {
         .Some(ff) => {
             for ch in ff.components {
@@ -86,8 +115,17 @@ pub fn expand_frame_children(project: visual_blood_core.Project, c: visual_blood
                 if eff.binding.is_empty() && !c.binding.is_empty() {
                     eff.binding = c.binding.clone()
                 }
-                eff.parent = ""
-                out.push(eff)
+                if eff.parent.is_empty() {
+                    eff.parent = c.id.clone()
+                } else {
+                    eff.parent = "${c.id}_${eff.parent}"
+                }
+                out.push(eff.clone())
+                if eff.kind == "TFrame" {
+                    for sub in expand_frame_children_rec(project, eff, depth + 1) {
+                        out.push(sub.clone())
+                    }
+                }
             }
         },
         .None => (),
@@ -95,46 +133,147 @@ pub fn expand_frame_children(project: visual_blood_core.Project, c: visual_blood
     out
 }
 
+pub fn expand_frame_children(project: visual_blood_core.Project, c: visual_blood_core.Component) -> Vec<visual_blood_core.Component> {
+    expand_frame_children_rec(project, c, 0)
+}
+
+/// Lookup the layout mode (`"vstack"`, `"hstack"`, `"hsplit"`, `"vsplit"`) of a `TFrame`'s target Form.
+pub fn frame_target_layout(project: visual_blood_core.Project, frame_name: str) -> str {
+    match visual_blood_core.find_form(project, frame_name.trim()) {
+        .Some(ff) => if ff.layout.is_empty() { "vstack" } else { ff.layout.clone() },
+        .None => "vstack",
+    }
+}
+
 priv fn preview_audio_subnode(kind: str, s: visual_blood_audio_ui.StudioState) -> blood_swift_kit.Node {
+    let lo = visual_blood_audio_ui.compute_layout(s)
     match kind {
+        "TTransportPlay" => blood_swift_kit.draw_view(
+            visual_blood_audio_ui.render_transport_play_cmds(s),
+            lo.tr_play_w.to_f64(),
+            lo.transport_h.to_f64(),
+            ""
+        ),
+        "TBpmSwing" => blood_swift_kit.draw_view(
+            visual_blood_audio_ui.render_bpm_swing_cmds(s),
+            lo.tr_bpm_w.to_f64(),
+            lo.transport_h.to_f64(),
+            ""
+        ),
+        "TBankPage" => blood_swift_kit.draw_view(
+            visual_blood_audio_ui.render_bank_page_cmds(s),
+            lo.tr_bank_w.to_f64(),
+            lo.transport_h.to_f64(),
+            ""
+        ),
+        "TViewModeZoom" => blood_swift_kit.draw_view(
+            visual_blood_audio_ui.render_view_mode_zoom_cmds(s),
+            lo.tr_mode_w.to_f64(),
+            lo.transport_h.to_f64(),
+            ""
+        ),
+        "TBarClock" => blood_swift_kit.draw_view(
+            visual_blood_audio_ui.render_bar_clock_cmds(s),
+            lo.tr_clock_w.to_f64(),
+            lo.transport_h.to_f64(),
+            ""
+        ),
+        "TTrackRail" => blood_swift_kit.draw_view(
+            visual_blood_audio_ui.render_track_rail_cmds(s),
+            lo.rail_w.to_f64(),
+            lo.timeline_h.to_f64(),
+            ""
+        ),
+        "TStepWaveCanvas" => blood_swift_kit.with_frame(
+            blood_swift_kit.hscroll(0.0, [
+                blood_swift_kit.draw_view(
+                    visual_blood_audio_ui.render_timeline_canvas_cmds(s),
+                    visual_blood_audio_ui.timeline_canvas_width(s).to_f64(),
+                    lo.timeline_h.to_f64(),
+                    ""
+                ),
+            ]),
+            lo.canvas_view_w.to_f64(),
+            lo.timeline_h.to_f64(),
+        ),
+        "TStereoVuMeter" => blood_swift_kit.draw_view(
+            visual_blood_audio_ui.render_stereo_vu_cmds(s),
+            lo.left_col_w.to_f64(),
+            lo.meter_h.to_f64(),
+            ""
+        ),
+        "TOscilloscope" => blood_swift_kit.draw_view(
+            visual_blood_audio_ui.render_oscilloscope_cmds(s),
+            lo.right_col_w.to_f64(),
+            lo.meter_h.to_f64(),
+            ""
+        ),
+        "TTrackMixerDeck" => blood_swift_kit.draw_view(
+            visual_blood_audio_ui.render_track_mixer_cmds(s),
+            lo.left_col_w.to_f64(),
+            lo.fader_h.to_f64(),
+            ""
+        ),
+        "TStepLockDeck" => blood_swift_kit.draw_view(
+            visual_blood_audio_ui.render_step_lock_cmds(s),
+            lo.right_col_w.to_f64(),
+            lo.fader_h.to_f64(),
+            ""
+        ),
+        "TStudioStatusBar" => blood_swift_kit.draw_view(
+            visual_blood_audio_ui.render_studio_status_cmds(s),
+            lo.total_w.to_f64(),
+            lo.status_h.to_f64(),
+            ""
+        ),
+        "TShortcutBar" => blood_swift_kit.draw_view(
+            visual_blood_audio_ui.render_shortcut_bar_cmds(s),
+            lo.total_w.to_f64(),
+            lo.shortcut_h.to_f64(),
+            ""
+        ),
         "TTransportBar" => blood_swift_kit.draw_view(
             visual_blood_audio_ui.render_transport_bar_cmds(s),
-            visual_blood_audio_ui.TRANSPORT_W.to_f64(),
-            visual_blood_audio_ui.TRANSPORT_H.to_f64(),
+            lo.total_w.to_f64(),
+            lo.transport_h.to_f64(),
             ""
         ),
         "TAudioTimeline" => blood_swift_kit.hstack(0.0, 0.0, [
             blood_swift_kit.draw_view(
                 visual_blood_audio_ui.render_track_rail_cmds(s),
-                visual_blood_audio_ui.RAIL_W.to_f64(),
-                visual_blood_audio_ui.TIMELINE_H.to_f64(),
+                lo.rail_w.to_f64(),
+                lo.timeline_h.to_f64(),
                 ""
             ),
-            blood_swift_kit.hscroll(0.0, [
-                blood_swift_kit.draw_view(
-                    visual_blood_audio_ui.render_timeline_canvas_cmds(s),
-                    visual_blood_audio_ui.timeline_canvas_width(s).to_f64(),
-                    visual_blood_audio_ui.TIMELINE_H.to_f64(),
-                    ""
-                ),
-            ]),
+            blood_swift_kit.with_frame(
+                blood_swift_kit.hscroll(0.0, [
+                    blood_swift_kit.draw_view(
+                        visual_blood_audio_ui.render_timeline_canvas_cmds(s),
+                        visual_blood_audio_ui.timeline_canvas_width(s).to_f64(),
+                        lo.timeline_h.to_f64(),
+                        ""
+                    ),
+                ]),
+                lo.canvas_view_w.to_f64(),
+                lo.timeline_h.to_f64(),
+            ),
         ]),
         "TStereoMeterScope" => blood_swift_kit.draw_view(
             visual_blood_audio_ui.render_meter_scope_cmds(s),
-            visual_blood_audio_ui.METER_W.to_f64(),
-            visual_blood_audio_ui.METER_H.to_f64(),
+            lo.total_w.to_f64(),
+            lo.meter_h.to_f64(),
             ""
         ),
         "TParamFaderDeck" => blood_swift_kit.draw_view(
             visual_blood_audio_ui.render_fader_deck_cmds(s),
-            visual_blood_audio_ui.FADER_W.to_f64(),
-            visual_blood_audio_ui.FADER_H.to_f64(),
+            lo.total_w.to_f64(),
+            lo.fader_h.to_f64(),
             ""
         ),
         _ => blood_swift_kit.draw_view(
             visual_blood_audio_ui.render_key_hints_cmds(s),
-            visual_blood_audio_ui.HINTS_W.to_f64(),
-            visual_blood_audio_ui.HINTS_H.to_f64(),
+            lo.total_w.to_f64(),
+            lo.hints_h.to_f64(),
             ""
         ),
     }
@@ -143,10 +282,10 @@ priv fn preview_audio_subnode(kind: str, s: visual_blood_audio_ui.StudioState) -
 /// Render live preview of any Audio custom component inside Visual Blood's Form Designer.
 pub fn preview_audio_ui_node(c: visual_blood_core.Component) -> blood_swift_kit.Node {
     let s = visual_blood_audio_ui.default_studio_state()
-    if c.kind == "TAudioTimeline" && c.text.trim().upper() == "WAVE" {
+    if (c.kind == "TAudioTimeline" || c.kind == "TStepWaveCanvas") && c.text.trim().upper() == "WAVE" {
         s.view_mode = visual_blood_audio_ui.ViewMode.Waveform
     }
-    if c.kind == "TParamFaderDeck" {
+    if c.kind == "TParamFaderDeck" || c.kind == "TTrackMixerDeck" {
         let t = c.text.trim().upper()
         if t == "FX" { s.left_tab = visual_blood_audio_ui.LeftTab.Sends }
         else if t == "BUS" { s.left_tab = visual_blood_audio_ui.LeftTab.Master }
@@ -177,7 +316,7 @@ pub fn emit_audio_ui_pkg_dep(project: visual_blood_core.Project) -> str {
         out = "${out}        Dep {\n            name: \"visual_blood_audio_ui\"\n            caps: []\n        }\n"
     }
     if project_has_audio_engine(project) {
-        out = "${out}        Dep {\n            name: \"visual_blood_audio_engine\"\n            caps: [.Fs, .Env, .Scheduler]\n            allow_ffi: true\n        }\n"
+        out = "${out}        Dep {\n            name: \"visual_blood_audio_engine\"\n            caps: [.Fs, .Env, .Scheduler, .Process]\n            allow_ffi: true\n        }\n"
     }
     out
 }
@@ -246,73 +385,123 @@ pub fn stage_audio_ui_workspace(project: visual_blood_core.Project, root: str) -
     true
 }
 
-/// Emit pure-Blood helper renderers for composable Audio UI components in standalone apps.
+/// Emit pure-Blood helper renderers & live I/O handlers for all 13 atomic + 6 composite Audio UI components.
 pub fn emit_audio_ui_runtime_helpers(project: visual_blood_core.Project) -> str {
     let has_ui = project_has_audio_ui(project)
     let has_eng = project_has_audio_engine(project)
     if !has_ui && !has_eng {
         return ""
     }
-    let out = "// --- Composable Audio / DAW UI Custom Component Renderers ---\n"
+    let out = "// --- Composable Audio / DAW UI Custom Component Renderers (Responsive Fullscreen) ---\n"
     out = "${out}pub struct TAudioStudioControl {\n"
     out = "${out}    pub caption: str\n"
     out = "${out}    pub state: visual_blood_audio_ui.StudioState\n"
     out = "${out}    pub visible: bool = true\n"
     out = "${out}}\n\n"
 
-    out = "${out}fn rad_audio_transport_node(s: visual_blood_audio_ui.StudioState, act: str) -> blood_swift_kit.Node {\n"
-    out = "${out}    blood_swift_kit.draw_view(\n"
-    out = "${out}        visual_blood_audio_ui.render_transport_bar_cmds(s),\n"
-    out = "${out}        visual_blood_audio_ui.TRANSPORT_W.to_f64(),\n"
-    out = "${out}        visual_blood_audio_ui.TRANSPORT_H.to_f64(),\n"
-    out = "${out}        act,\n"
-    out = "${out}    )\n"
+    // 13 Atomic Component Renderers (all dynamically sized via `compute_layout(s)`)
+    out = "${out}fn rad_audio_play_node(s: visual_blood_audio_ui.StudioState, act: str) -> blood_swift_kit.Node {\n"
+    out = "${out}    let lo = visual_blood_audio_ui.compute_layout(s)\n"
+    out = "${out}    blood_swift_kit.draw_view(visual_blood_audio_ui.render_transport_play_cmds(s), lo.tr_play_w.to_f64(), lo.transport_h.to_f64(), act)\n"
     out = "${out}}\n\n"
 
-    out = "${out}fn rad_audio_timeline_node(s: visual_blood_audio_ui.StudioState, rail_act: str, canvas_act: str) -> blood_swift_kit.Node {\n"
-    out = "${out}    blood_swift_kit.hstack(0.0, 0.0, [\n"
-    out = "${out}        blood_swift_kit.draw_view(\n"
-    out = "${out}            visual_blood_audio_ui.render_track_rail_cmds(s),\n"
-    out = "${out}            visual_blood_audio_ui.RAIL_W.to_f64(),\n"
-    out = "${out}            visual_blood_audio_ui.TIMELINE_H.to_f64(),\n"
-    out = "${out}            rail_act,\n"
-    out = "${out}        ),\n"
+    out = "${out}fn rad_audio_bpm_node(s: visual_blood_audio_ui.StudioState, act: str) -> blood_swift_kit.Node {\n"
+    out = "${out}    let lo = visual_blood_audio_ui.compute_layout(s)\n"
+    out = "${out}    blood_swift_kit.draw_view(visual_blood_audio_ui.render_bpm_swing_cmds(s), lo.tr_bpm_w.to_f64(), lo.transport_h.to_f64(), act)\n"
+    out = "${out}}\n\n"
+
+    out = "${out}fn rad_audio_bank_node(s: visual_blood_audio_ui.StudioState, act: str) -> blood_swift_kit.Node {\n"
+    out = "${out}    let lo = visual_blood_audio_ui.compute_layout(s)\n"
+    out = "${out}    blood_swift_kit.draw_view(visual_blood_audio_ui.render_bank_page_cmds(s), lo.tr_bank_w.to_f64(), lo.transport_h.to_f64(), act)\n"
+    out = "${out}}\n\n"
+
+    out = "${out}fn rad_audio_mode_node(s: visual_blood_audio_ui.StudioState, act: str) -> blood_swift_kit.Node {\n"
+    out = "${out}    let lo = visual_blood_audio_ui.compute_layout(s)\n"
+    out = "${out}    blood_swift_kit.draw_view(visual_blood_audio_ui.render_view_mode_zoom_cmds(s), lo.tr_mode_w.to_f64(), lo.transport_h.to_f64(), act)\n"
+    out = "${out}}\n\n"
+
+    out = "${out}fn rad_audio_clock_node(s: visual_blood_audio_ui.StudioState, act: str) -> blood_swift_kit.Node {\n"
+    out = "${out}    let lo = visual_blood_audio_ui.compute_layout(s)\n"
+    out = "${out}    blood_swift_kit.draw_view(visual_blood_audio_ui.render_bar_clock_cmds(s), lo.tr_clock_w.to_f64(), lo.transport_h.to_f64(), act)\n"
+    out = "${out}}\n\n"
+
+    out = "${out}fn rad_audio_rail_node(s: visual_blood_audio_ui.StudioState, act: str) -> blood_swift_kit.Node {\n"
+    out = "${out}    let lo = visual_blood_audio_ui.compute_layout(s)\n"
+    out = "${out}    blood_swift_kit.draw_view(visual_blood_audio_ui.render_track_rail_cmds(s), lo.rail_w.to_f64(), lo.timeline_h.to_f64(), act)\n"
+    out = "${out}}\n\n"
+
+    out = "${out}fn rad_audio_step_wave_node(s: visual_blood_audio_ui.StudioState, act: str) -> blood_swift_kit.Node {\n"
+    out = "${out}    let lo = visual_blood_audio_ui.compute_layout(s)\n"
+    out = "${out}    blood_swift_kit.with_frame(\n"
     out = "${out}        blood_swift_kit.hscroll(0.0, [\n"
     out = "${out}            blood_swift_kit.draw_view(\n"
     out = "${out}                visual_blood_audio_ui.render_timeline_canvas_cmds(s),\n"
     out = "${out}                visual_blood_audio_ui.timeline_canvas_width(s).to_f64(),\n"
-    out = "${out}                visual_blood_audio_ui.TIMELINE_H.to_f64(),\n"
-    out = "${out}                canvas_act,\n"
+    out = "${out}                lo.timeline_h.to_f64(),\n"
+    out = "${out}                act,\n"
     out = "${out}            ),\n"
     out = "${out}        ]),\n"
+    out = "${out}        lo.canvas_view_w.to_f64(),\n"
+    out = "${out}        lo.timeline_h.to_f64(),\n"
+    out = "${out}    )\n"
+    out = "${out}}\n\n"
+
+    out = "${out}fn rad_audio_vu_node(s: visual_blood_audio_ui.StudioState) -> blood_swift_kit.Node {\n"
+    out = "${out}    let lo = visual_blood_audio_ui.compute_layout(s)\n"
+    out = "${out}    blood_swift_kit.draw_view(visual_blood_audio_ui.render_stereo_vu_cmds(s), lo.left_col_w.to_f64(), lo.meter_h.to_f64(), \"\")\n"
+    out = "${out}}\n\n"
+
+    out = "${out}fn rad_audio_scope_node(s: visual_blood_audio_ui.StudioState) -> blood_swift_kit.Node {\n"
+    out = "${out}    let lo = visual_blood_audio_ui.compute_layout(s)\n"
+    out = "${out}    blood_swift_kit.draw_view(visual_blood_audio_ui.render_oscilloscope_cmds(s), lo.right_col_w.to_f64(), lo.meter_h.to_f64(), \"\")\n"
+    out = "${out}}\n\n"
+
+    out = "${out}fn rad_audio_mixer_node(s: visual_blood_audio_ui.StudioState, act: str) -> blood_swift_kit.Node {\n"
+    out = "${out}    let lo = visual_blood_audio_ui.compute_layout(s)\n"
+    out = "${out}    blood_swift_kit.draw_view(visual_blood_audio_ui.render_track_mixer_cmds(s), lo.left_col_w.to_f64(), lo.fader_h.to_f64(), act)\n"
+    out = "${out}}\n\n"
+
+    out = "${out}fn rad_audio_plocks_node(s: visual_blood_audio_ui.StudioState, act: str) -> blood_swift_kit.Node {\n"
+    out = "${out}    let lo = visual_blood_audio_ui.compute_layout(s)\n"
+    out = "${out}    blood_swift_kit.draw_view(visual_blood_audio_ui.render_step_lock_cmds(s), lo.right_col_w.to_f64(), lo.fader_h.to_f64(), act)\n"
+    out = "${out}}\n\n"
+
+    out = "${out}fn rad_audio_status_node(s: visual_blood_audio_ui.StudioState, act: str) -> blood_swift_kit.Node {\n"
+    out = "${out}    let lo = visual_blood_audio_ui.compute_layout(s)\n"
+    out = "${out}    blood_swift_kit.draw_view(visual_blood_audio_ui.render_studio_status_cmds(s), lo.total_w.to_f64(), lo.status_h.to_f64(), act)\n"
+    out = "${out}}\n\n"
+
+    out = "${out}fn rad_audio_shortcuts_node(s: visual_blood_audio_ui.StudioState, act: str) -> blood_swift_kit.Node {\n"
+    out = "${out}    let lo = visual_blood_audio_ui.compute_layout(s)\n"
+    out = "${out}    blood_swift_kit.draw_view(visual_blood_audio_ui.render_shortcut_bar_cmds(s), lo.total_w.to_f64(), lo.shortcut_h.to_f64(), act)\n"
+    out = "${out}}\n\n"
+
+    // Legacy composite renderers (also 100% responsive!)
+    out = "${out}fn rad_audio_transport_node(s: visual_blood_audio_ui.StudioState, act: str) -> blood_swift_kit.Node {\n"
+    out = "${out}    let lo = visual_blood_audio_ui.compute_layout(s)\n"
+    out = "${out}    blood_swift_kit.draw_view(visual_blood_audio_ui.render_transport_bar_cmds(s), lo.total_w.to_f64(), lo.transport_h.to_f64(), act)\n"
+    out = "${out}}\n\n"
+
+    out = "${out}fn rad_audio_timeline_node(s: visual_blood_audio_ui.StudioState, rail_act: str, canvas_act: str) -> blood_swift_kit.Node {\n"
+    out = "${out}    blood_swift_kit.hstack(0.0, 0.0, [\n"
+    out = "${out}        rad_audio_rail_node(s, rail_act),\n"
+    out = "${out}        rad_audio_step_wave_node(s, canvas_act),\n"
     out = "${out}    ])\n"
     out = "${out}}\n\n"
 
     out = "${out}fn rad_audio_meter_node(s: visual_blood_audio_ui.StudioState) -> blood_swift_kit.Node {\n"
-    out = "${out}    blood_swift_kit.draw_view(\n"
-    out = "${out}        visual_blood_audio_ui.render_meter_scope_cmds(s),\n"
-    out = "${out}        visual_blood_audio_ui.METER_W.to_f64(),\n"
-    out = "${out}        visual_blood_audio_ui.METER_H.to_f64(),\n"
-    out = "${out}        \"\",\n"
-    out = "${out}    )\n"
+    out = "${out}    let lo = visual_blood_audio_ui.compute_layout(s)\n"
+    out = "${out}    blood_swift_kit.draw_view(visual_blood_audio_ui.render_meter_scope_cmds(s), lo.total_w.to_f64(), lo.meter_h.to_f64(), \"\")\n"
     out = "${out}}\n\n"
 
     out = "${out}fn rad_audio_faders_node(s: visual_blood_audio_ui.StudioState, act: str) -> blood_swift_kit.Node {\n"
-    out = "${out}    blood_swift_kit.draw_view(\n"
-    out = "${out}        visual_blood_audio_ui.render_fader_deck_cmds(s),\n"
-    out = "${out}        visual_blood_audio_ui.FADER_W.to_f64(),\n"
-    out = "${out}        visual_blood_audio_ui.FADER_H.to_f64(),\n"
-    out = "${out}        act,\n"
-    out = "${out}    )\n"
+    out = "${out}    let lo = visual_blood_audio_ui.compute_layout(s)\n"
+    out = "${out}    blood_swift_kit.draw_view(visual_blood_audio_ui.render_fader_deck_cmds(s), lo.total_w.to_f64(), lo.fader_h.to_f64(), act)\n"
     out = "${out}}\n\n"
 
     out = "${out}fn rad_audio_hints_node(s: visual_blood_audio_ui.StudioState, act: str) -> blood_swift_kit.Node {\n"
-    out = "${out}    blood_swift_kit.draw_view(\n"
-    out = "${out}        visual_blood_audio_ui.render_key_hints_cmds(s),\n"
-    out = "${out}        visual_blood_audio_ui.HINTS_W.to_f64(),\n"
-    out = "${out}        visual_blood_audio_ui.HINTS_H.to_f64(),\n"
-    out = "${out}        act,\n"
-    out = "${out}    )\n"
+    out = "${out}    let lo = visual_blood_audio_ui.compute_layout(s)\n"
+    out = "${out}    blood_swift_kit.draw_view(visual_blood_audio_ui.render_key_hints_cmds(s), lo.total_w.to_f64(), lo.hints_h.to_f64(), act)\n"
     out = "${out}}\n\n"
 
     out = "${out}fn rad_takt_workbench_node(s: visual_blood_audio_ui.StudioState, prefix: str) -> blood_swift_kit.Node {\n"
@@ -327,8 +516,20 @@ pub fn emit_audio_ui_runtime_helpers(project: visual_blood_core.Project) -> str 
     out = "${out}        \"#11151C\",\n"
     out = "${out}        \"primary\",\n"
     out = "${out}        \"#2A3444\",\n"
-    out = "${out}        6.0,\n"
+    out = "${out}        0.0,\n"
     out = "${out}    )\n"
+    out = "${out}}\n\n"
+
+    out = "${out}fn rad_audio_basename(path: str) -> str {\n"
+    out = "${out}    let bs = std.bytes.of_str(path)\n"
+    out = "${out}    let last: i64 = -1\n"
+    out = "${out}    let i: u64 = 0\n"
+    out = "${out}    while i < bs.len() {\n"
+    out = "${out}        if bs[i] == 47u8 { last = i.to_i64() }\n"
+    out = "${out}        i = i + 1\n"
+    out = "${out}    }\n"
+    out = "${out}    if last < 0 { return path.clone() }\n"
+    out = "${out}    try { bs.slice((last + 1).to_u64(), bs.len()).to_str()? } catch { _ => path.clone() }\n"
     out = "${out}}\n\n"
 
     out = "${out}fn rad_audio_overlay_sheet(s: visual_blood_audio_ui.StudioState, prefix: str) -> Option<blood_swift_kit.Node> {\n"
@@ -343,21 +544,23 @@ pub fn emit_audio_ui_runtime_helpers(project: visual_blood_core.Project) -> str 
     out = "${out}        return .Some(blood_swift_kit.with_frame(\n"
     out = "${out}            blood_swift_kit.vstack(10.0, 4.0, [\n"
     out = "${out}                blood_swift_kit.hstack(8.0, 0.0, [\n"
-    out = "${out}                    blood_swift_kit.heading(\"LOAD .FLAC SAMPLE · TRACK $${tr_num}\"),\n"
+    out = "${out}                    blood_swift_kit.heading(\"LOAD AUDIO / MUSIC · TRACK $${tr_num}\"),\n"
     out = "${out}                    blood_swift_kit.spacer(),\n"
-    out = "${out}                    blood_swift_kit.button(\"Use Synth (Ctrl+X)\", \"$${prefix}:picker_synth\", \"\"),\n"
-    out = "${out}                    blood_swift_kit.button(\"Close (Esc)\", \"$${prefix}:picker_close\", \"\"),\n"
+    out = "${out}                    blood_swift_kit.primary_button(\"Browse File…\", \"$${prefix}:picker_browse\", \"\"),\n"
+    out = "${out}                    blood_swift_kit.button(\"Folder…\", \"$${prefix}:picker_folder\", \"\"),\n"
+    out = "${out}                    blood_swift_kit.button(\"Use Synth\", \"$${prefix}:picker_synth\", \"\"),\n"
+    out = "${out}                    blood_swift_kit.button(\"Close\", \"$${prefix}:picker_close\", \"\"),\n"
     out = "${out}                ]),\n"
-    out = "${out}                blood_swift_kit.search_field(\"Filter .flac samples...\", s.picker_query.clone(), \"$${prefix}:picker_query\"),\n"
-    out = "${out}                blood_swift_kit.caption(\"$${matches.len()} / $${s.picker_files.len()} matches · click a sample to load & audition on Track $${tr_num}\"),\n"
+    out = "${out}                blood_swift_kit.search_field(\"Filter .flac / .wav / .mp3 / .m4a / .aiff files...\", s.picker_query.clone(), \"$${prefix}:picker_query\"),\n"
+    out = "${out}                blood_swift_kit.caption(\"$${matches.len()} / $${s.picker_files.len()} audio files in $${s.sample_dir} · click any file to load & audition on Track $${tr_num}\"),\n"
     out = "${out}                blood_swift_kit.with_frame(\n"
     out = "${out}                    blood_swift_kit.list(matches, \"\", \"$${prefix}:picker_pick\"),\n"
-    out = "${out}                    520.0,\n"
-    out = "${out}                    260.0,\n"
+    out = "${out}                    620.0,\n"
+    out = "${out}                    280.0,\n"
     out = "${out}                ),\n"
     out = "${out}            ]),\n"
-    out = "${out}            560.0,\n"
-    out = "${out}            380.0,\n"
+    out = "${out}            660.0,\n"
+    out = "${out}            410.0,\n"
     out = "${out}        ))\n"
     out = "${out}    }\n"
     out = "${out}    if s.show_help {\n"
@@ -370,89 +573,256 @@ pub fn emit_audio_ui_runtime_helpers(project: visual_blood_core.Project) -> str 
     out = "${out}                ]),\n"
     out = "${out}                blood_swift_kit.with_frame(\n"
     out = "${out}                    blood_swift_kit.table([\"Shortcut / Mouse\", \"Action\"], visual_blood_audio_ui.shortcut_help_rows(), \"\", \"\"),\n"
-    out = "${out}                    620.0,\n"
-    out = "${out}                    360.0,\n"
+    out = "${out}                    640.0,\n"
+    out = "${out}                    380.0,\n"
     out = "${out}                ),\n"
     out = "${out}            ]),\n"
-    out = "${out}            660.0,\n"
-    out = "${out}            430.0,\n"
+    out = "${out}            680.0,\n"
+    out = "${out}            450.0,\n"
     out = "${out}        ))\n"
     out = "${out}    }\n"
     out = "${out}    .None\n"
     out = "${out}}\n\n"
 
     if has_eng {
-        out = "${out}fn rad_audio_handle_key_live(\n"
+        out = "${out}fn rad_audio_reload_bank_samples(\n"
         out = "${out}    mut s: visual_blood_audio_ui.StudioState,\n"
-        out = "${out}    key: str,\n"
-        out = "${out}    mods: i64,\n"
         out = "${out}    cmd_sink: std.sync.Sink<visual_blood_audio_engine.AudioCmd>,\n"
-        out = "${out}) -> bool needs { std.sys.Fs } {\n"
-        out = "${out}    let want_quit = visual_blood_audio_ui.dispatch_key(mut s, key.clone(), mods)\n"
-        out = "${out}    if key == \"w\" {\n"
-        out = "${out}        let (_, msg) = visual_blood_audio_engine.save_studio_toml(s.file_name.clone(), s)\n"
-        out = "${out}        s.status_msg = msg\n"
-        out = "${out}    } else if key == \"b\" {\n"
-        out = "${out}        let bname = if s.active_bank >= 0 && s.active_bank < s.banks.len().to_i64() { s.banks[s.active_bank.to_u64()].name.clone() } else { \"A\" }\n"
-        out = "${out}        let out_path = \"takt-bank-$${bname}.flac\"\n"
-        out = "${out}        let (_, msg) = visual_blood_audio_engine.bounce_studio_flac(out_path, s, 4u64)\n"
-        out = "${out}        s.status_msg = msg\n"
-        out = "${out}    } else if key == \"p\" {\n"
-        out = "${out}        let _ = cmd_sink.try_send(visual_blood_audio_engine.AudioCmd.PreviewTrack { track: s.cursor_track.to_u8() })\n"
-        out = "${out}    } else if key == \"R\" {\n"
-        out = "${out}        let _ = cmd_sink.try_send(visual_blood_audio_engine.AudioCmd.ResetClock)\n"
-        out = "${out}    } else if key == \"L\" && s.show_picker {\n"
-        out = "${out}        let found = visual_blood_audio_engine.scan_flac_dir(\".\")\n"
-        out = "${out}        if !found.is_empty() { s.picker_files = found }\n"
-        out = "${out}    }\n"
-        out = "${out}    visual_blood_audio_engine.push_studio_to_audio(s, cmd_sink)\n"
-        out = "${out}    want_quit\n"
-        out = "${out}}\n\n"
-
-        out = "${out}fn rad_audio_handle_mouse_live(\n"
-        out = "${out}    mut s: visual_blood_audio_ui.StudioState,\n"
-        out = "${out}    sub: str,\n"
-        out = "${out}    val: str,\n"
-        out = "${out}    num: i64,\n"
-        out = "${out}    cmd_sink: std.sync.Sink<visual_blood_audio_engine.AudioCmd>,\n"
-        out = "${out}) {\n"
-        out = "${out}    visual_blood_audio_ui.dispatch_mouse(mut s, sub.clone(), val.clone(), num)\n"
-        out = "${out}    if sub == \"rail\" && (num % 10) == 0 {\n"
-        out = "${out}        let (rx, _) = visual_blood_audio_ui.parse_xy(val)\n"
-        out = "${out}        if rx < 68 {\n"
-        out = "${out}            let _ = cmd_sink.try_send(visual_blood_audio_engine.AudioCmd.PreviewTrack { track: s.cursor_track.to_u8() })\n"
+        out = "${out}) needs { std.sys.Fs, std.sys.Process } {\n"
+        out = "${out}    let bi = visual_blood_audio_ui.clamp_i64(s.active_bank, 0, visual_blood_audio_ui.NUM_BANKS - 1).to_u64()\n"
+        out = "${out}    let ti: u64 = 0\n"
+        out = "${out}    while ti < s.banks[bi].tracks.len() {\n"
+        out = "${out}        let sp = s.banks[bi].tracks[ti].sample_name.clone()\n"
+        out = "${out}        if sp.trim().is_empty() {\n"
+        out = "${out}            let _ = cmd_sink.try_send(visual_blood_audio_engine.AudioCmd.SetSample { track: ti.to_u8(), sample: .None })\n"
+        out = "${out}        } else {\n"
+        out = "${out}            let (sd_opt, peaks, dur_ms) = visual_blood_audio_engine.load_audio_with_peaks(sp)\n"
+        out = "${out}            s.banks[bi].tracks[ti].sample_peaks = peaks\n"
+        out = "${out}            s.banks[bi].tracks[ti].sample_duration_ms = dur_ms\n"
+        out = "${out}            let _ = cmd_sink.try_send(visual_blood_audio_engine.AudioCmd.SetSample { track: ti.to_u8(), sample: move sd_opt })\n"
         out = "${out}        }\n"
+        out = "${out}        ti = ti + 1\n"
         out = "${out}    }\n"
-        out = "${out}    visual_blood_audio_engine.push_studio_to_audio(s, cmd_sink)\n"
         out = "${out}}\n\n"
 
         out = "${out}fn rad_audio_load_sample_live(\n"
         out = "${out}    mut s: visual_blood_audio_ui.StudioState,\n"
         out = "${out}    sample_path: str,\n"
         out = "${out}    cmd_sink: std.sync.Sink<visual_blood_audio_engine.AudioCmd>,\n"
-        out = "${out}) needs { std.sys.Fs } {\n"
-        out = "${out}    visual_blood_audio_ui.load_sample_onto_cursor_track(mut s, sample_path.clone())\n"
+        out = "${out}) needs { std.sys.Fs, std.sys.Process } {\n"
         out = "${out}    let tr_u8 = s.cursor_track.to_u8()\n"
         out = "${out}    if sample_path.trim().is_empty() {\n"
+        out = "${out}        visual_blood_audio_ui.load_sample_onto_cursor_track_with_peaks(mut s, \"\", [], 0)\n"
         out = "${out}        let _ = cmd_sink.try_send(visual_blood_audio_engine.AudioCmd.SetSample { track: tr_u8, sample: .None })\n"
         out = "${out}    } else {\n"
-        out = "${out}        match visual_blood_audio_engine.load_flac_file(sample_path.clone()) {\n"
+        out = "${out}        let (sd_opt, peaks, dur_ms) = visual_blood_audio_engine.load_audio_with_peaks(sample_path.clone())\n"
+        out = "${out}        match move sd_opt {\n"
         out = "${out}            .Some(sd) => {\n"
+        out = "${out}                visual_blood_audio_ui.load_sample_onto_cursor_track_with_peaks(mut s, sample_path.clone(), peaks, dur_ms)\n"
+        out = "${out}                if dur_ms > 2000 {\n"
+        out = "${out}                    s.view_mode = visual_blood_audio_ui.ViewMode.Waveform\n"
+        out = "${out}                }\n"
         out = "${out}                let _ = cmd_sink.try_send(visual_blood_audio_engine.AudioCmd.SetSample { track: tr_u8, sample: .Some(sd) })\n"
         out = "${out}                let _ = cmd_sink.try_send(visual_blood_audio_engine.AudioCmd.PreviewTrack { track: tr_u8 })\n"
+        out = "${out}                let secs = dur_ms / 1000\n"
+        out = "${out}                let tenths = (dur_ms % 1000) / 100\n"
+        out = "${out}                s.status_msg = \"Loaded $${rad_audio_basename(sample_path)} ($${secs}.$${tenths}s) -> Track $${s.cursor_track + 1}\"\n"
         out = "${out}            },\n"
         out = "${out}            .None => {\n"
-        out = "${out}                let _ = cmd_sink.try_send(visual_blood_audio_engine.AudioCmd.PreviewTrack { track: tr_u8 })\n"
+        out = "${out}                s.status_msg = \"Could not decode audio file: $${rad_audio_basename(sample_path)}\"\n"
         out = "${out}            },\n"
         out = "${out}        }\n"
         out = "${out}    }\n"
+        out = "${out}    visual_blood_audio_engine.push_studio_to_audio(s, cmd_sink)\n"
+        out = "${out}}\n\n"
+
+        out = "${out}fn rad_audio_process_io_live(\n"
+        out = "${out}    mut s: visual_blood_audio_ui.StudioState,\n"
+        out = "${out}    mut win_title: str,\n"
+        out = "${out}    cmd_sink: std.sync.Sink<visual_blood_audio_engine.AudioCmd>,\n"
+        out = "${out}) needs { blood_swift_kit.Bridge, std.sys.Fs, std.sys.Process } {\n"
+        out = "${out}    let req = s.pending_io.clone()\n"
+        out = "${out}    if req.is_empty() { return }\n"
+        out = "${out}    s.pending_io = \"\"\n"
+        out = "${out}    if req == \"new_project\" {\n"
+        out = "${out}        visual_blood_audio_ui.apply_music_preset(mut s, \"Starter Pack\")\n"
+        out = "${out}        s.file_path = \"\"\n"
+        out = "${out}        s.file_name = \"groove.toml\"\n"
+        out = "${out}        win_title = \"TaktStudio — groove.toml\"\n"
+        out = "${out}        rad_audio_reload_bank_samples(mut s, cmd_sink)\n"
+        out = "${out}        visual_blood_audio_engine.push_studio_to_audio(s, cmd_sink)\n"
+        out = "${out}    } else if req == \"open_project\" {\n"
+        out = "${out}        match blood_swift_kit.open_file_dialog(\"Open Takt Project (.toml)\", \"toml\") {\n"
+        out = "${out}            .Some(path) => {\n"
+        out = "${out}                let (ok, msg) = visual_blood_audio_engine.load_studio_toml(path.clone(), mut s)\n"
+        out = "${out}                if ok {\n"
+        out = "${out}                    s.file_path = path.clone()\n"
+        out = "${out}                    s.file_name = rad_audio_basename(path.clone())\n"
+        out = "${out}                    win_title = \"TaktStudio — $${s.file_name}\"\n"
+        out = "${out}                    rad_audio_reload_bank_samples(mut s, cmd_sink)\n"
+        out = "${out}                    visual_blood_audio_engine.push_studio_to_audio(s, cmd_sink)\n"
+        out = "${out}                }\n"
+        out = "${out}                s.status_msg = msg\n"
+        out = "${out}            },\n"
+        out = "${out}            .None => { s.status_msg = \"Open cancelled\" },\n"
+        out = "${out}        }\n"
+        out = "${out}    } else if req == \"save_project\" || req == \"save_project_as\" {\n"
+        out = "${out}        let target_path = if req == \"save_project\" && !s.file_path.is_empty() {\n"
+        out = "${out}            s.file_path.clone()\n"
+        out = "${out}        } else {\n"
+        out = "${out}            let def_name = if s.file_name.ends_with(\".toml\") { s.file_name.clone() } else { \"groove.toml\" }\n"
+        out = "${out}            match blood_swift_kit.save_file_dialog(\"Save Takt Project (.toml)\", def_name) {\n"
+        out = "${out}                .Some(p) => if p.lower().ends_with(\".toml\") { p } else { \"$${p}.toml\" },\n"
+        out = "${out}                .None => {\n"
+        out = "${out}                    s.status_msg = \"Save cancelled\"\n"
+        out = "${out}                    return\n"
+        out = "${out}                },\n"
+        out = "${out}            }\n"
+        out = "${out}        }\n"
+        out = "${out}        let (ok, msg) = visual_blood_audio_engine.save_studio_toml(target_path.clone(), s)\n"
+        out = "${out}        if ok {\n"
+        out = "${out}            s.file_path = target_path.clone()\n"
+        out = "${out}            s.file_name = rad_audio_basename(target_path.clone())\n"
+        out = "${out}            s.dirty = false\n"
+        out = "${out}            win_title = \"TaktStudio — $${s.file_name}\"\n"
+        out = "${out}        }\n"
+        out = "${out}        s.status_msg = msg\n"
+        out = "${out}    } else if req == \"open_music\" {\n"
+        out = "${out}        match blood_swift_kit.open_file_dialog(\"Load Audio / Music File\", \"flac,wav,mp3,m4a,aiff,aif,caf,aac\") {\n"
+        out = "${out}            .Some(path) => {\n"
+        out = "${out}                rad_audio_load_sample_live(mut s, path, cmd_sink)\n"
+        out = "${out}            },\n"
+        out = "${out}            .None => { s.status_msg = \"Load audio cancelled\" },\n"
+        out = "${out}        }\n"
+        out = "${out}    } else if req == \"open_sample_folder\" {\n"
+        out = "${out}        match blood_swift_kit.open_folder_dialog(\"Choose Music / Sample Folder\") {\n"
+        out = "${out}            .Some(dir) => {\n"
+        out = "${out}                let found = visual_blood_audio_engine.scan_audio_dir(dir.clone())\n"
+        out = "${out}                s.sample_dir = dir.clone()\n"
+        out = "${out}                s.picker_files = found.clone()\n"
+        out = "${out}                s.show_picker = true\n"
+        out = "${out}                s.status_msg = \"Scanned $${found.len()} audio files in $${rad_audio_basename(dir)}\"\n"
+        out = "${out}            },\n"
+        out = "${out}            .None => { s.status_msg = \"Folder selection cancelled\" },\n"
+        out = "${out}        }\n"
+        out = "${out}    } else if req == \"bounce_flac\" || req == \"bounce_flac_as\" {\n"
+        out = "${out}        let bname = if s.active_bank >= 0 && s.active_bank < s.banks.len().to_i64() { s.banks[s.active_bank.to_u64()].name.clone() } else { \"A\" }\n"
+        out = "${out}        let def_out = \"takt-bank-$${bname}.flac\"\n"
+        out = "${out}        let out_path = if req == \"bounce_flac_as\" {\n"
+        out = "${out}            match blood_swift_kit.save_file_dialog(\"Export 4-Bar Lossless FLAC\", def_out) {\n"
+        out = "${out}                .Some(p) => if p.lower().ends_with(\".flac\") { p } else { \"$${p}.flac\" },\n"
+        out = "${out}                .None => { s.status_msg = \"Export cancelled\"; return },\n"
+        out = "${out}            }\n"
+        out = "${out}        } else {\n"
+        out = "${out}            def_out\n"
+        out = "${out}        }\n"
+        out = "${out}        let (_, msg) = visual_blood_audio_engine.bounce_studio_flac(out_path, s, 4u64)\n"
+        out = "${out}        s.status_msg = msg\n"
+        out = "${out}    } else if req.starts_with(\"preset:\") && req.len() > 7 {\n"
+        out = "${out}        let pname = req[7..req.len()].clone()\n"
+        out = "${out}        visual_blood_audio_ui.apply_music_preset(mut s, pname)\n"
+        out = "${out}        rad_audio_reload_bank_samples(mut s, cmd_sink)\n"
+        out = "${out}        visual_blood_audio_engine.push_studio_to_audio(s, cmd_sink)\n"
+        out = "${out}    }\n"
+        out = "${out}}\n\n"
+
+        out = "${out}fn rad_audio_handle_menu_live(\n"
+        out = "${out}    mut s: visual_blood_audio_ui.StudioState,\n"
+        out = "${out}    mut win_title: str,\n"
+        out = "${out}    item: str,\n"
+        out = "${out}    cmd_sink: std.sync.Sink<visual_blood_audio_engine.AudioCmd>,\n"
+        out = "${out}) needs { blood_swift_kit.Bridge, std.sys.Fs, std.sys.Process } {\n"
+        out = "${out}    let lo = item.lower()\n"
+        out = "${out}    if lo.contains(\"new project\") {\n"
+        out = "${out}        s.pending_io = \"new_project\"\n"
+        out = "${out}    } else if lo.contains(\"open project\") {\n"
+        out = "${out}        s.pending_io = \"open_project\"\n"
+        out = "${out}    } else if lo.contains(\"save project as\") || lo.contains(\"save as\") {\n"
+        out = "${out}        s.pending_io = \"save_project_as\"\n"
+        out = "${out}    } else if lo.contains(\"save\") {\n"
+        out = "${out}        s.pending_io = \"save_project\"\n"
+        out = "${out}    } else if lo.contains(\"load audio\") || lo.contains(\"load music\") || lo.contains(\"load other music\") {\n"
+        out = "${out}        s.pending_io = \"open_music\"\n"
+        out = "${out}    } else if lo.contains(\"sample folder\") || lo.contains(\"music folder\") {\n"
+        out = "${out}        s.pending_io = \"open_sample_folder\"\n"
+        out = "${out}    } else if lo.contains(\"bounce\") || lo.contains(\"export\") {\n"
+        out = "${out}        s.pending_io = \"bounce_flac_as\"\n"
+        out = "${out}    } else if lo.contains(\"dub techno\") {\n"
+        out = "${out}        s.pending_io = \"preset:Dub Techno\"\n"
+        out = "${out}    } else if lo.contains(\"acid 303\") {\n"
+        out = "${out}        s.pending_io = \"preset:Acid 303\"\n"
+        out = "${out}    } else if lo.contains(\"breakbeat\") {\n"
+        out = "${out}        s.pending_io = \"preset:Breakbeat\"\n"
+        out = "${out}    } else if lo.contains(\"polyrhythm\") {\n"
+        out = "${out}        s.pending_io = \"preset:Polyrhythm\"\n"
+        out = "${out}    } else if lo.contains(\"house\") {\n"
+        out = "${out}        s.pending_io = \"preset:House\"\n"
+        out = "${out}    } else if lo.contains(\"toggle\") || lo.contains(\"waveform\") {\n"
+        out = "${out}        let _ = visual_blood_audio_ui.dispatch_key(mut s, \"g\", 0)\n"
+        out = "${out}    } else if lo.contains(\"sample browser\") {\n"
+        out = "${out}        s.show_picker = true\n"
+        out = "${out}        let found = visual_blood_audio_engine.scan_audio_dir(s.sample_dir.clone())\n"
+        out = "${out}        if !found.is_empty() { s.picker_files = found }\n"
+        out = "${out}    } else if lo.contains(\"help\") || lo.contains(\"shortcuts\") {\n"
+        out = "${out}        s.show_help = true\n"
+        out = "${out}    }\n"
+        out = "${out}    rad_audio_process_io_live(mut s, mut win_title, cmd_sink)\n"
+        out = "${out}    visual_blood_audio_engine.push_studio_to_audio(s, cmd_sink)\n"
+        out = "${out}}\n\n"
+
+        out = "${out}fn rad_audio_handle_key_live(\n"
+        out = "${out}    mut s: visual_blood_audio_ui.StudioState,\n"
+        out = "${out}    mut win_title: str,\n"
+        out = "${out}    key: str,\n"
+        out = "${out}    mods: i64,\n"
+        out = "${out}    cmd_sink: std.sync.Sink<visual_blood_audio_engine.AudioCmd>,\n"
+        out = "${out}) -> bool needs { blood_swift_kit.Bridge, std.sys.Fs, std.sys.Process } {\n"
+        out = "${out}    let prev_bank = s.active_bank\n"
+        out = "${out}    let want_quit = visual_blood_audio_ui.dispatch_key(mut s, key.clone(), mods)\n"
+        out = "${out}    if s.active_bank != prev_bank {\n"
+        out = "${out}        rad_audio_reload_bank_samples(mut s, cmd_sink)\n"
+        out = "${out}    }\n"
+        out = "${out}    if key == \"p\" {\n"
+        out = "${out}        let _ = cmd_sink.try_send(visual_blood_audio_engine.AudioCmd.PreviewTrack { track: s.cursor_track.to_u8() })\n"
+        out = "${out}    } else if key == \"R\" {\n"
+        out = "${out}        let _ = cmd_sink.try_send(visual_blood_audio_engine.AudioCmd.ResetClock)\n"
+        out = "${out}    } else if key == \"L\" && s.show_picker {\n"
+        out = "${out}        let found = visual_blood_audio_engine.scan_audio_dir(s.sample_dir.clone())\n"
+        out = "${out}        if !found.is_empty() { s.picker_files = found }\n"
+        out = "${out}    }\n"
+        out = "${out}    rad_audio_process_io_live(mut s, mut win_title, cmd_sink)\n"
+        out = "${out}    visual_blood_audio_engine.push_studio_to_audio(s, cmd_sink)\n"
+        out = "${out}    want_quit\n"
+        out = "${out}}\n\n"
+
+        out = "${out}fn rad_audio_handle_mouse_live(\n"
+        out = "${out}    mut s: visual_blood_audio_ui.StudioState,\n"
+        out = "${out}    mut win_title: str,\n"
+        out = "${out}    sub: str,\n"
+        out = "${out}    val: str,\n"
+        out = "${out}    num: i64,\n"
+        out = "${out}    cmd_sink: std.sync.Sink<visual_blood_audio_engine.AudioCmd>,\n"
+        out = "${out}) needs { blood_swift_kit.Bridge, std.sys.Fs, std.sys.Process } {\n"
+        out = "${out}    let prev_bank = s.active_bank\n"
+        out = "${out}    visual_blood_audio_ui.dispatch_mouse(mut s, sub.clone(), val.clone(), num)\n"
+        out = "${out}    if s.active_bank != prev_bank {\n"
+        out = "${out}        rad_audio_reload_bank_samples(mut s, cmd_sink)\n"
+        out = "${out}    }\n"
+        out = "${out}    if sub == \"rail\" && (num % 10) == 0 {\n"
+        out = "${out}        let (rx, _) = visual_blood_audio_ui.parse_xy(val)\n"
+        out = "${out}        let lo = visual_blood_audio_ui.compute_layout(s)\n"
+        out = "${out}        if rx < lo.rail_w - 84 {\n"
+        out = "${out}            let _ = cmd_sink.try_send(visual_blood_audio_engine.AudioCmd.PreviewTrack { track: s.cursor_track.to_u8() })\n"
+        out = "${out}        }\n"
+        out = "${out}    }\n"
+        out = "${out}    rad_audio_process_io_live(mut s, mut win_title, cmd_sink)\n"
         out = "${out}    visual_blood_audio_engine.push_studio_to_audio(s, cmd_sink)\n"
         out = "${out}}\n\n"
     }
     out
 }
 
-/// Emit mouse, keyboard, modal-sheet, and 33ms poll-clock dispatch glue for an Audio UI component
+/// Emit mouse, keyboard, modal-sheet, window_resize, and 33ms poll-clock dispatch glue for any Audio UI component
 /// targeting `state_expr` (either a shared `app.<form>.<engine>_state` or standalone `app.<form>.<cid>.state`).
 /// Returns `(dispatch_cases, key_down_stmt, poll_stmt, sheet_check)`.
 pub fn emit_audio_dispatch_cases_for(
@@ -463,36 +833,46 @@ pub fn emit_audio_dispatch_cases_for(
     has_live_engine: bool,
 ) -> (str, str, str, str) {
     let st = state_expr.clone()
+    let subs: Vec<str> = [
+        "play", "bpm", "bank", "mode", "clock",
+        "rail", "timeline", "mixer", "plocks", "status", "shortcuts",
+        "transport", "faders", "hints",
+    ]
     let d = ""
     if has_live_engine {
-        d = "${d}                        \"${ev_key}:transport\" => { rad_audio_handle_mouse_live(mut ${st}, \"transport\", e.value.clone(), e.number, audio_cmd_sink); app.${fname}.status = ${st}.status_msg.clone() },\n"
-        d = "${d}                        \"${ev_key}:rail\" => { rad_audio_handle_mouse_live(mut ${st}, \"rail\", e.value.clone(), e.number, audio_cmd_sink); app.${fname}.status = ${st}.status_msg.clone() },\n"
-        d = "${d}                        \"${ev_key}:timeline\" => { rad_audio_handle_mouse_live(mut ${st}, \"timeline\", e.value.clone(), e.number, audio_cmd_sink); app.${fname}.status = ${st}.status_msg.clone() },\n"
-        d = "${d}                        \"${ev_key}:faders\" => { rad_audio_handle_mouse_live(mut ${st}, \"faders\", e.value.clone(), e.number, audio_cmd_sink); app.${fname}.status = ${st}.status_msg.clone() },\n"
-        d = "${d}                        \"${ev_key}:hints\" => { rad_audio_handle_mouse_live(mut ${st}, \"hints\", e.value.clone(), e.number, audio_cmd_sink); app.${fname}.status = ${st}.status_msg.clone() },\n"
-        d = "${d}                        \"${ev_key}:picker_query\" => { ${st}.picker_query = e.value.clone() },\n"
-        d = "${d}                        \"${ev_key}:picker_pick\" => { rad_audio_load_sample_live(mut ${st}, e.value.clone(), audio_cmd_sink); app.${fname}.status = ${st}.status_msg.clone() },\n"
-        d = "${d}                        \"${ev_key}:picker_synth\" => { rad_audio_load_sample_live(mut ${st}, \"\", audio_cmd_sink); app.${fname}.status = ${st}.status_msg.clone() },\n"
-        d = "${d}                        \"${ev_key}:picker_close\" => { ${st}.show_picker = false },\n"
-        d = "${d}                        \"${ev_key}:help_close\" => { ${st}.show_help = false },\n"
+        for sub in subs {
+            d = "${d}                        \"${ev_key}:${sub}\" => { rad_audio_handle_mouse_live(mut ${st}, mut app.${fname}.title, \"${sub}\", e.value.clone(), e.number, audio_cmd_sink); app.${fname}.status = ${st}.status_msg.clone() },\n"
+        }
+        if is_primary {
+            d = "${d}                        \"${ev_key}:picker_query\" => { ${st}.picker_query = e.value.clone() },\n"
+            d = "${d}                        \"${ev_key}:picker_pick\" => { rad_audio_load_sample_live(mut ${st}, e.value.clone(), audio_cmd_sink); app.${fname}.status = ${st}.status_msg.clone() },\n"
+            d = "${d}                        \"${ev_key}:picker_browse\" => { ${st}.pending_io = \"open_music\"; rad_audio_process_io_live(mut ${st}, mut app.${fname}.title, audio_cmd_sink); app.${fname}.status = ${st}.status_msg.clone() },\n"
+            d = "${d}                        \"${ev_key}:picker_folder\" => { ${st}.pending_io = \"open_sample_folder\"; rad_audio_process_io_live(mut ${st}, mut app.${fname}.title, audio_cmd_sink); app.${fname}.status = ${st}.status_msg.clone() },\n"
+            d = "${d}                        \"${ev_key}:picker_synth\" => { rad_audio_load_sample_live(mut ${st}, \"\", audio_cmd_sink); app.${fname}.status = ${st}.status_msg.clone() },\n"
+            d = "${d}                        \"${ev_key}:picker_close\" => { ${st}.show_picker = false },\n"
+            d = "${d}                        \"${ev_key}:help_close\" => { ${st}.show_help = false },\n"
+        }
     } else {
-        d = "${d}                        \"${ev_key}:transport\" => { visual_blood_audio_ui.dispatch_mouse(mut ${st}, \"transport\", e.value.clone(), e.number); app.${fname}.status = ${st}.status_msg.clone() },\n"
-        d = "${d}                        \"${ev_key}:rail\" => { visual_blood_audio_ui.dispatch_mouse(mut ${st}, \"rail\", e.value.clone(), e.number); app.${fname}.status = ${st}.status_msg.clone() },\n"
-        d = "${d}                        \"${ev_key}:timeline\" => { visual_blood_audio_ui.dispatch_mouse(mut ${st}, \"timeline\", e.value.clone(), e.number); app.${fname}.status = ${st}.status_msg.clone() },\n"
-        d = "${d}                        \"${ev_key}:faders\" => { visual_blood_audio_ui.dispatch_mouse(mut ${st}, \"faders\", e.value.clone(), e.number); app.${fname}.status = ${st}.status_msg.clone() },\n"
-        d = "${d}                        \"${ev_key}:hints\" => { visual_blood_audio_ui.dispatch_mouse(mut ${st}, \"hints\", e.value.clone(), e.number); app.${fname}.status = ${st}.status_msg.clone() },\n"
-        d = "${d}                        \"${ev_key}:picker_query\" => { ${st}.picker_query = e.value.clone() },\n"
-        d = "${d}                        \"${ev_key}:picker_pick\" => { visual_blood_audio_ui.load_sample_onto_cursor_track(mut ${st}, e.value.clone()); app.${fname}.status = ${st}.status_msg.clone() },\n"
-        d = "${d}                        \"${ev_key}:picker_synth\" => { visual_blood_audio_ui.load_sample_onto_cursor_track(mut ${st}, \"\"); app.${fname}.status = ${st}.status_msg.clone() },\n"
-        d = "${d}                        \"${ev_key}:picker_close\" => { ${st}.show_picker = false },\n"
-        d = "${d}                        \"${ev_key}:help_close\" => { ${st}.show_help = false },\n"
+        for sub in subs {
+            d = "${d}                        \"${ev_key}:${sub}\" => { visual_blood_audio_ui.dispatch_mouse(mut ${st}, \"${sub}\", e.value.clone(), e.number); app.${fname}.status = ${st}.status_msg.clone() },\n"
+        }
+        if is_primary {
+            d = "${d}                        \"${ev_key}:picker_query\" => { ${st}.picker_query = e.value.clone() },\n"
+            d = "${d}                        \"${ev_key}:picker_pick\" => { visual_blood_audio_ui.load_sample_onto_cursor_track(mut ${st}, e.value.clone()); app.${fname}.status = ${st}.status_msg.clone() },\n"
+            d = "${d}                        \"${ev_key}:picker_browse\" => { ${st}.show_picker = false; ${st}.status_msg = \"Attach TAudioEngine to browse disk files\" },\n"
+            d = "${d}                        \"${ev_key}:picker_folder\" => { ${st}.show_picker = false; ${st}.status_msg = \"Attach TAudioEngine to scan disk folders\" },\n"
+            d = "${d}                        \"${ev_key}:picker_synth\" => { visual_blood_audio_ui.load_sample_onto_cursor_track(mut ${st}, \"\"); app.${fname}.status = ${st}.status_msg.clone() },\n"
+            d = "${d}                        \"${ev_key}:picker_close\" => { ${st}.show_picker = false },\n"
+            d = "${d}                        \"${ev_key}:help_close\" => { ${st}.show_help = false },\n"
+        }
     }
 
     let key_stmt = if is_primary {
+        let resize_arm = "                        \"window_resize\" => { let (rw, rh) = visual_blood_audio_ui.parse_xy(e.value.clone()); let _ = visual_blood_audio_ui.set_viewport(mut ${st}, rw, rh) },\n"
         if has_live_engine {
-            "                        \"key_down\" => { let want_quit = rad_audio_handle_key_live(mut ${st}, e.value.clone(), e.number, audio_cmd_sink); app.${fname}.status = ${st}.status_msg.clone(); if want_quit { app.running = false } },\n"
+            "${resize_arm}                        \"key_down\" => { let want_quit = rad_audio_handle_key_live(mut ${st}, mut app.${fname}.title, e.value.clone(), e.number, audio_cmd_sink); app.${fname}.status = ${st}.status_msg.clone(); if want_quit { app.running = false } },\n"
         } else {
-            "                        \"key_down\" => { let want_quit = visual_blood_audio_ui.dispatch_key(mut ${st}, e.value.clone(), e.number); app.${fname}.status = ${st}.status_msg.clone(); if want_quit { app.running = false } },\n"
+            "${resize_arm}                        \"key_down\" => { let want_quit = visual_blood_audio_ui.dispatch_key(mut ${st}, e.value.clone(), e.number); app.${fname}.status = ${st}.status_msg.clone(); if want_quit { app.running = false } },\n"
         }
     } else {
         ""
@@ -504,7 +884,11 @@ pub fn emit_audio_dispatch_cases_for(
             ""
         }
     } else {
-        "                        if visual_blood_audio_ui.tick_studio(mut ${st}, 33) { audio_dirty = true }\n"
+        if is_primary {
+            "                        if visual_blood_audio_ui.tick_studio(mut ${st}, 33) { audio_dirty = true }\n"
+        } else {
+            ""
+        }
     }
     let sheet_chk = if is_primary {
         "    if modal_sheet == .None {\n        modal_sheet = rad_audio_overlay_sheet(${st}, \"${ev_key}\")\n    }\n"

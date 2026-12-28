@@ -3,59 +3,69 @@ namespace visual_blood_audio_ui
 pub const METER_W: i64 = 1080
 pub const METER_H: i64 = 84
 
-fn draw_vu_channel(mut b: DrawBuf, label: str, y: i64, peak: i64, hold: i64) {
-    draw_text(mut b, 12, y + 6, label, COL_MUTED, 11, true)
-    let segs: i64 = 38
-    let seg_w: i64 = 10
+priv fn draw_vu_channel_scaled(mut b: DrawBuf, label: str, x0: i64, y: i64, panel_w: i64, bar_h: i64, peak: i64, hold: i64) {
+    draw_text(mut b, x0 + 12, y + (bar_h - 11) / 2, label, COL_MUTED, 11, true)
+    let start_x = x0 + 32
+    let avail = clamp_i64(panel_w - 44, 180, 1800)
+    let segs: i64 = clamp_i64(avail / 13, 28, 64)
     let gap: i64 = 3
-    let start_x: i64 = 32
+    let seg_w = clamp_i64((avail - gap * (segs - 1)) / segs, 6, 24)
     let lit = (clamp_i64(peak, 0, 1000) * segs) / 1000
     let hold_idx = (clamp_i64(hold, 0, 1000) * segs) / 1000
+    let red_thresh = (segs * 86) / 100
+    let amber_thresh = (segs * 68) / 100
 
     let i: i64 = 0
     while i < segs {
         let sx = start_x + i * (seg_w + gap)
-        let seg_col = if i >= 33 {
+        let seg_col = if i >= red_thresh {
             COL_RED
-        } else if i >= 26 {
+        } else if i >= amber_thresh {
             COL_AMBER
         } else {
             COL_GREEN
         }
         if i < lit || (hold_idx > 0 && i == hold_idx - 1) {
-            draw_rrect(mut b, sx, y + 3, seg_w, 17, 2, seg_col)
+            draw_rrect(mut b, sx, y, seg_w, bar_h, 2, seg_col)
         } else {
-            draw_rrect(mut b, sx, y + 3, seg_w, 17, 2, COL_SURFACE_ALT)
+            draw_rrect(mut b, sx, y, seg_w, bar_h, 2, COL_SURFACE_ALT)
         }
         i = i + 1
     }
 }
 
-/// Custom Component #3 (`TStereoMeterScope`):
-/// Dual segmented stereo VU peak meter with peak-hold ticks + 64-sample live CRT oscilloscope.
-pub fn render_meter_scope_cmds(s: StudioState) -> str {
-    let b = draw_buf_new()
-    draw_rect(mut b, 0, 0, METER_W, METER_H, COL_BG)
-    draw_line(mut b, 0, 0, METER_W, 0, COL_BORDER, 1)
-    draw_line(mut b, 0, METER_H - 1, METER_W, METER_H - 1, COL_BORDER, 1)
+priv fn draw_vu_panel(mut b: DrawBuf, x0: i64, w: i64, h: i64, s: StudioState) {
+    draw_rect(mut b, x0, 0, w, h, COL_BG)
+    draw_line(mut b, x0, 0, x0 + w, 0, COL_BORDER, 1)
+    draw_line(mut b, x0, h - 1, x0 + w, h - 1, COL_BORDER, 1)
+    draw_line(mut b, x0 + w - 1, 6, x0 + w - 1, h - 6, COL_BORDER, 1)
 
-    // Left: Stereo VU Peak Meters (x: 0..536)
-    draw_text(mut b, 12, 6, "OUTPUT", COL_TEXT, 10, true)
-    draw_text_right(mut b, 340, 6, 184, "STEREO PEAK", COL_MUTED, 10, true)
-    draw_vu_channel(mut b, "L", 24, s.peak_l, s.hold_l)
-    draw_vu_channel(mut b, "R", 50, s.peak_r, s.hold_r)
+    draw_text(mut b, x0 + 12, 6, "OUTPUT", COL_TEXT, 10, true)
+    draw_text_right(mut b, x0 + w - 196, 6, 184, "STEREO PEAK", COL_MUTED, 10, true)
 
-    // Divider
-    draw_line(mut b, 538, 6, 538, METER_H - 6, COL_BORDER, 1)
+    let body_top: i64 = 24
+    let body_h = clamp_i64(h - body_top - 8, 42, 104)
+    let gap_y: i64 = 8
+    let bar_h = clamp_i64((body_h - gap_y) / 2, 16, 36)
+    let y_l = body_top + (body_h - bar_h * 2 - gap_y) / 2
+    let y_r = y_l + bar_h + gap_y
 
-    // Right: 64-sample Oscilloscope (x: 548..1072)
-    let ox: i64 = 548
+    draw_vu_channel_scaled(mut b, "L", x0, y_l, w, bar_h, s.peak_l, s.hold_l)
+    draw_vu_channel_scaled(mut b, "R", x0, y_r, w, bar_h, s.peak_r, s.hold_r)
+}
+
+priv fn draw_scope_panel(mut b: DrawBuf, x0: i64, w: i64, h: i64, s: StudioState) {
+    draw_rect(mut b, x0, 0, w, h, COL_BG)
+    draw_line(mut b, x0, 0, x0 + w, 0, COL_BORDER, 1)
+    draw_line(mut b, x0, h - 1, x0 + w, h - 1, COL_BORDER, 1)
+
+    let ox = x0 + 10
     let oy: i64 = 8
-    let ow: i64 = 522
-    let oh: i64 = 68
+    let ow = clamp_i64(w - 20, 180, 2000)
+    let oh = clamp_i64(h - 16, 48, 120)
     draw_rrect(mut b, ox, oy, ow, oh, 4, COL_SURFACE)
     draw_rrect_stroke(mut b, ox, oy, ow, oh, 4, COL_BORDER, 1)
-    // CRT graticule
+
     draw_line(mut b, ox + 4, oy + oh / 2, ox + ow - 4, oy + oh / 2, COL_SURFACE_ALT, 1)
     let gx: i64 = 1
     while gx < 8 {
@@ -67,6 +77,29 @@ pub fn render_meter_scope_cmds(s: StudioState) -> str {
         draw_polyline_milli(mut b, ox + 6, oy + 4, ow - 12, oh - 8, COL_CYAN, 2, s.scope)
     }
     draw_text(mut b, ox + 8, oy + 4, "SCOPE · 64 SMP", COL_DIM, 9, true)
+}
 
+/// Atomic Component #8 (`TStereoVuMeter`): Standalone responsive Stereo L/R Peak VU Meter.
+pub fn render_stereo_vu_cmds(s: StudioState) -> str {
+    let b = draw_buf_new()
+    let lo = compute_layout(s)
+    draw_vu_panel(mut b, 0, lo.left_col_w, lo.meter_h, s)
+    draw_buf_finish(b)
+}
+
+/// Atomic Component #9 (`TOscilloscope`): Standalone responsive 64-sample live CRT Oscilloscope.
+pub fn render_oscilloscope_cmds(s: StudioState) -> str {
+    let b = draw_buf_new()
+    let lo = compute_layout(s)
+    draw_scope_panel(mut b, 0, lo.right_col_w, lo.meter_h, s)
+    draw_buf_finish(b)
+}
+
+/// Composite Component (`TStereoMeterScope`): Dual Stereo VU Meter + Oscilloscope side-by-side.
+pub fn render_meter_scope_cmds(s: StudioState) -> str {
+    let b = draw_buf_new()
+    let lo = compute_layout(s)
+    draw_vu_panel(mut b, 0, lo.left_col_w, lo.meter_h, s)
+    draw_scope_panel(mut b, lo.left_col_w, lo.right_col_w, lo.meter_h, s)
     draw_buf_finish(b)
 }

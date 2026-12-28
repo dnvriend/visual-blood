@@ -238,11 +238,27 @@ pub fn Mixer.trigger_track(mut m: Mixer, track_idx: u64, track: Track, step: Ste
     let delay_send = clamp_u8(track.delay_send, 0, 100).to_f64() / 100.0
     let reverb_send = clamp_u8(track.reverb_send, 0, 100).to_f64() / 100.0
 
-    // Sample one-shot playback
+    // Sample / music clip playback (long clips > 2s sustain cleanly and choke previous clip on same track)
     if use_sample {
-        let sr = match m.samples.slots[track_idx] {
-            .Some(sd) => if sd.sample_rate > 0 { sd.sample_rate.to_f64() } else { SR },
-            .None => SR,
+        let (sr, clip_frames) = match m.samples.slots[track_idx] {
+            .Some(sd) => (if sd.sample_rate > 0 { sd.sample_rate.to_f64() } else { SR }, sd.len_frames()),
+            .None => (SR, 0u64),
+        }
+        let is_long_clip = clip_frames > 88200
+        if is_long_clip {
+            for i in 0..MAX_VOICES {
+                if m.voices[i].active && m.voices[i].is_sample && m.voices[i].track_idx == tid {
+                    m.voices[i].active = false
+                }
+            }
+        }
+        let amp_decay_coeff = if is_long_clip && eff_decay >= 0.45 {
+            1.0
+        } else if is_long_clip {
+            let secs = (clip_frames.to_f64() / sr) * eff_decay * 1.8
+            exp_decay_coeff(if secs < 0.2 { 0.2 } else { secs })
+        } else {
+            exp_decay_coeff(0.12 + eff_decay * 1.45)
         }
         let slot = m.alloc_slot(tid, track.kind, true)
         m.voices[slot] = Voice {
@@ -257,7 +273,7 @@ pub fn Mixer.trigger_track(mut m: Mixer, track_idx: u64, track: Track, step: Ste
             sample_pos: 0.0,
             sample_inc: (sr / SR) * pr,
             amp_env: 1.0,
-            amp_decay: exp_decay_coeff(0.12 + eff_decay * 1.45),
+            amp_decay: amp_decay_coeff,
             tone,
         }
         return

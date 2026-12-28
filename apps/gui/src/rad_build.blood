@@ -122,7 +122,11 @@ pub fn control_props_for_kind(kind: str) -> Vec<str> {
         "TDataGrid" => ["caption", "columns", "rows", "selected_row", "filter", "visible"],
         "TFormBuilder" => ["caption", "fields", "footer", "visible"],
         "TChatView" => ["caption", "system_prompt", "placeholder", "draft", "binding", "profiles", "profile", "selected_profile_index", "models", "model", "selected_model_index", "show_system", "enter_to_submit", "auto_scroll", "messages", "streaming", "token_count", "visible"],
-        "TTransportBar" | "TAudioTimeline" | "TStereoMeterScope" | "TParamFaderDeck" | "TKeyHintBar" | "TTaktWorkbench" => ["caption", "state", "visible"],
+        "TTransportPlay" | "TBpmSwing" | "TBankPage" | "TViewModeZoom" | "TBarClock"
+        | "TTrackRail" | "TStepWaveCanvas" | "TStereoVuMeter" | "TOscilloscope"
+        | "TTrackMixerDeck" | "TStepLockDeck" | "TStudioStatusBar" | "TShortcutBar"
+        | "TTransportBar" | "TAudioTimeline" | "TStereoMeterScope" | "TParamFaderDeck"
+        | "TKeyHintBar" | "TTaktWorkbench" => ["caption", "state", "visible"],
         "TChart" => ["caption", "style", "points", "visible"],
         "TCard" => ["caption", "text", "visible"],
         "TMarkdown" => ["caption", "text", "visible"],
@@ -168,7 +172,11 @@ fn control_struct_type(kind: str) -> str {
         "TFormBuilder" => "TFormBuilder",
         "TChatView" => "TChatView",
         "TFrame" => "TCard",
-        "TTransportBar" | "TAudioTimeline" | "TStereoMeterScope" | "TParamFaderDeck" | "TKeyHintBar" | "TTaktWorkbench" => "TAudioStudioControl",
+        "TTransportPlay" | "TBpmSwing" | "TBankPage" | "TViewModeZoom" | "TBarClock"
+        | "TTrackRail" | "TStepWaveCanvas" | "TStereoVuMeter" | "TOscilloscope"
+        | "TTrackMixerDeck" | "TStepLockDeck" | "TStudioStatusBar" | "TShortcutBar"
+        | "TTransportBar" | "TAudioTimeline" | "TStereoMeterScope" | "TParamFaderDeck"
+        | "TKeyHintBar" | "TTaktWorkbench" => "TAudioStudioControl",
         "TChart" => "TChart",
         "TCard" => "TCard",
         "TMarkdown" => "TCard",
@@ -312,7 +320,7 @@ fn emit_chart_points_literal(pipe_text: str) -> str {
     "${out}]"
 }
 
-fn emit_control_expr_with_children(form: visual_blood_core.Form, c: visual_blood_core.Component, form_id: str, fid: str, children_expr: str) -> str {
+fn emit_control_expr_with_children(project: visual_blood_core.Project, form: visual_blood_core.Form, c: visual_blood_core.Component, form_id: str, fid: str, children_expr: str) -> str {
     let cid = escape_blood_str(c.id)
     let ev = "evt:${escape_blood_str(form_id)}:${cid}"
     let ae_nv = resolve_form_audio_engine(form, c.binding)
@@ -364,7 +372,33 @@ fn emit_control_expr_with_children(form: visual_blood_core.Form, c: visual_blood
             let ch = if c.h > 120 { c.h } else { 360 }
             "rad_chat_view(form.${fid}, \"${ev}\", ${ch}.0)"
         },
-        "TFrame" => "blood_swift_kit.with_chrome(blood_swift_kit.vstack(0.0, 0.0, ${children_expr}), \"#11151C\", \"primary\", \"#2A3444\", 6.0)",
+        "TFrame" => {
+            let fl = frame_target_layout(project, c.text)
+            let inner = match fl {
+                "hstack" => "blood_swift_kit.hstack(0.0, 0.0, ${children_expr})",
+                "hsplit" => "blood_swift_kit.hsplit(${children_expr})",
+                "vsplit" => "blood_swift_kit.vsplit(${children_expr})",
+                _ => "blood_swift_kit.vstack(0.0, 0.0, ${children_expr})",
+            }
+            if c.parent.is_empty() {
+                "blood_swift_kit.with_chrome(blood_swift_kit.with_style(${inner}, \"expand\"), \"#11151C\", \"primary\", \"#2A3444\", 0.0)"
+            } else {
+                inner
+            }
+        },
+        "TTransportPlay" => "rad_audio_play_node(${audio_st}, \"${ev}:play\")",
+        "TBpmSwing" => "rad_audio_bpm_node(${audio_st}, \"${ev}:bpm\")",
+        "TBankPage" => "rad_audio_bank_node(${audio_st}, \"${ev}:bank\")",
+        "TViewModeZoom" => "rad_audio_mode_node(${audio_st}, \"${ev}:mode\")",
+        "TBarClock" => "rad_audio_clock_node(${audio_st}, \"${ev}:clock\")",
+        "TTrackRail" => "rad_audio_rail_node(${audio_st}, \"${ev}:rail\")",
+        "TStepWaveCanvas" => "rad_audio_step_wave_node(${audio_st}, \"${ev}:timeline\")",
+        "TStereoVuMeter" => "rad_audio_vu_node(${audio_st})",
+        "TOscilloscope" => "rad_audio_scope_node(${audio_st})",
+        "TTrackMixerDeck" => "rad_audio_mixer_node(${audio_st}, \"${ev}:mixer\")",
+        "TStepLockDeck" => "rad_audio_plocks_node(${audio_st}, \"${ev}:plocks\")",
+        "TStudioStatusBar" => "rad_audio_status_node(${audio_st}, \"${ev}:status\")",
+        "TShortcutBar" => "rad_audio_shortcuts_node(${audio_st}, \"${ev}:shortcuts\")",
         "TTransportBar" => "rad_audio_transport_node(${audio_st}, \"${ev}:transport\")",
         "TAudioTimeline" => "rad_audio_timeline_node(${audio_st}, \"${ev}:rail\", \"${ev}:timeline\")",
         "TStereoMeterScope" => "rad_audio_meter_node(${audio_st})",
@@ -500,6 +534,7 @@ fn resolve_sqlite_conn_id(nvs: Vec<visual_blood_core.NonVisual>, target: str) ->
 }
 
 fn emit_component_tree_stmt(
+    project: visual_blood_core.Project,
     form: visual_blood_core.Form,
     c: visual_blood_core.Component,
     target_vec: str,
@@ -509,17 +544,17 @@ fn emit_component_tree_stmt(
     let cid = safe_ident(c.id)
     let out = ""
     let children_expr = "[]"
-    if is_container_kind(c.kind) && depth < 4 {
+    if is_container_kind(c.kind) && depth < 6 {
         let child_vec = "ch_${cid}"
         let child_stmts = ""
         for child in form.components {
             if child.parent == c.id {
-                child_stmts = "${child_stmts}${emit_component_tree_stmt(form, child, child_vec, false, depth + 1)}"
+                child_stmts = "${child_stmts}${emit_component_tree_stmt(project, form, child, child_vec, false, depth + 1)}"
             }
         }
         if !child_stmts.is_empty() {
             out = "${out}    if form.${cid}.visible {\n        let ${child_vec}: Vec<blood_swift_kit.Node> = []\n${child_stmts}"
-            let expr = emit_control_expr_with_children(form, c, form.id, cid, child_vec)
+            let expr = emit_control_expr_with_children(project, form, c, form.id, cid, child_vec)
             let wrapped = if use_canvas_pos {
                 "blood_swift_kit.placed(${expr}, \"${escape_blood_str(c.id)}\", ${c.x}.0, ${c.y}.0, ${c.w}.0, ${c.h}.0)"
             } else {
@@ -528,7 +563,7 @@ fn emit_component_tree_stmt(
             return "${out}        ${target_vec}.push(${wrapped})\n    }\n"
         }
     }
-    let expr = emit_control_expr_with_children(form, c, form.id, cid, children_expr)
+    let expr = emit_control_expr_with_children(project, form, c, form.id, cid, children_expr)
     let wrapped = if use_canvas_pos {
         "blood_swift_kit.placed(${expr}, \"${escape_blood_str(c.id)}\", ${c.x}.0, ${c.y}.0, ${c.w}.0, ${c.h}.0)"
     } else {
@@ -577,15 +612,13 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
         // Forms marked `is_frame: true` are reusable visual composite components embedded via `TFrame`.
         if raw_f.is_frame && raw_f.id != main_id { continue }
         let f = raw_f.clone()
-        // Expand any `TFrame` visual composite components directly into this form's component list
+        // Recursively expand any `TFrame` visual composite components directly into this form's component list
         let expanded_comps: Vec<visual_blood_core.Component> = []
         for orig_c in raw_f.components {
             expanded_comps.push(orig_c.clone())
             if orig_c.kind == "TFrame" {
                 for fch in expand_frame_children(project, orig_c) {
-                    let child_with_parent = fch.clone()
-                    child_with_parent.parent = orig_c.id.clone()
-                    expanded_comps.push(child_with_parent)
+                    expanded_comps.push(fch.clone())
                 }
             }
         }
@@ -638,7 +671,7 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
                 }
             }
             if !has_parent {
-                let tree_stmt = emit_component_tree_stmt(f, c, "nodes", use_canvas, 0)
+                let tree_stmt = emit_component_tree_stmt(project, f, c, "nodes", use_canvas, 0)
                 c_widgets = "${c_widgets}${tree_stmt}"
             }
 
@@ -730,13 +763,36 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
                 let mtitle = escape_blood_str(if nv.target.trim().is_empty() { nv.id.clone() } else { nv.target.trim().clone() })
                 let mitems_code = ""
                 let raw_items = if nv.query.trim().is_empty() { "Refresh | Close" } else { nv.query.clone() }
+                let menu_act = "menu:${escape_blood_str(f.id)}:${escape_blood_str(nv.id)}"
                 for item in raw_items.split("|") {
                     let it = item.trim()
                     if it.is_empty() { continue }
+                    if it == "---" || it == "-" {
+                        mitems_code = "${mitems_code}        blood_swift_kit.menu_separator(),\n"
+                        continue
+                    }
                     let eit = escape_blood_str(it)
-                    mitems_code = "${mitems_code}        blood_swift_kit.menu_item_value(\"${eit}\", \"menu:${escape_blood_str(f.id)}:${escape_blood_str(nv.id)}\", \"${eit}\", 0, \"\"),\n"
+                    let lo_it = it.lower()
+                    let sc = ""
+                    let mods = "cmd"
+                    if lo_it.contains("new project") { sc = "n" }
+                    else if lo_it.contains("open project") { sc = "o" }
+                    else if lo_it.contains("save project as") || lo_it.contains("save as") { sc = "s"; mods = "cmd+shift" }
+                    else if lo_it.contains("save project") || lo_it.contains("save toml") { sc = "s" }
+                    else if lo_it.contains("load audio") || lo_it.contains("load music") { sc = "i" }
+                    else if lo_it.contains("bounce") || lo_it.contains("export") { sc = "e" }
+                    if !sc.is_empty() {
+                        mitems_code = "${mitems_code}        blood_swift_kit.MenuItem { title: \"${eit}\", action: \"${menu_act}\", value: \"${eit}\", shortcut: \"${sc}\", modifiers: \"${mods}\" },\n"
+                    } else {
+                        mitems_code = "${mitems_code}        blood_swift_kit.menu_item_value(\"${eit}\", \"${menu_act}\", \"${eit}\", 0, \"\"),\n"
+                    }
                 }
                 menus_code = "${menus_code}    menus.push(blood_swift_kit.menu(\"${mtitle}\", [\n${mitems_code}    ]))\n"
+                let f_ae = resolve_form_audio_engine(f, "")
+                if !f_ae.is_empty() {
+                    let f_ae_id = safe_ident(f_ae)
+                    dispatch_cases = "${dispatch_cases}                        \"${menu_act}\" => { rad_audio_handle_menu_live(mut app.${fname}.${f_ae_id}_state, mut app.${fname}.title, e.value.clone(), audio_cmd_sink); app.${fname}.status = app.${fname}.${f_ae_id}_state.status_msg.clone() },\n"
+                }
             } else if nv.kind == "TUserStore" {
                 let conn_id = resolve_sqlite_conn_id(f.non_visuals.clone(), nv.target)
                 let db_expr = if !conn_id.is_empty() { "app.${fname}.${conn_id}.target.clone()" } else { "app.${fname}.${nvid}.target.clone()" }
@@ -1096,14 +1152,18 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
         app_fields = "${app_fields}    pub ${fname}: ${ftype}\n"
         app_inits = "${app_inits}            ${fname}: ${ftype} {\n                title: \"${ftitle}\",\n                status: \"Ready\",\n                visible: ${vis_init},\n                modal: false,\n                modal_result: .None,\n${c_inits}            },\n"
 
-        let body_container = match f.layout {
-            "hstack" => "blood_swift_kit.hstack(12.0, 12.0, nodes)",
-            "hsplit" => "blood_swift_kit.hsplit(nodes)",
-            "grid" => "blood_swift_kit.scroll([blood_swift_kit.grid(260.0, 10.0, nodes)])",
-            "canvas" => "blood_swift_kit.canvas(${fw}.0, ${fh}.0, \"\", \"canvas_bg\", nodes)",
-            _ => "blood_swift_kit.scroll([blood_swift_kit.vstack(10.0, 4.0, nodes)])",
+        if form_has_audio_ui(f) && f.layout != "canvas" {
+            body_renderers = "${body_renderers}fn render_${fname}_body(form: ${ftype}) -> blood_swift_kit.Node {\n    let nodes: Vec<blood_swift_kit.Node> = []\n${c_widgets}    blood_swift_kit.with_chrome(\n        blood_swift_kit.with_style(\n            blood_swift_kit.vstack(0.0, 0.0, nodes),\n            \"expand\"\n        ),\n        \"#11151C\",\n        \"primary\",\n        \"\",\n        0.0\n    )\n}\n\n"
+        } else {
+            let body_container = match f.layout {
+                "hstack" => "blood_swift_kit.hstack(12.0, 12.0, nodes)",
+                "hsplit" => "blood_swift_kit.hsplit(nodes)",
+                "grid" => "blood_swift_kit.scroll([blood_swift_kit.grid(260.0, 10.0, nodes)])",
+                "canvas" => "blood_swift_kit.canvas(${fw}.0, ${fh}.0, \"\", \"canvas_bg\", nodes)",
+                _ => "blood_swift_kit.scroll([blood_swift_kit.vstack(10.0, 4.0, nodes)])",
+            }
+            body_renderers = "${body_renderers}fn render_${fname}_body(form: ${ftype}) -> blood_swift_kit.Node {\n    let nodes: Vec<blood_swift_kit.Node> = []\n${c_widgets}    blood_swift_kit.with_style(\n        blood_swift_kit.vstack(10.0, 14.0, [\n            blood_swift_kit.hstack(8.0, 0.0, [\n                blood_swift_kit.heading(form.title.clone()),\n                blood_swift_kit.spacer(),\n                blood_swift_kit.badge(form.status.clone()),\n            ]),\n            blood_swift_kit.divider(),\n            ${body_container},\n        ]),\n        \"expand\"\n    )\n}\n\n"
         }
-        body_renderers = "${body_renderers}fn render_${fname}_body(form: ${ftype}) -> blood_swift_kit.Node {\n    let nodes: Vec<blood_swift_kit.Node> = []\n${c_widgets}    blood_swift_kit.with_style(\n        blood_swift_kit.vstack(10.0, 14.0, [\n            blood_swift_kit.hstack(8.0, 0.0, [\n                blood_swift_kit.heading(form.title.clone()),\n                blood_swift_kit.spacer(),\n                blood_swift_kit.badge(form.status.clone()),\n            ]),\n            blood_swift_kit.divider(),\n            ${body_container},\n        ]),\n        \"expand\"\n    )\n}\n\n"
 
         let esc_fid = escape_blood_str(f.id)
         if is_main {
@@ -1196,8 +1256,18 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
     if has_audio_eng && !ae_fname.is_empty() {
         let esc_toml = escape_blood_str(ae_toml)
         let esc_sdir = escape_blood_str(ae_sdir)
+        out = "${out}        let _ = visual_blood_audio_ui.set_viewport(mut app.${ae_fname}.${ae_id}_state, ${main_w}, ${main_h})\n"
         out = "${out}        app.${ae_fname}.${ae_id}_state.file_name = \"${esc_toml}\"\n"
-        out = "${out}        let scanned_flacs = visual_blood_audio_engine.scan_flac_dir(\"${esc_sdir}\")\n"
+        out = "${out}        app.${ae_fname}.${ae_id}_state.sample_dir = \"${esc_sdir}\"\n"
+        out = "${out}        let toml_exists = try { std.sys.Fs.exists(\"${esc_toml}\")? } catch { _ => false }\n"
+        out = "${out}        if toml_exists {\n"
+        out = "${out}            let (ok_load, load_msg) = visual_blood_audio_engine.load_studio_toml(\"${esc_toml}\", mut app.${ae_fname}.${ae_id}_state)\n"
+        out = "${out}            if ok_load {\n"
+        out = "${out}                app.${ae_fname}.${ae_id}_state.file_path = \"${esc_toml}\"\n"
+        out = "${out}                app.${ae_fname}.${ae_id}_state.status_msg = load_msg\n"
+        out = "${out}            }\n"
+        out = "${out}        }\n"
+        out = "${out}        let scanned_flacs = visual_blood_audio_engine.scan_audio_dir(\"${esc_sdir}\")\n"
         out = "${out}        if !scanned_flacs.is_empty() { app.${ae_fname}.${ae_id}_state.picker_files = scanned_flacs }\n"
         out = "${out}        let audio_cmd_ch = std.sync.Channel.new<visual_blood_audio_engine.AudioCmd>(64)\n"
         out = "${out}        let audio_cmd_sink = audio_cmd_ch.sink()\n"
@@ -1214,6 +1284,8 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
         out = "${out}                let ar = audio_ready.share()\n"
         out = "${out}                visual_blood_audio_engine.run_audio_worker(initial_audio_pat, audio_cmd_ch, move ta, move ma, move ss, move ar)\n"
         out = "${out}            }\n"
+        out = "${out}            rad_audio_reload_bank_samples(mut app.${ae_fname}.${ae_id}_state, audio_cmd_sink)\n"
+        out = "${out}            visual_blood_audio_engine.push_studio_to_audio(app.${ae_fname}.${ae_id}_state, audio_cmd_sink)\n"
     }
     out = "${out}        blood_swift_kit.render(render_app(app))\n"
     out = "${out}        loop {\n"
@@ -1416,7 +1488,7 @@ fn run_step(program: str, args: Vec<str>, cwd: str) -> (bool, str) needs { std.s
 pub fn ensure_staged_pkg_ready(blood_bin: str, root: str) -> (bool, str) needs { std.sys.Fs, std.sys.Process } {
     let lock_path = "${root}/package.lock"
     let lock_body = try { std.sys.Fs.read_text(lock_path)? } catch { _ => "" }
-    if !lock_body.is_empty() && lock_body.contains("v0.9.17") {
+    if !lock_body.is_empty() && lock_body.contains("v0.9.18") {
         let (fetch_ok, _) = run_step(blood_bin, ["pkg", "fetch"], root)
         if fetch_ok {
             return (true, "")
@@ -1535,7 +1607,7 @@ pub fn build_project_bundle(s: IdeState, debug_mode: bool, force_release: bool, 
     }
     let eff_caps = visual_blood_core.emit_package_blood_caps(s.project, base_caps)
     let extra_deps = "${visual_blood_core.emit_package_blood_deps(s.project)}${emit_audio_ui_pkg_dep(s.project)}"
-    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"${short_ver}\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    deps: [\n${core_dep}${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.9.17\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"${short_ver}\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    deps: [\n${core_dep}${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.9.18\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
 
     let icon_file = ""
     if !opts.icon_path.trim().is_empty() && file_exists(opts.icon_path.trim()) {

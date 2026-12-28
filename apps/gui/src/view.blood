@@ -191,34 +191,45 @@ fn render_component_node(c: visual_blood_core.Component, action_prefix: str) -> 
                 8.0
             )
         },
-        "TTransportBar" | "TAudioTimeline" | "TStereoMeterScope" | "TParamFaderDeck" | "TKeyHintBar" | "TTaktWorkbench" => preview_audio_ui_node(c),
+        "TTransportPlay" | "TBpmSwing" | "TBankPage" | "TViewModeZoom" | "TBarClock"
+        | "TTrackRail" | "TStepWaveCanvas" | "TStereoVuMeter" | "TOscilloscope"
+        | "TTrackMixerDeck" | "TStepLockDeck" | "TStudioStatusBar" | "TShortcutBar"
+        | "TTransportBar" | "TAudioTimeline" | "TStereoMeterScope" | "TParamFaderDeck"
+        | "TKeyHintBar" | "TTaktWorkbench" => preview_audio_ui_node(c),
         _ => blood_swift_kit.heading(c.label),
     }
 }
 
-fn component_preview_in(p: visual_blood_core.Project, c: visual_blood_core.Component, depth: i64) -> blood_swift_kit.Node {
-    if c.kind == "TFrame" && depth < 3 {
+fn preview_frame_inner(p: visual_blood_core.Project, c: visual_blood_core.Component, depth: i64) -> blood_swift_kit.Node {
+    if c.kind == "TFrame" && depth < 5 {
         let target_id = c.text.trim()
         match visual_blood_core.find_form(p, target_id.clone()) {
             .Some(ff) => {
                 let inner: Vec<blood_swift_kit.Node> = []
                 for child in ff.components {
-                    inner.push(render_component_node(child, ""))
+                    inner.push(preview_frame_inner(p, child, depth + 1))
                 }
-                let frame_body = blood_swift_kit.with_chrome(
-                    blood_swift_kit.vstack(0.0, 0.0, inner),
-                    "#11151C",
-                    "primary",
-                    "#8B5CF6",
-                    6.0
-                )
-                return blood_swift_kit.placed(frame_body, c.id.clone(), c.x.to_f64(), c.y.to_f64(), c.w.to_f64(), c.h.to_f64())
+                let container = match ff.layout {
+                    "hstack" => blood_swift_kit.hstack(0.0, 0.0, inner),
+                    "hsplit" => blood_swift_kit.hsplit(inner),
+                    "vsplit" => blood_swift_kit.vsplit(inner),
+                    _ => blood_swift_kit.vstack(0.0, 0.0, inner),
+                }
+                if depth == 0 {
+                    return blood_swift_kit.with_chrome(container, "#11151C", "primary", "#8B5CF6", 6.0)
+                }
+                return container
             },
-            .None => {
-                let placeholder = blood_swift_kit.card("TFrame (${target_id})", "Select a Form with is_frame=true in Text property", [])
-                return blood_swift_kit.placed(placeholder, c.id.clone(), c.x.to_f64(), c.y.to_f64(), c.w.to_f64(), c.h.to_f64())
-            },
+            .None => return blood_swift_kit.card("TFrame (${target_id})", "Select a Form with is_frame=true in Text property", []),
         }
+    }
+    render_component_node(c, "")
+}
+
+fn component_preview_in(p: visual_blood_core.Project, c: visual_blood_core.Component, depth: i64) -> blood_swift_kit.Node {
+    if c.kind == "TFrame" && depth < 5 {
+        let body = preview_frame_inner(p, c, depth)
+        return blood_swift_kit.placed(body, c.id.clone(), c.x.to_f64(), c.y.to_f64(), c.w.to_f64(), c.h.to_f64())
     }
     let base = render_component_node(c, "")
     blood_swift_kit.placed(base, c.id.clone(), c.x.to_f64(), c.y.to_f64(), c.w.to_f64(), c.h.to_f64())

@@ -1,17 +1,29 @@
 namespace visual_blood_audio_engine
 
-/// Maximum decoded PCM size accepted for a single one-shot sample (~16 MB).
-pub const MAX_SAMPLE_PCM_BYTES: u64 = 16_000_000
+/// Maximum decoded PCM size accepted for a loaded audio clip (~48 MB, ~4.5 min stereo 44.1 kHz).
+pub const MAX_SAMPLE_PCM_BYTES: u64 = 48_000_000
 
 @derive(Eq, Show)
 pub struct SampleError {
     pub msg: str
 }
 
-priv fn read_i16_le(b: [u8], off: u64) -> f32 {
+priv fn read_u16_le(b: [u8], off: u64) -> u16 {
     let lo = b[off].to_u16()
     let hi = b[off + 1].to_u16()
-    let raw = (lo | (hi << 8)).to_i16()
+    lo | (hi << 8)
+}
+
+priv fn read_u32_le(b: [u8], off: u64) -> u32 {
+    let b0 = b[off].to_u32()
+    let b1 = b[off + 1].to_u32()
+    let b2 = b[off + 2].to_u32()
+    let b3 = b[off + 3].to_u32()
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+priv fn read_i16_le(b: [u8], off: u64) -> f32 {
+    let raw = read_u16_le(b, off).to_i16()
     (raw.to_f64() / 32768.0).to_f32()
 }
 
@@ -22,6 +34,122 @@ priv fn read_i24_le(b: [u8], off: u64) -> f32 {
     let u = b0 | (b1 << 8) | (b2 << 16)
     let signed = ((u << 8).to_i32()) >> 8
     (signed.to_f64() / 8388608.0).to_f32()
+}
+
+priv fn bytes_eq4(b: [u8], off: u64, c0: u8, c1: u8, c2: u8, c3: u8) -> bool {
+    off + 4 <= b.len() && b[off] == c0 && b[off + 1] == c1 && b[off + 2] == c2 && b[off + 3] == c3
+}
+
+/// Decodes a native PCM RIFF `.wav` file (16- or 24-bit, mono or stereo) into normalized `SampleData`.
+pub fn decode_wav(data: [u8]) -> SampleData fails { SampleError } {
+    if data.len() < 44 || !bytes_eq4(data, 0, 82u8, 73u8, 70u8, 70u8) || !bytes_eq4(data, 8, 87u8, 65u8, 86u8, 69u8) {
+        fail SampleError { msg: "not a RIFF WAVE stream" }
+    }
+    let audio_fmt: u16 = 0
+    let channels: u16 = 0
+    let sample_rate: u32 = 44100
+    let bits_per_sample: u16 = 0
+    let data_off: u64 = 0
+    let data_len: u64 = 0
+    let pos: u64 = 12
+    while pos + 8 <= data.len() {
+        let chunk_sz = read_u32_le(data, pos + 4).to_u64()
+        let body = pos + 8
+        if body > data.len() { break }
+        if bytes_eq4(data, pos, 102u8, 109u8, 116u8, 32u8) && body + 16 <= data.len() {
+            audio_fmt = read_u16_le(data, body)
+            channels = read_u16_le(data, body + 2)
+            sample_rate = read_u32_le(data, body + 4)
+            bits_per_sample = read_u16_le(data, body + 14)
+        } else if bytes_eq4(data, pos, 100u8, 97u8, 116u8, 97u8) {
+            data_off = body
+            let avail = data.len() - body
+            data_len = if chunk_sz > avail { avail } else { chunk_sz }
+            break
+        }
+        let step = chunk_sz + (chunk_sz & 1u64)
+        if step > data.len() - body { break }
+        pos = body + step
+    }
+    if audio_fmt != 1 {
+        fail SampleError { msg: "unsupported WAV format tag ${audio_fmt} (only PCM supported directly)" }
+    }
+    if (bits_per_sample != 16 && bits_per_sample != 24) || (channels != 1 && channels != 2) {
+        fail SampleError { msg: "unsupported WAV layout (${channels}ch, ${bits_per_sample}-bit)" }
+    }
+    if data_len == 0 {
+        fail SampleError { msg: "empty WAV data chunk" }
+    }
+    let capped_len = if data_len > MAX_SAMPLE_PCM_BYTES { MAX_SAMPLE_PCM_BYTES } else { data_len }
+    let stride = channels.to_u64() * (bits_per_sample.to_u64() / 8)
+    let frames = capped_len / stride
+    if frames == 0 {
+        fail SampleError { msg: "zero WAV frames" }
+    }
+    let samples_l = Vec.with_capacity<f32>(frames)
+    let samples_r = Vec.with_capacity<f32>(frames)
+    if bits_per_sample == 16 && channels == 1 {
+        for fi in 0..frames {
+            let s = read_i16_le(data, data_off + fi * 2)
+            samples_l.push(s)
+            samples_r.push(s)
+        }
+    } else if bits_per_sample == 16 && channels == 2 {
+        for fi in 0..frames {
+            let off = data_off + fi * 4
+            samples_l.push(read_i16_le(data, off))
+            samples_r.push(read_i16_le(data, off + 2))
+        }
+    } else if bits_per_sample == 24 && channels == 1 {
+        for fi in 0..frames {
+            let s = read_i24_le(data, data_off + fi * 3)
+            samples_l.push(s)
+            samples_r.push(s)
+        }
+    } else {
+        for fi in 0..frames {
+            let off = data_off + fi * 6
+            samples_l.push(read_i24_le(data, off))
+            samples_r.push(read_i24_le(data, off + 3))
+        }
+    }
+    SampleData {
+        samples_l,
+        samples_r,
+        sample_rate,
+    }
+}
+
+/// Extract normalized `0..=1000` peak amplitude buckets from decoded audio for Audacity `WAVE` view.
+pub fn extract_sample_peaks(sd: SampleData, buckets: i64) -> Vec<i64> {
+    let n = sd.len_frames()
+    let b_cnt = if buckets < 16 { 16u64 } else if buckets > 256 { 256u64 } else { buckets.to_u64() }
+    let out = Vec.with_capacity<i64>(b_cnt)
+    if n == 0 {
+        for _ in 0..b_cnt { out.push(24) }
+        return out
+    }
+    let bi: u64 = 0
+    while bi < b_cnt {
+        let start = (bi * n) / b_cnt
+        let end = ((bi + 1) * n) / b_cnt
+        let eff_end = if end <= start { start + 1 } else { end }
+        let stride = if eff_end - start > 64 { (eff_end - start) / 64 } else { 1 }
+        let peak: f64 = 0.0
+        let fi = start
+        while fi < eff_end && fi < n {
+            let al = std.f64.abs(sd.samples_l[fi].to_f64())
+            let ar = std.f64.abs(sd.samples_r[fi].to_f64())
+            let m = if al > ar { al } else { ar }
+            if m > peak { peak = m }
+            fi = fi + stride
+        }
+        let milli = (peak * 960.0).to_i64()
+        let clamped = if milli < 24 { 24 } else if milli > 980 { 980 } else { milli }
+        out.push(clamped)
+        bi = bi + 1
+    }
+    out
 }
 
 /// Decodes a native `.flac` stream (16- or 24-bit, mono or stereo) into normalized `SampleData`.

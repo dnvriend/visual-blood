@@ -2,8 +2,8 @@ Package {
     name: "visual_blood_audio_engine"
     version: "0.1.0"
     src: "src"
-    caps: [.Fs, .Env, .Scheduler]
-    test_caps: [.Fs, .Env, .Scheduler]
+    caps: [.Fs, .Env, .Scheduler, .Process]
+    test_caps: [.Fs, .Env, .Scheduler, .Process]
     deps: [
         Dep { name: "visual_blood_audio_ui", caps: [] }
         Dep { name: "flac", source: .Blood }
