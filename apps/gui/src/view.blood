@@ -1,0 +1,582 @@
+namespace visual_blood_gui
+
+fn split_pipe(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text.split("|") {
+        let t = part.trim()
+        if !t.is_empty() {
+            out.push(t)
+        }
+    }
+    if out.is_empty() {
+        out.push("Option 1")
+    }
+    out
+}
+
+fn parse_chart_points(text: str) -> Vec<Vec<str>> {
+    let pts: Vec<Vec<str>> = []
+    for part in text.split("|") {
+        let trimmed = part.trim()
+        if !trimmed.is_empty() {
+            let pair = trimmed.split(":")
+            if pair.len() >= 2 {
+                pts.push([pair[0].trim(), pair[1].trim()])
+            }
+        }
+    }
+    if pts.is_empty() {
+        pts.push(["Mon", "42"])
+        pts.push(["Tue", "68"])
+        pts.push(["Wed", "91"])
+    }
+    pts
+}
+
+pub fn parse_int_or(text: str, fallback: i64) -> i64 {
+    try {
+        std.text.parse_i64(text.trim())?
+    } catch {
+        std.Malformed { .. } => fallback,
+        std.Overflow { .. } => fallback,
+    }
+}
+
+fn is_truthy(text: str) -> bool {
+    let t = text.trim()
+    t == "true" || t == "1" || t == "on" || t == "TRUE"
+}
+
+fn render_component_node(c: visual_blood_core.Component, action_prefix: str) -> blood_swift_kit.Node {
+    let act = if action_prefix.is_empty() { "" } else { "${action_prefix}:${c.id}" }
+    match c.kind {
+        "TButton" => blood_swift_kit.primary_button(c.label, act, c.label),
+        "TDestructiveButton" => blood_swift_kit.destructive_button(c.label, act, c.label),
+        "TTextField" => blood_swift_kit.text_field(c.label, c.text, act),
+        "TSecureField" => blood_swift_kit.secure_field(c.label, c.text, act),
+        "TFilterBar" => blood_swift_kit.search_field(c.label, c.text, act),
+        "TSwitch" => blood_swift_kit.toggle(c.label, is_truthy(c.text), act),
+        "TCheckBox" => blood_swift_kit.checkbox(c.label, is_truthy(c.text), act),
+        "TBadge" => blood_swift_kit.badge(c.label),
+        "TMemo" => blood_swift_kit.text_editor(c.text, act),
+        "TMarkdown" => blood_swift_kit.markdown(c.text),
+        "TPopUpButton" => blood_swift_kit.picker(c.label, split_pipe(c.text), 0, act),
+        "TComboBox" => blood_swift_kit.picker(c.label, split_pipe(c.text), 0, act),
+        "TSegmentedControl" => blood_swift_kit.segmented(c.label, split_pipe(c.text), 0, act),
+        "TRadioGroup" => blood_swift_kit.radio_group(c.label, split_pipe(c.text), 0, act),
+        "TListBox" => blood_swift_kit.list(split_pipe(c.text), "", act),
+        "TSlider" => blood_swift_kit.slider(parse_int_or(c.text, 50), act),
+        "TStepper" => blood_swift_kit.stepper(c.label, parse_int_or(c.text, 3), act),
+        "TDatePicker" => blood_swift_kit.date_picker(c.label, c.text, act),
+        "TTimePicker" => blood_swift_kit.time_picker(c.label, c.text, act),
+        "TColorPicker" => blood_swift_kit.color_picker(c.label, c.text, act),
+        "TProgressBar" => blood_swift_kit.progress(parse_int_or(c.text, 65)),
+        "TSpinner" => blood_swift_kit.spinner(is_truthy(c.text)),
+        "TGauge" => blood_swift_kit.gauge(c.label, parse_int_or(c.text, 64), "${c.text}%"),
+        "TSymbol" => blood_swift_kit.symbol(if c.text.is_empty() { "star.fill" } else { c.text }),
+        "TSeparator" => blood_swift_kit.divider(),
+        "TCard" => blood_swift_kit.card(c.label, c.text, []),
+        "TToast" => blood_swift_kit.toast(c.label, if c.text.is_empty() { "checkmark.circle.fill" } else { c.text }, "ok"),
+        "TChart" => blood_swift_kit.chart(c.label, "bar", parse_chart_points(c.text)),
+        "TMenuButton" => {
+            let mitems: Vec<blood_swift_kit.MenuItem> = []
+            for label in split_pipe(c.text) {
+                mitems.push(blood_swift_kit.menu_item_value(label, act, label, 0, ""))
+            }
+            blood_swift_kit.menu_button(c.label, "ellipsis.circle", mitems)
+        },
+        "TPopover" => blood_swift_kit.popover(c.label, [blood_swift_kit.markdown(c.text)]),
+        "TDropZone" => blood_swift_kit.drop_zone(c.label, act, []),
+        "TOutlineList" => {
+            let children: Vec<blood_swift_kit.Node> = []
+            for item in split_pipe(c.text) {
+                children.push(blood_swift_kit.Node { kind: "text", id: item.clone(), label: item.clone(), value: "folder" })
+            }
+            blood_swift_kit.outline_list(children, "", act)
+        },
+        "TImage" => blood_swift_kit.image(c.text),
+        "TTabControl" => {
+            let tabs = split_pipe(if c.text.is_empty() { "Tab 1 | Tab 2" } else { c.text })
+            let sel = if tabs.is_empty() { "" } else { tabs[0].clone() }
+            blood_swift_kit.tab_strip(tabs, [], sel, "top", act)
+        },
+        "TVStack" => blood_swift_kit.card(c.label, "Vertical Stack Container", []),
+        "THStack" => blood_swift_kit.card(c.label, "Horizontal Stack Container", []),
+        "TSplitView" => blood_swift_kit.card(c.label, "Split View Container", []),
+        "TDisclosureGroup" => blood_swift_kit.disclosure_group(c.label, is_truthy(c.text), []),
+        "TEmptyState" => blood_swift_kit.empty_state(c.label, "checkmark.seal", c.text),
+        "TDataGrid" => {
+            let cols = split_pipe(if c.text.is_empty() { c.label } else { c.text })
+            let sample_rows: Vec<Vec<str>> = [
+                ["blood-swift-kit", "v0.6.0 @_cdecl", "0.2 ms", "Healthy"],
+                ["visual-blood", "Pure Blood RAD", "0.4 ms", "Healthy"],
+                ["bsqlite", "SQLite WAL", "0.8 ms", "Healthy"],
+            ]
+            blood_swift_kit.table(cols, sample_rows, "", act)
+        },
+        _ => blood_swift_kit.heading(c.label),
+    }
+}
+
+fn component_preview(c: visual_blood_core.Component) -> blood_swift_kit.Node {
+    let base = render_component_node(c, "")
+    blood_swift_kit.placed(base, c.id.clone(), c.x.to_f64(), c.y.to_f64(), c.w.to_f64(), c.h.to_f64())
+}
+
+pub fn active_form(s: IdeState) -> visual_blood_core.Form {
+    if s.project.forms.is_empty() {
+        visual_blood_core.Form { id: "", title: "No active form" }
+    } else {
+        s.project.forms[visual_blood_core.active_form_index(s.project)].clone()
+    }
+}
+
+fn build_design_center(s: IdeState) -> blood_swift_kit.Node {
+    let form = active_form(s)
+    let nodes: Vec<blood_swift_kit.Node> = []
+    for c in form.components {
+        nodes.push(component_preview(c))
+    }
+    let tray: Vec<blood_swift_kit.Node> = []
+    for nv in form.non_visuals {
+        tray.push(blood_swift_kit.with_chrome(
+            blood_swift_kit.icon_button(nv.id, kind_symbol(nv.kind), "select", nv.id),
+            if nv.id == s.selected_id { "accent_soft" } else { "clear" },
+            "orange",
+            if nv.id == s.selected_id { "accent" } else { "separator" },
+            5.0
+        ))
+    }
+    let parts: Vec<blood_swift_kit.Node> = [
+        blood_swift_kit.canvas_form(
+            form.id,
+            form.title,
+            form.width.to_f64(),
+            form.height.to_f64(),
+            form.grid_size.to_f64(),
+            s.show_grid,
+            s.zoom_pct,
+            s.selected_id,
+            "select",
+            nodes
+        ),
+    ]
+    if !tray.is_empty() {
+        parts.push(blood_swift_kit.divider())
+        parts.push(blood_swift_kit.with_chrome(
+            blood_swift_kit.with_frame(
+                blood_swift_kit.hscroll(8.0, tray),
+                0.0,
+                44.0
+            ),
+            "chrome",
+            "primary",
+            "",
+            0.0
+        ))
+    }
+    blood_swift_kit.with_style(blood_swift_kit.vstack(0.0, 0.0, parts), "expand")
+}
+
+fn build_code_center(s: IdeState) -> blood_swift_kit.Node {
+    let source = active_unit_code(s)
+    let bsk_diags = to_bsk_diagnostics(s.diagnostics.clone())
+    let completions = blood_completions_for(s)
+    let err_count = s.diagnostics.len()
+    let diag_banner = if err_count == 0 {
+        blood_swift_kit.badge("✓ 0 errors")
+    } else {
+        let first = s.diagnostics[0].clone()
+        blood_swift_kit.toast("Line ${first.line}: ${first.message} (${err_count} total)", "exclamationmark.triangle.fill", "error")
+    }
+    blood_swift_kit.with_style(
+        blood_swift_kit.vstack(0.0, 0.0, [
+            blood_swift_kit.with_chrome(
+                blood_swift_kit.with_frame(
+                    blood_swift_kit.hstack(8.0, 4.0, [
+                        blood_swift_kit.button("Check Code (blood check)", "check_code", ""),
+                        blood_swift_kit.button("Run Tests (blood test)", "run_tests", ""),
+                        blood_swift_kit.caption("Esc / Ctrl+Space: Complete · Click gutter: Breakpoint"),
+                        blood_swift_kit.spacer(),
+                        diag_banner,
+                    ]),
+                    0.0,
+                    30.0
+                ),
+                "chrome",
+                "primary",
+                "",
+                0.0
+            ),
+            blood_swift_kit.divider(),
+            blood_swift_kit.code_editor_ide(
+                source,
+                breakpoints_csv(s.breakpoints),
+                s.active_debug_line,
+                s.cursor_line,
+                bsk_diags,
+                completions,
+                "code_edit"
+            ),
+        ]),
+        "expand"
+    )
+}
+
+fn build_welcome_center(s: IdeState) -> blood_swift_kit.Node {
+    let form = active_form(s)
+    let recent_rows: Vec<blood_swift_kit.Node> = []
+    for rp in s.recent_projects {
+        recent_rows.push(blood_swift_kit.icon_row(rp, "doc.text", "blue", 8.0, false, "Open ${rp}", "open", rp))
+    }
+    if recent_rows.is_empty() {
+        recent_rows.push(blood_swift_kit.caption("No recently opened projects yet."))
+    }
+    blood_swift_kit.with_style(
+        blood_swift_kit.vstack(12.0, 24.0, [
+            blood_swift_kit.heading("Visual Blood — Native macOS RAD IDE"),
+            blood_swift_kit.caption("100% pure Blood 0.0.25 native macOS visual RAD IDE."),
+            blood_swift_kit.divider(),
+            blood_swift_kit.hstack(10.0, 0.0, [
+                blood_swift_kit.primary_button("New Project…", "open_new_project", ""),
+                blood_swift_kit.button("Open Project…", "open_dialog", ""),
+                blood_swift_kit.button("New Form", "new_form", ""),
+            ]),
+            blood_swift_kit.divider(),
+            blood_swift_kit.hstack(8.0, 0.0, [
+                blood_swift_kit.heading("Recently Opened"),
+                blood_swift_kit.spacer(),
+                blood_swift_kit.with_disabled(blood_swift_kit.button("Clear Recent", "clear_recent", ""), s.recent_projects.is_empty()),
+            ]),
+            blood_swift_kit.vstack(2.0, 0.0, recent_rows),
+        ]),
+        "expand"
+    )
+}
+
+fn build_history_center(s: IdeState) -> blood_swift_kit.Node {
+    let items: Vec<blood_swift_kit.Node> = [
+        blood_swift_kit.heading("Session History (${s.undo_stack.len()} revisions)"),
+        blood_swift_kit.divider(),
+    ]
+    let i: u64 = 0
+    while i < s.undo_stack.len() {
+        let rev = s.undo_stack[i].clone()
+        let rev_num = i.to_i64()
+        items.push(blood_swift_kit.icon_row(
+            "Restore revision #${rev_num + 1}   ·   ${rev.active_form}",
+            "clock.arrow.circlepath",
+            "blue",
+            10.0,
+            false,
+            "Restore this snapshot",
+            "restore_rev",
+            "${rev_num}"
+        ))
+        i = i + 1
+    }
+    if s.undo_stack.is_empty() {
+        items.push(blood_swift_kit.empty_state("No Revisions Yet", "clock", "Edit the form on the canvas to record undo/redo snapshots."))
+    }
+    blood_swift_kit.with_style(blood_swift_kit.scroll([blood_swift_kit.vstack(4.0, 12.0, items)]), "expand")
+}
+
+fn build_live_form_run(s: IdeState) -> blood_swift_kit.Node {
+    let form = active_form(s)
+    let cards: Vec<blood_swift_kit.Node> = []
+    for c in form.components {
+        let live_widget = render_component_node(c, "widget")
+        cards.push(blood_swift_kit.card("${c.kind} · ${c.id}", "", [live_widget]))
+    }
+    let nv_badges: Vec<blood_swift_kit.Node> = []
+    for nv in form.non_visuals {
+        nv_badges.push(blood_swift_kit.badge("${nv.kind}: ${nv.id}"))
+    }
+    let body: Vec<blood_swift_kit.Node> = [
+        blood_swift_kit.hstack(8.0, 0.0, [
+            blood_swift_kit.heading("Live Run · ${form.title}"),
+            blood_swift_kit.spacer(),
+            blood_swift_kit.badge("${form.components.len()} visual · ${form.non_visuals.len()} services"),
+        ]),
+        blood_swift_kit.divider(),
+        blood_swift_kit.scroll([
+            blood_swift_kit.grid(300.0, 10.0, cards),
+        ]),
+    ]
+    if !nv_badges.is_empty() {
+        body.push(blood_swift_kit.divider())
+        body.push(blood_swift_kit.hstack(8.0, 4.0, nv_badges))
+    }
+    blood_swift_kit.with_style(blood_swift_kit.vstack(10.0, 12.0, body), "expand")
+}
+
+fn build_form_editor_body(s: IdeState) -> blood_swift_kit.Node {
+    let form = active_form(s)
+    let center_content = match s.mode {
+        .Welcome => build_design_center(s),
+        .Design => build_design_center(s),
+        .Code => build_code_center(s),
+        .History => build_history_center(s),
+    }
+    let mode_name = match s.mode {
+        .Code => "Code",
+        .History => "History",
+        _ => "Design",
+    }
+    blood_swift_kit.with_style(
+        blood_swift_kit.vstack(0.0, 0.0, [
+            center_content,
+            blood_swift_kit.divider(),
+            blood_swift_kit.with_chrome(
+                blood_swift_kit.hstack(4.0, 4.0, [
+                    blood_swift_kit.quick_button("minus.magnifyingglass", "Zoom Out (⌘-)", "secondary", "zoom_out", "", false),
+                    blood_swift_kit.button("${s.zoom_pct}%", "zoom_reset", ""),
+                    blood_swift_kit.quick_button("plus.magnifyingglass", "Zoom In (⌘+)", "secondary", "zoom_in", "", false),
+                    blood_swift_kit.caption("Grid ${form.grid_size}"),
+                    blood_swift_kit.spacer(),
+                    blood_swift_kit.tab_strip(["Code", "Design", "History"], [], mode_name, "bottom", "mode"),
+                ]),
+                "chrome",
+                "primary",
+                "",
+                0.0
+            ),
+        ]),
+        "expand"
+    )
+}
+
+fn build_dock_pane_tab(s: IdeState, pane_id: str) -> blood_swift_kit.Node {
+    if pane_id == "structure" {
+        return blood_swift_kit.dock_pane_tab("structure", "Structure", "list.bullet.indent", "accent", true, structure_pane(s))
+    }
+    if pane_id == "inspector" {
+        return blood_swift_kit.dock_pane_tab("inspector", "Object Inspector", "slider.horizontal.3", "accent", true, object_inspector_pane(s))
+    }
+    if pane_id == "project" {
+        return blood_swift_kit.dock_pane_tab("project", "Project Manager", "folder.fill", "orange", true, project_manager_pane(s))
+    }
+    if pane_id == "palette" {
+        return blood_swift_kit.dock_pane_tab("palette", "Tool Palette", "square.grid.2x2.fill", "accent", true, tool_palette_pane(s))
+    }
+    if pane_id == "welcome" {
+        return blood_swift_kit.dock_pane_tab("welcome", "Welcome Page", "house", "blue", true, build_welcome_center(s))
+    }
+    if pane_id == "output" {
+        return blood_swift_kit.dock_pane_tab("output", "Build & Debug Output", "terminal", "orange", true, blood_swift_kit.text_editor(s.console_log, ""))
+    }
+    if pane_id.starts_with("form:") && pane_id.len() > 5 {
+        let fid = pane_id[5..pane_id.len()].clone()
+        let dirty_mark = if s.dirty && fid == s.project.active_form { " •" } else { "" }
+        return blood_swift_kit.dock_pane_tab(pane_id, "${fid}_unit${dirty_mark}", "doc.text", "blue", false, build_form_editor_body(s))
+    }
+    blood_swift_kit.dock_pane_tab(pane_id, pane_id, "square", "secondary", true, blood_swift_kit.caption(pane_id))
+}
+
+fn render_dock_node(s: IdeState, node: DockNode) -> blood_swift_kit.Node {
+    if node.kind == "split" && node.children.len() >= 2 {
+        let ratio_f = node.ratio.to_f64() / 1000.0
+        return blood_swift_kit.dock_split(
+            node.id,
+            node.axis,
+            ratio_f,
+            render_dock_node(s, node.children[0].clone()),
+            render_dock_node(s, node.children[1].clone())
+        )
+    }
+    let panes: Vec<blood_swift_kit.Node> = []
+    for pid in node.tabs {
+        panes.push(build_dock_pane_tab(s, pid))
+    }
+    blood_swift_kit.dock_leaf(node.id, node.active, node.show_add, panes)
+}
+
+pub fn build_window(s: IdeState) -> blood_swift_kit.Window {
+    let workbench = render_dock_node(s, s.dock_tree.clone())
+    let main_body = if s.show_console && !s.float_console && !dock_contains(s.dock_tree.clone(), "output") {
+        let console_leaf = blood_swift_kit.dock_leaf("leaf_console", "output", false, [
+            build_dock_pane_tab(s, "output"),
+        ])
+        blood_swift_kit.dock_split("split_console", "v", 0.78, workbench, console_leaf)
+    } else {
+        workbench
+    }
+
+    let form_menu_items: Vec<blood_swift_kit.MenuItem> = []
+    for f in s.project.forms {
+        let lbl = if f.title.is_empty() { f.id.clone() } else { f.title.clone() }
+        form_menu_items.push(blood_swift_kit.MenuItem {
+            title: lbl,
+            action: "select_form",
+            value: f.id.clone(),
+            checked: f.id == s.project.active_form,
+        })
+    }
+
+    let panels: Vec<blood_swift_kit.Panel> = []
+    if s.show_console && s.float_console {
+        panels.push(blood_swift_kit.panel(
+            "console",
+            "Visual Blood — Build & Debug Output",
+            580.0,
+            260.0,
+            blood_swift_kit.vstack(6.0, 8.0, [
+                blood_swift_kit.text_editor(s.console_log, ""),
+            ])
+        ))
+    }
+
+    let file_items: Vec<blood_swift_kit.MenuItem> = [
+        blood_swift_kit.MenuItem {
+            title: "New Project…",
+            action: "open_new_project",
+            shortcut: "n",
+            modifiers: "cmd+shift",
+        },
+        blood_swift_kit.menu_item("New Form", "new_form", "n"),
+        blood_swift_kit.menu_item("Open Project…", "open_dialog", "o"),
+        blood_swift_kit.menu_separator(),
+    ]
+    if s.recent_projects.is_empty() {
+        file_items.push(blood_swift_kit.MenuItem { title: "Recently Opened (Empty)", enabled: false })
+    } else {
+        for rp in s.recent_projects {
+            file_items.push(blood_swift_kit.menu_item_value("Open Recent: ${rp}", "open", rp, 0, ""))
+        }
+        file_items.push(blood_swift_kit.menu_item("Clear Recently Opened", "clear_recent", ""))
+    }
+    file_items.push(blood_swift_kit.menu_separator())
+    file_items.push(blood_swift_kit.menu_item("Save Project", "save", "s"))
+    file_items.push(blood_swift_kit.menu_item("Reload from Disk", "reload", "r"))
+    file_items.push(blood_swift_kit.menu_separator())
+    file_items.push(blood_swift_kit.MenuItem {
+        title: "Close Project",
+        action: "close_project",
+        shortcut: "w",
+        modifiers: "cmd+shift",
+        enabled: !s.project.forms.is_empty() || !s.project_path.is_empty(),
+    })
+
+    let status_items: Vec<blood_swift_kit.MenuItem> = [
+        blood_swift_kit.menu_item("Show Visual Blood", "show", ""),
+        blood_swift_kit.menu_item("Open Project…", "open_dialog", ""),
+    ]
+    if !s.recent_projects.is_empty() {
+        status_items.push(blood_swift_kit.menu_separator())
+        for rp in s.recent_projects {
+            status_items.push(blood_swift_kit.menu_item_value(rp, "open", rp, 0, ""))
+        }
+        status_items.push(blood_swift_kit.menu_item("Clear Recently Opened", "clear_recent", ""))
+    }
+    status_items.push(blood_swift_kit.menu_separator())
+    status_items.push(blood_swift_kit.menu_item("Save Project", "save", ""))
+    status_items.push(blood_swift_kit.menu_item("About Visual Blood", "open_about", ""))
+    status_items.push(blood_swift_kit.menu_item("Hide Window", "hide", ""))
+
+    let win_title = if s.project.forms.is_empty() {
+        "Visual Blood"
+    } else {
+        "Visual Blood — ${s.project.name} — ${active_form(s).id}"
+    }
+
+    blood_swift_kit.Window {
+        app_name: "Visual Blood",
+        title: win_title,
+        width: s.window_w.to_f64(),
+        height: s.window_h.to_f64(),
+        min_width: 990.0,
+        min_height: 540.0,
+        appearance: s.appearance.clone(),
+        control_size: "small",
+        menus: [
+            blood_swift_kit.menu("File", file_items),
+            blood_swift_kit.menu("Edit", [
+                blood_swift_kit.menu_item("Undo", "undo", "z"),
+                blood_swift_kit.menu_item("Redo", "redo", "y"),
+                blood_swift_kit.menu_separator(),
+                blood_swift_kit.menu_item("Cut", "sys:cut", "x"),
+                blood_swift_kit.menu_item("Copy", "sys:copy", "c"),
+                blood_swift_kit.menu_item("Paste", "sys:paste", "v"),
+                blood_swift_kit.menu_item("Select All", "sys:select_all", "a"),
+                blood_swift_kit.menu_separator(),
+                blood_swift_kit.menu_item("Delete Selected", "delete", ""),
+            ]),
+            blood_swift_kit.menu("View", [
+                blood_swift_kit.menu_check("Design Canvas", "mode_idx", 0, "1", s.mode == .Design),
+                blood_swift_kit.menu_check("Code Editor", "mode_idx", 1, "2", s.mode == .Code),
+                blood_swift_kit.menu_check("History", "mode_idx", 2, "3", s.mode == .History),
+                blood_swift_kit.menu_check("Welcome Page", "mode_idx", 3, "", s.mode == .Welcome),
+                blood_swift_kit.menu_separator(),
+                blood_swift_kit.menu_check("Dark Mode", "appearance_idx", 0, "", s.appearance == "dark"),
+                blood_swift_kit.menu_check("Light Mode", "appearance_idx", 1, "", s.appearance == "light"),
+                blood_swift_kit.menu_check("System Appearance", "appearance_idx", 2, "", s.appearance == "system"),
+                blood_swift_kit.menu_separator(),
+                blood_swift_kit.menu_check("Show Snap Grid", "toggle_grid", 0, "g", s.show_grid),
+                blood_swift_kit.menu_check("Build & Debug Output", "toggle_console", 0, "k", s.show_console),
+                blood_swift_kit.menu_separator(),
+                blood_swift_kit.menu_item("Restore Structure Pane", "dock_restore_structure", ""),
+                blood_swift_kit.menu_item("Restore Object Inspector", "dock_restore_inspector", ""),
+                blood_swift_kit.menu_item("Restore Project Manager", "dock_restore_project", ""),
+                blood_swift_kit.menu_item("Restore Tool Palette", "dock_restore_palette", ""),
+                blood_swift_kit.menu_item("Reset Default Blood Layout", "reset_dock_layout", ""),
+                blood_swift_kit.menu_separator(),
+                blood_swift_kit.menu_item("Zoom In", "zoom_in", "+"),
+                blood_swift_kit.menu_item("Zoom Out", "zoom_out", "-"),
+                blood_swift_kit.menu_item("Zoom 100%", "zoom_reset", "0"),
+            ]),
+            blood_swift_kit.menu("Project", [
+                blood_swift_kit.menu_item("Compile ${s.project.name}", "build_unit", "b"),
+                blood_swift_kit.menu_item("Build ${s.project.name} (Clean)", "build_clean", ""),
+                blood_swift_kit.menu_item("Build Release .app", "build_release", ""),
+                blood_swift_kit.menu_item("Build CLI REST Server", "build_server", ""),
+                blood_swift_kit.menu_item("Check Code (blood check)", "check_code", ""),
+                blood_swift_kit.menu_item("Run Tests (blood test --guard)", "run_tests", "t"),
+                blood_swift_kit.menu_separator(),
+                blood_swift_kit.menu_item("Add New Form", "new_form", ""),
+                blood_swift_kit.menu_item("Set Active Form as Main Form", "set_main_form", ""),
+                blood_swift_kit.menu_separator(),
+                blood_swift_kit.menu_item("Reveal .app in Finder", "reveal_app", ""),
+                blood_swift_kit.menu_item("Install .app to /Applications", "install_app_bundle", ""),
+                blood_swift_kit.menu_separator(),
+                blood_swift_kit.menu_item("Options…", "open_project_options", ","),
+            ]),
+            blood_swift_kit.menu("Run", [
+                blood_swift_kit.menu_item("Run Without Debugging", "debug_run", "r"),
+                blood_swift_kit.menu_item("Run CLI REST Server", "run_server", ""),
+                blood_swift_kit.menu_item("Run Under Debugger (LLDB)", "debug_start", "d"),
+                blood_swift_kit.menu_item("Pause", "debug_pause", ""),
+                blood_swift_kit.menu_item("Stop Process", "debug_stop", "."),
+                blood_swift_kit.menu_separator(),
+                blood_swift_kit.menu_item("Step Over", "debug_step_over", ""),
+                blood_swift_kit.menu_item("Step Into", "debug_step_into", ""),
+                blood_swift_kit.menu_item("Continue", "debug_continue", ""),
+                blood_swift_kit.menu_separator(),
+                blood_swift_kit.menu_item("Copy Handler Code", "copy_code", ""),
+            ]),
+            blood_swift_kit.menu("Forms", form_menu_items),
+            blood_swift_kit.menu("Help", [
+                blood_swift_kit.menu_item("About Visual Blood", "open_about", ""),
+                blood_swift_kit.menu_separator(),
+                blood_swift_kit.menu_item("Welcome Page", "mode", ""),
+            ]),
+        ],
+        status_item: .Some(blood_swift_kit.status_item(
+            "hammer.fill",
+            "VB",
+            "Visual Blood RAD IDE",
+            status_items
+        )),
+        sheet: build_active_dialog(s),
+        panels: panels,
+        root: blood_swift_kit.with_style(
+            blood_swift_kit.vstack(0.0, 0.0, [
+                command_bar(s),
+                blood_swift_kit.divider(),
+                main_body,
+                blood_swift_kit.divider(),
+                status_bar(s),
+            ]),
+            "expand"
+        ),
+    }
+}

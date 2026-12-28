@@ -5,5 +5,8 @@ target/
 .DS_Store
 *.dSYM/
 *.db
-visual_blood_gui
-visual_blood_cli
+.vb-active-project
+.vb-config.json
+projects/*/dist/
+projects/*/build/
+projects/*/.blood/

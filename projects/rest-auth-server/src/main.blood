@@ -1,0 +1,408 @@
+namespace rest_auth_server
+
+// Headless Pure-Blood CLI REST Server with SQLite UserStore, Bearer/Role Auth,
+// CRUD Dataset Endpoints (/api/items, /api/users), OpenAPI, Prometheus /metrics,
+// and Loki-ready JSONL Observability (zero external dependencies).
+
+pub struct TService {
+    pub id: str
+    pub kind: str
+    pub target: str
+    pub query: str
+    pub path: str = ""
+    pub methods: str = "GET"
+    pub auth: str = "public"
+    pub transport: str = "stdio"
+    pub port: i64 = 0
+    pub level: str = "info"
+    pub sink: str = "file"
+    pub token: str = ""
+    pub enabled: bool = true
+    pub last_error: str = ""
+}
+
+pub struct ObsContext {
+    pub service: str = "rest-auth-server"
+    pub environment: str = "dev"
+    pub trace_id: str = ""
+    pub span_id: str = ""
+    pub seq: i64 = 0
+    pub http_requests_total: i64 = 0
+    pub http_errors_total: i64 = 0
+    pub auth_logins_total: i64 = 0
+    pub db_queries_total: i64 = 0
+}
+
+pub struct ApiModule {
+    pub title: str
+    pub db_main: TService
+    pub user_store: TService
+    pub q_items: TService
+    pub ds_items: TService
+    pub http_api: TService
+    pub auth_mw: TService
+    pub ep_items: TService
+    pub ep_users: TService
+    pub app_logger: TService
+    pub otel_out: TService
+}
+
+pub struct App {
+    pub running: bool = true
+    pub obs: ObsContext = ObsContext {}
+    pub apimodule: ApiModule
+}
+
+pub fn new_app(db_path: str, log_path: str) -> App {
+    App {
+        running: true,
+        obs: ObsContext {},
+        apimodule: ApiModule {
+            title: "REST Auth Server",
+            db_main: TService { id: "db_main", kind: "TSqliteConnection", target: db_path.clone(), query: "" },
+            user_store: TService { id: "user_store", kind: "TUserStore", target: "db_main", query: "admin | user" },
+            q_items: TService { id: "q_items", kind: "TQuery", target: "db_main", query: "SELECT id, title, status FROM items ORDER BY id ASC;" },
+            ds_items: TService { id: "ds_items", kind: "TDataSource", target: "q_items", query: "" },
+            http_api: TService { id: "http_api", kind: "THttpServer", target: "127.0.0.1", query: "cors=true;openapi=true", port: 8080 },
+            auth_mw: TService { id: "auth_mw", kind: "TAuthMiddleware", target: "user_store", query: "86400" },
+            ep_items: TService { id: "ep_items", kind: "TRestEndpoint", target: "ds_items", query: "", path: "/api/items", methods: "CRUD", auth: "bearer" },
+            ep_users: TService { id: "ep_users", kind: "TRestEndpoint", target: "user_store", query: "", path: "/api/users", methods: "GET", auth: "role:admin" },
+            app_logger: TService { id: "app_logger", kind: "TLogger", target: log_path.clone(), query: "format=jsonl", level: "info", sink: "file" },
+            otel_out: TService { id: "otel_out", kind: "TOtelExporter", target: "/tmp/rest-auth-server-otel.jsonl", query: "", transport: "file", port: 4318 },
+        },
+    }
+}
+
+pub fn sqlite_query_table(db_path: str, sql: str) -> (Vec<str>, Vec<Vec<str>>) needs { std.sys.Process } {
+    let cmd = std.sys.Command {
+        program: "/usr/bin/sqlite3",
+        args: ["-header", "-separator", "\t", db_path.clone(), sql.clone()],
+        cwd: ".",
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.MergeStdout,
+        timeout_ns: 15000000000u64,
+    }
+    let cols: Vec<str> = []
+    let rows: Vec<Vec<str>> = []
+    try {
+        let res = std.sys.Process.run_status(cmd)?
+        let is_header = true
+        for line in res.stdout.lines() {
+            if line.trim().is_empty() { continue }
+            let parts: Vec<str> = []
+            for cell in line.split("\t") { parts.push(cell.clone()) }
+            if is_header { cols = parts; is_header = false } else { rows.push(parts) }
+        }
+    } catch { _ => () }
+    (cols, rows)
+}
+
+pub fn sqlite_exec(db_path: str, sql: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.Command {
+        program: "/usr/bin/sqlite3",
+        args: [db_path.clone(), sql.clone()],
+        cwd: ".",
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.MergeStdout,
+        timeout_ns: 15000000000u64,
+    }
+    try {
+        let res = std.sys.Process.run_status(cmd)?
+        match res.status { .Code { code } => code == 0, _ => false }
+    } catch { _ => false }
+}
+
+pub fn rest_json_escape(s: str) -> str {
+    s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "")
+}
+
+pub fn rest_sql_escape(s: str) -> str {
+    s.replace("'", "''")
+}
+
+pub fn rest_extract_json_str(body: str, key: str) -> str {
+    let needle = "\"${key}\""
+    let parts = body.split(needle)
+    if parts.len() < 2 { return "" }
+    let after = parts[1].trim()
+    if !after.starts_with(":") { return "" }
+    let val_part = after[1..after.len()].trim()
+    if !val_part.starts_with("\"") { return "" }
+    let rest = val_part[1..val_part.len()].clone()
+    let qparts = rest.split("\"")
+    if qparts.is_empty() { "" } else { qparts[0].clone() }
+}
+
+pub fn rest_table_to_json(cols: Vec<str>, rows: Vec<Vec<str>>) -> str {
+    let out = "["
+    let ri: u64 = 0
+    while ri < rows.len() {
+        if ri > 0 { out = "${out}," }
+        out = "${out}{"
+        let ci: u64 = 0
+        while ci < cols.len() {
+            if ci > 0 { out = "${out}," }
+            let cell = if ci < rows[ri].len() { rows[ri][ci].clone() } else { "" }
+            out = "${out}\"${rest_json_escape(cols[ci])}\":\"${rest_json_escape(cell)}\""
+            ci = ci + 1
+        }
+        out = "${out}}"
+        ri = ri + 1
+    }
+    "${out}]"
+}
+
+pub fn user_hash_secret(salt: str, secret: str) -> str {
+    let combined = "${salt}:${secret}:vb-v1"
+    let bs = std.bytes.of_str(combined)
+    let h1: u64 = 1469598103934665603u64
+    let h2: u64 = 1099511628211u64
+    let i: u64 = 0
+    while i < bs.len() {
+        let b = bs[i].to_u64()
+        h1 = (h1 ^ b).wrapping_mul(1099511628211u64)
+        h2 = (h2 ^ (b + i)).wrapping_mul(6364136223846793005u64)
+        i = i + 1
+    }
+    "v1:${h1}:${h2}"
+}
+
+pub fn init_database(db_path: str) -> bool needs { std.sys.Process } {
+    let sql = "CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user', active INTEGER NOT NULL DEFAULT 1, created_at TEXT DEFAULT CURRENT_TIMESTAMP); CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, email TEXT NOT NULL, role TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP); CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', created_at TEXT DEFAULT CURRENT_TIMESTAMP);"
+    sqlite_exec(db_path, sql)
+}
+
+pub fn user_create(db_path: str, email: str, password: str, role: str) -> bool needs { std.sys.Process } {
+    let _ = init_database(db_path.clone())
+    let e = rest_sql_escape(email.trim())
+    let r = rest_sql_escape(if role.trim().is_empty() { "user" } else { role.trim() })
+    let ph = rest_sql_escape(user_hash_secret(e.clone(), password))
+    sqlite_exec(db_path, "INSERT INTO users (email, password_hash, role, active) VALUES ('${e}', '${ph}', '${r}', 1);")
+}
+
+pub fn user_verify_login(db_path: str, email: str, password: str) -> Option<str> needs { std.sys.Process } {
+    let _ = init_database(db_path.clone())
+    let e = rest_sql_escape(email.trim())
+    let ph = rest_sql_escape(user_hash_secret(e.clone(), password))
+    let (_, rows) = sqlite_query_table(db_path.clone(), "SELECT id, role FROM users WHERE email = '${e}' AND password_hash = '${ph}' AND active = 1 LIMIT 1;")
+    if rows.is_empty() || rows[0].len() < 2 { return .None }
+    let uid = rows[0][0].clone()
+    let role = rest_sql_escape(rows[0][1].clone())
+    let tok = "vb_${user_hash_secret(uid.clone(), "${e}:${ph}")}"
+    let _ = sqlite_exec(db_path, "INSERT OR REPLACE INTO sessions (token, user_id, email, role) VALUES ('${rest_sql_escape(tok.clone())}', ${uid}, '${e}', '${role}');")
+    .Some(tok)
+}
+
+pub fn user_verify_token(db_path: str, auth_header: str) -> Option<(str, str)> needs { std.sys.Process } {
+    let raw = auth_header.trim()
+    let tok = if raw.starts_with("Bearer ") { raw[7..raw.len()].trim().clone() } else { raw.clone() }
+    if tok.is_empty() { return .None }
+    let (_, rows) = sqlite_query_table(db_path, "SELECT email, role FROM sessions WHERE token = '${rest_sql_escape(tok)}' LIMIT 1;")
+    if rows.is_empty() || rows[0].len() < 2 { return .None }
+    .Some((rows[0][0].clone(), rows[0][1].clone()))
+}
+
+pub fn user_logout(db_path: str, auth_header: str) -> bool needs { std.sys.Process } {
+    let raw = auth_header.trim()
+    let tok = if raw.starts_with("Bearer ") { raw[7..raw.len()].trim().clone() } else { raw.clone() }
+    if tok.is_empty() { return false }
+    sqlite_exec(db_path, "DELETE FROM sessions WHERE token = '${rest_sql_escape(tok)}';")
+}
+
+fn obs_append_file(path: str, line: str) needs { std.sys.Fs } {
+    let p = path.trim()
+    if p.is_empty() { return }
+    let prev = try { std.sys.Fs.read_text(p.clone())? } catch { _ => "" }
+    try { std.sys.write_text(p, "${prev}${line}\n")? } catch { _ => () }
+}
+
+pub fn obs_log(mut app: App, level: str, component: str, msg: str, attrs_json: str) needs { std.sys.Fs, std.sys.Clock } {
+    let ts_ns = std.sys.Clock.wall().ns
+    let attrs = if attrs_json.trim().is_empty() { "{}" } else { attrs_json.trim().clone() }
+    let line = "{\"ts_ns\":${ts_ns},\"level\":\"${rest_json_escape(level)}\",\"service\":\"${rest_json_escape(app.obs.service)}\",\"env\":\"${rest_json_escape(app.obs.environment)}\",\"component\":\"${rest_json_escape(component)}\",\"trace_id\":\"${rest_json_escape(app.obs.trace_id)}\",\"span_id\":\"${rest_json_escape(app.obs.span_id)}\",\"msg\":\"${rest_json_escape(msg)}\",\"attrs\":${attrs}}"
+    if app.apimodule.app_logger.enabled {
+        obs_append_file(app.apimodule.app_logger.target.clone(), line)
+    }
+}
+
+pub fn obs_render_prometheus_metrics(app: App) -> str {
+    let s = rest_json_escape(app.obs.service)
+    "# TYPE http_requests_total counter\nhttp_requests_total{service=\"${s}\"} ${app.obs.http_requests_total}\n# TYPE http_errors_total counter\nhttp_errors_total{service=\"${s}\"} ${app.obs.http_errors_total}\n# TYPE auth_logins_total counter\nauth_logins_total{service=\"${s}\"} ${app.obs.auth_logins_total}\n# TYPE db_queries_total counter\ndb_queries_total{service=\"${s}\"} ${app.obs.db_queries_total}\n"
+}
+
+pub fn handle_http_request(mut app: App, method: str, path: str, auth_header: str, body: str) -> (i64, str) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    app.obs.seq = app.obs.seq + 1
+    let ts = std.sys.Clock.wall().ns
+    app.obs.trace_id = "tr-${ts}-${app.obs.seq}"
+    app.obs.span_id = "sp-${app.obs.seq}-http"
+    app.obs.http_requests_total = app.obs.http_requests_total + 1
+
+    let db = app.apimodule.db_main.target.clone()
+    let (code, resp) = route_request(mut app, db, method.clone(), path.clone(), auth_header, body)
+    if code >= 400 { app.obs.http_errors_total = app.obs.http_errors_total + 1 }
+    let lvl = if code >= 500 { "error" } else if code >= 400 { "warn" } else { "info" }
+    obs_log(mut app, lvl, "http", "${method} ${path} -> ${code}", "{\"method\":\"${rest_json_escape(method)}\",\"path\":\"${rest_json_escape(path)}\",\"status\":${code}}")
+    (code, resp)
+}
+
+fn route_request(mut app: App, db: str, method: str, path: str, auth_header: str, body: str) -> (i64, str) needs { std.sys.Process } {
+    if path == "/health" && method == "GET" {
+        return (200, "{\"ok\":true,\"service\":\"rest-auth-server\"}")
+    }
+    if path == "/metrics" && method == "GET" {
+        return (200, obs_render_prometheus_metrics(app))
+    }
+    if path == "/openapi.json" && method == "GET" {
+        return (200, "{\"openapi\":\"3.0.3\",\"info\":{\"title\":\"RestAuthServer\",\"version\":\"0.1.0\"},\"paths\":{\"/health\":{\"get\":{}},\"/metrics\":{\"get\":{}},\"/auth/register\":{\"post\":{}},\"/auth/login\":{\"post\":{}},\"/auth/me\":{\"get\":{}},\"/auth/logout\":{\"post\":{}},\"/api/items\":{\"get\":{},\"post\":{}},\"/api/users\":{\"get\":{}}}}")
+    }
+    if path == "/auth/register" && method == "POST" {
+        let email = rest_extract_json_str(body.clone(), "email")
+        let pass = rest_extract_json_str(body.clone(), "password")
+        let role = rest_extract_json_str(body.clone(), "role")
+        if email.is_empty() || pass.is_empty() { return (400, "{\"error\":\"email and password required\"}") }
+        let ok = user_create(db, email.clone(), pass, role)
+        return if ok { (201, "{\"ok\":true,\"email\":\"${rest_json_escape(email)}\"}") } else { (409, "{\"error\":\"user already exists\"}") }
+    }
+    if path == "/auth/login" && method == "POST" {
+        let email = rest_extract_json_str(body.clone(), "email")
+        let pass = rest_extract_json_str(body.clone(), "password")
+        match user_verify_login(db, email, pass) {
+            .Some(tok) => {
+                app.obs.auth_logins_total = app.obs.auth_logins_total + 1
+                return (200, "{\"ok\":true,\"token\":\"${rest_json_escape(tok)}\"}")
+            },
+            .None => return (401, "{\"error\":\"invalid credentials\"}"),
+        }
+    }
+    if path == "/auth/me" && method == "GET" {
+        match user_verify_token(db, auth_header) {
+            .Some((email, role)) => return (200, "{\"email\":\"${rest_json_escape(email)}\",\"role\":\"${rest_json_escape(role)}\"}"),
+            .None => return (401, "{\"error\":\"unauthorized\"}"),
+        }
+    }
+    if path == "/auth/logout" && method == "POST" {
+        let _ = user_logout(db, auth_header)
+        return (200, "{\"ok\":true}")
+    }
+    if path == "/api/items" && method == "GET" {
+        match user_verify_token(db.clone(), auth_header) {
+            .Some(_) => (),
+            .None => return (401, "{\"error\":\"unauthorized\"}"),
+        }
+        let _ = init_database(db.clone())
+        app.obs.db_queries_total = app.obs.db_queries_total + 1
+        let (cols, rows) = sqlite_query_table(db, app.apimodule.q_items.query.clone())
+        return (200, rest_table_to_json(cols, rows))
+    }
+    if path == "/api/items" && method == "POST" {
+        match user_verify_token(db.clone(), auth_header) {
+            .Some(_) => (),
+            .None => return (401, "{\"error\":\"unauthorized\"}"),
+        }
+        let title = rest_extract_json_str(body.clone(), "title")
+        let st = rest_extract_json_str(body.clone(), "status")
+        if title.is_empty() { return (400, "{\"error\":\"title required\"}") }
+        let _ = init_database(db.clone())
+        let eff_st = if st.is_empty() { "open" } else { st }
+        app.obs.db_queries_total = app.obs.db_queries_total + 1
+        let ok = sqlite_exec(db, "INSERT INTO items (title, status) VALUES ('${rest_sql_escape(title.clone())}', '${rest_sql_escape(eff_st.clone())}');")
+        return if ok { (201, "{\"ok\":true,\"title\":\"${rest_json_escape(title)}\",\"status\":\"${rest_json_escape(eff_st)}\"}") } else { (500, "{\"error\":\"insert failed\"}") }
+    }
+    if path == "/api/users" && method == "GET" {
+        match user_verify_token(db.clone(), auth_header) {
+            .Some((_, role)) => if role != "admin" { return (403, "{\"error\":\"forbidden: admin role required\"}") },
+            .None => return (401, "{\"error\":\"unauthorized\"}"),
+        }
+        app.obs.db_queries_total = app.obs.db_queries_total + 1
+        let (cols, rows) = sqlite_query_table(db, "SELECT id, email, role, active, created_at FROM users ORDER BY id ASC;")
+        return (200, rest_table_to_json(cols, rows))
+    }
+    (404, "{\"error\":\"not found\",\"path\":\"${rest_json_escape(path)}\"}")
+}
+
+pub fn parse_http_request(raw: str) -> (str, str, str, str) {
+    let method = "GET"
+    let path = "/"
+    let auth_hdr = ""
+    let body = ""
+    let split_body = raw.split("\r\n\r\n")
+    let head = if split_body.len() > 0 { split_body[0].clone() } else { raw.clone() }
+    if split_body.len() > 1 { body = split_body[1].clone() }
+    let first = true
+    for line in head.lines() {
+        let t = line.trim()
+        if first {
+            let parts = t.split(" ")
+            if parts.len() >= 2 { method = parts[0].trim().clone(); path = parts[1].trim().clone() }
+            first = false
+        } else if t.starts_with("Authorization:") || t.starts_with("authorization:") {
+            auth_hdr = t[14..t.len()].trim().clone()
+        }
+    }
+    (method, path, auth_hdr, body)
+}
+
+pub fn http_status_text(code: i64) -> str {
+    match code {
+        200 => "OK",
+        201 => "Created",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        409 => "Conflict",
+        _ => "Internal Server Error",
+    }
+}
+
+pub fn serve_http_forever(mut app: App, port: u16) -> u8 needs { std.sys.Net, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } {
+    let _ = init_database(app.apimodule.db_main.target.clone())
+    let listener = try {
+        std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions { reuse_port: true, backlog: 64 })?
+    } catch {
+        err => {
+            std.sys.Stdio.eprintln("Failed to bind 127.0.0.1:${port}: ${std.text.show(err)}")
+            return 1u8
+        },
+    }
+    defer { std.sys.Net.close_quiet(move listener) }
+    std.sys.Stdio.write_out("RestAuthServer listening on http://127.0.0.1:${port}\n") ?? ()
+    while app.running {
+        let conn = try { std.sys.Net.accept(listener)? } catch { _ => continue }
+        let rx = std.bytes.Bytes.new()
+        let _ = try { std.sys.Net.recv(conn, mut rx)? } catch { _ => 0u64 }
+        let raw = try { rx.to_str()? } catch { _ => "" }
+        let (method, path, auth_hdr, body) = parse_http_request(raw)
+        let (code, resp_body) = handle_http_request(mut app, method, path.clone(), auth_hdr, body)
+        let ct = if path == "/metrics" { "text/plain; version=0.0.4" } else { "application/json" }
+        let resp = "HTTP/1.1 ${code} ${http_status_text(code)}\r\nContent-Type: ${ct}\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: ${resp_body.len()}\r\nConnection: close\r\n\r\n${resp_body}"
+        let _ = try { std.sys.Net.send(conn, std.bytes.of_str(resp))? } catch { _ => () }
+        std.sys.Net.close_quiet(move conn)
+    }
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let app = new_app("/tmp/rest-auth-server.db", "/tmp/rest-auth-server.jsonl")
+        if args.len() >= 1 && args[0] == "--serve" {
+            let p: u16 = if args.len() >= 2 { try { std.text.parse_i64(args[1].trim())?.to_u16() } catch { _ => 8080u16 } } else { 8080u16 }
+            return serve_http_forever(mut app, p)
+        }
+        if args.len() >= 1 && args[0] == "--openapi" {
+            let (_, body) = handle_http_request(mut app, "GET", "/openapi.json", "", "")
+            std.sys.Stdio.write_out("${body}\n") ?? ()
+            return 0u8
+        }
+        if args.len() >= 3 && args[0] == "--request" {
+            let body = if args.len() >= 4 { args[3].clone() } else { "" }
+            let auth = if args.len() >= 5 { args[4].clone() } else { "" }
+            let (code, resp) = handle_http_request(mut app, args[1].clone(), args[2].clone(), auth, body)
+            std.sys.Stdio.write_out("${code} ${resp}\n") ?? ()
+            return if code >= 200 && code < 400 { 0u8 } else { 1u8 }
+        }
+        std.sys.Stdio.write_out("Usage: rest-auth-server [--serve [port] | --openapi | --request <METHOD> <PATH> [BODY] [AUTH]]\n") ?? ()
+        0u8
+    }
+}

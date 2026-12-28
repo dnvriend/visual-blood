@@ -1,0 +1,581 @@
+namespace visual_blood_gui
+
+// Unified GUI + Headless CLI REST Server, UserStore, AuthMiddleware, and RestClient Codegen.
+
+pub fn project_has_nv_kind(project: visual_blood_core.Project, kind: str) -> bool {
+    for f in project.forms {
+        for nv in f.non_visuals {
+            if nv.kind == kind { return true }
+        }
+    }
+    false
+}
+
+pub fn project_needs_sqlite_runtime(project: visual_blood_core.Project) -> bool {
+    project_has_nv_kind(project, "TSqliteConnection")
+        || project_has_nv_kind(project, "TQuery")
+        || project_has_nv_kind(project, "TDataSource")
+        || project_has_nv_kind(project, "TUserStore")
+        || project_has_nv_kind(project, "TAuthMiddleware")
+}
+
+pub fn project_needs_rest_runtime(project: visual_blood_core.Project) -> bool {
+    project_has_nv_kind(project, "THttpServer")
+        || project_has_nv_kind(project, "TRestEndpoint")
+        || project_has_nv_kind(project, "TUserStore")
+        || project_has_nv_kind(project, "TAuthMiddleware")
+        || project_has_nv_kind(project, "TRestClient")
+}
+
+/// Emit pure-Blood JSON, UserStore (SQLite users + sessions), Auth, and RestClient helpers
+/// shared identically by both GUI `.app` builds and headless CLI Server builds.
+pub fn emit_rest_runtime_helpers(project: visual_blood_core.Project) -> str {
+    let has_users = project_has_nv_kind(project, "TUserStore") || project_has_nv_kind(project, "TAuthMiddleware")
+    let has_http = project_has_nv_kind(project, "THttpServer") || project_has_nv_kind(project, "TRestEndpoint") || has_users
+    let has_client = project_has_nv_kind(project, "TRestClient")
+    if !has_users && !has_http && !has_client {
+        return ""
+    }
+
+    let out = "pub fn rest_json_escape(s: str) -> str {\n"
+    out = "${out}    s.replace(\"\\\\\", \"\\\\\\\\\").replace(\"\\\"\", \"\\\\\\\"\").replace(\"\\n\", \"\\\\n\").replace(\"\\r\", \"\")\n"
+    out = "${out}}\n\n"
+    out = "${out}pub fn rest_sql_escape(s: str) -> str {\n"
+    out = "${out}    s.replace(\"'\", \"''\")\n"
+    out = "${out}}\n\n"
+    out = "${out}pub fn rest_extract_json_str(body: str, key: str) -> str {\n"
+    out = "${out}    let needle = \"\\\"$${key}\\\"\"\n"
+    out = "${out}    let parts = body.split(needle)\n"
+    out = "${out}    if parts.len() < 2 { return \"\" }\n"
+    out = "${out}    let after = parts[1].trim()\n"
+    out = "${out}    if !after.starts_with(\":\") { return \"\" }\n"
+    out = "${out}    let val_part = after[1..after.len()].trim()\n"
+    out = "${out}    if !val_part.starts_with(\"\\\"\") { return \"\" }\n"
+    out = "${out}    let rest = val_part[1..val_part.len()].clone()\n"
+    out = "${out}    let qparts = rest.split(\"\\\"\")\n"
+    out = "${out}    if qparts.is_empty() { \"\" } else { qparts[0].clone() }\n"
+    out = "${out}}\n\n"
+    out = "${out}pub fn rest_table_to_json(cols: Vec<str>, rows: Vec<Vec<str>>) -> str {\n"
+    out = "${out}    let out = \"[\"\n"
+    out = "${out}    let ri: u64 = 0\n"
+    out = "${out}    while ri < rows.len() {\n"
+    out = "${out}        if ri > 0 { out = \"$${out},\" }\n"
+    out = "${out}        out = \"$${out}{\"\n"
+    out = "${out}        let ci: u64 = 0\n"
+    out = "${out}        while ci < cols.len() {\n"
+    out = "${out}            if ci > 0 { out = \"$${out},\" }\n"
+    out = "${out}            let cell = if ci < rows[ri].len() { rows[ri][ci].clone() } else { \"\" }\n"
+    out = "${out}            out = \"$${out}\\\"$${rest_json_escape(cols[ci])}\\\":\\\"$${rest_json_escape(cell)}\\\"\"\n"
+    out = "${out}            ci = ci + 1\n"
+    out = "${out}        }\n"
+    out = "${out}        out = \"$${out}}\"\n"
+    out = "${out}        ri = ri + 1\n"
+    out = "${out}    }\n"
+    out = "${out}    \"$${out}]\"\n"
+    out = "${out}}\n\n"
+
+    if has_users {
+        out = "${out}pub fn user_hash_secret(salt: str, secret: str) -> str {\n"
+        out = "${out}    let combined = \"$${salt}:$${secret}:vb-v1\"\n"
+        out = "${out}    let bs = std.bytes.of_str(combined)\n"
+        out = "${out}    let h1: u64 = 1469598103934665603u64\n"
+        out = "${out}    let h2: u64 = 1099511628211u64\n"
+        out = "${out}    let i: u64 = 0\n"
+        out = "${out}    while i < bs.len() {\n"
+        out = "${out}        let b = bs[i].to_u64()\n"
+        out = "${out}        h1 = (h1 ^ b).wrapping_mul(1099511628211u64)\n"
+        out = "${out}        h2 = (h2 ^ (b + i)).wrapping_mul(6364136223846793005u64)\n"
+        out = "${out}        i = i + 1\n"
+        out = "${out}    }\n"
+        out = "${out}    \"v1:$${h1}:$${h2}\"\n"
+        out = "${out}}\n\n"
+        out = "${out}pub fn user_store_init(db_path: str) -> bool needs { std.sys.Process } {\n"
+        out = "${out}    let sql = \"CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user', active INTEGER NOT NULL DEFAULT 1, created_at TEXT DEFAULT CURRENT_TIMESTAMP); CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, email TEXT NOT NULL, role TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP);\"\n"
+        out = "${out}    sqlite_exec(db_path, sql)\n"
+        out = "${out}}\n\n"
+        out = "${out}pub fn user_create(db_path: str, email: str, password: str, role: str) -> bool needs { std.sys.Process } {\n"
+        out = "${out}    let _ = user_store_init(db_path.clone())\n"
+        out = "${out}    let e = rest_sql_escape(email.trim())\n"
+        out = "${out}    let r = rest_sql_escape(if role.trim().is_empty() { \"user\" } else { role.trim() })\n"
+        out = "${out}    let ph = rest_sql_escape(user_hash_secret(e.clone(), password))\n"
+        out = "${out}    sqlite_exec(db_path, \"INSERT INTO users (email, password_hash, role, active) VALUES ('$${e}', '$${ph}', '$${r}', 1);\")\n"
+        out = "${out}}\n\n"
+        out = "${out}pub fn user_verify_login(db_path: str, email: str, password: str) -> Option<str> needs { std.sys.Process } {\n"
+        out = "${out}    let _ = user_store_init(db_path.clone())\n"
+        out = "${out}    let e = rest_sql_escape(email.trim())\n"
+        out = "${out}    let ph = rest_sql_escape(user_hash_secret(e.clone(), password))\n"
+        out = "${out}    let (_, rows) = sqlite_query_table(db_path.clone(), \"SELECT id, role FROM users WHERE email = '$${e}' AND password_hash = '$${ph}' AND active = 1 LIMIT 1;\")\n"
+        out = "${out}    if rows.is_empty() || rows[0].len() < 2 { return .None }\n"
+        out = "${out}    let uid = rows[0][0].clone()\n"
+        out = "${out}    let role = rest_sql_escape(rows[0][1].clone())\n"
+        out = "${out}    let tok = \"vb_$${user_hash_secret(uid.clone(), \"$${e}:$${ph}\")}\"\n"
+        out = "${out}    let _ = sqlite_exec(db_path, \"INSERT OR REPLACE INTO sessions (token, user_id, email, role) VALUES ('$${rest_sql_escape(tok.clone())}', $${uid}, '$${e}', '$${role}');\")\n"
+        out = "${out}    .Some(tok)\n"
+        out = "${out}}\n\n"
+        out = "${out}pub fn user_verify_token(db_path: str, auth_header: str) -> Option<(str, str)> needs { std.sys.Process } {\n"
+        out = "${out}    let raw = auth_header.trim()\n"
+        out = "${out}    let tok = if raw.starts_with(\"Bearer \") { raw[7..raw.len()].trim().clone() } else { raw.clone() }\n"
+        out = "${out}    if tok.is_empty() { return .None }\n"
+        out = "${out}    let (_, rows) = sqlite_query_table(db_path, \"SELECT email, role FROM sessions WHERE token = '$${rest_sql_escape(tok)}' LIMIT 1;\")\n"
+        out = "${out}    if rows.is_empty() || rows[0].len() < 2 { return .None }\n"
+        out = "${out}    .Some((rows[0][0].clone(), rows[0][1].clone()))\n"
+        out = "${out}}\n\n"
+        out = "${out}pub fn user_logout(db_path: str, auth_header: str) -> bool needs { std.sys.Process } {\n"
+        out = "${out}    let raw = auth_header.trim()\n"
+        out = "${out}    let tok = if raw.starts_with(\"Bearer \") { raw[7..raw.len()].trim().clone() } else { raw.clone() }\n"
+        out = "${out}    if tok.is_empty() { return false }\n"
+        out = "${out}    sqlite_exec(db_path, \"DELETE FROM sessions WHERE token = '$${rest_sql_escape(tok)}';\")\n"
+        out = "${out}}\n\n"
+        out = "${out}pub fn user_list_table(db_path: str) -> (Vec<str>, Vec<Vec<str>>) needs { std.sys.Process } {\n"
+        out = "${out}    let _ = user_store_init(db_path.clone())\n"
+        out = "${out}    sqlite_query_table(db_path, \"SELECT id, email, role, active, created_at FROM users ORDER BY id ASC;\")\n"
+        out = "${out}}\n\n"
+    }
+
+    if has_client {
+        out = "${out}pub fn rest_request(method: str, url: str, token: str, body: str) -> (i64, str) needs { std.sys.Process } {\n"
+        out = "${out}    let args: Vec<str> = [\"-sS\", \"-X\", method.clone(), \"-H\", \"Content-Type: application/json\"]\n"
+        out = "${out}    if !token.trim().is_empty() {\n"
+        out = "${out}        args.push(\"-H\")\n"
+        out = "${out}        args.push(\"Authorization: Bearer $${token.trim()}\")\n"
+        out = "${out}    }\n"
+        out = "${out}    if !body.is_empty() {\n"
+        out = "${out}        args.push(\"-d\")\n"
+        out = "${out}        args.push(body.clone())\n"
+        out = "${out}    }\n"
+        out = "${out}    args.push(\"-w\")\n"
+        out = "${out}    args.push(\"\\n%{http_code}\")\n"
+        out = "${out}    args.push(url.clone())\n"
+        out = "${out}    let cmd = std.sys.Command {\n"
+        out = "${out}        program: \"/usr/bin/curl\",\n"
+        out = "${out}        args: args,\n"
+        out = "${out}        cwd: \".\",\n"
+        out = "${out}        stdout: std.sys.Stream.Capture,\n"
+        out = "${out}        stderr: std.sys.Stream.MergeStdout,\n"
+        out = "${out}        timeout_ns: 15000000000u64,\n"
+        out = "${out}    }\n"
+        out = "${out}    try {\n"
+        out = "${out}        let res = std.sys.Process.run_status(cmd)?\n"
+        out = "${out}        let lines: Vec<str> = []\n"
+        out = "${out}        for l in res.stdout.lines() { lines.push(l.clone()) }\n"
+        out = "${out}        if lines.is_empty() { return (0, \"\") }\n"
+        out = "${out}        let code = try { std.text.parse_i64(lines[lines.len() - 1].trim())? } catch { _ => 0 }\n"
+        out = "${out}        let payload = \"\"\n"
+        out = "${out}        let i: u64 = 0\n"
+        out = "${out}        while i + 1 < lines.len() {\n"
+        out = "${out}            if i > 0 { payload = \"$${payload}\\n\" }\n"
+        out = "${out}            payload = \"$${payload}$${lines[i]}\"\n"
+        out = "${out}            i = i + 1\n"
+        out = "${out}        }\n"
+        out = "${out}        (code, payload)\n"
+        out = "${out}    } catch { _ => (0, \"\") }\n"
+        out = "${out}}\n\n"
+        out = "${out}pub fn rest_login(mut svc: TService, email: str, password: str) -> bool needs { std.sys.Process } {\n"
+        out = "${out}    let base = svc.target.trim()\n"
+        out = "${out}    let body = \"{\\\"email\\\":\\\"$${rest_json_escape(email)}\\\",\\\"password\\\":\\\"$${rest_json_escape(password)}\\\"}\"\n"
+        out = "${out}    let (code, resp) = rest_request(\"POST\", \"$${base}/auth/login\", \"\", body)\n"
+        out = "${out}    if code >= 200 && code < 300 {\n"
+        out = "${out}        let tok = rest_extract_json_str(resp, \"token\")\n"
+        out = "${out}        if !tok.is_empty() { svc.token = tok; return true }\n"
+        out = "${out}    }\n"
+        out = "${out}    svc.last_error = \"Login failed (HTTP $${code})\"\n"
+        out = "${out}    false\n"
+        out = "${out}}\n\n"
+    }
+
+    out
+}
+
+/// Emit `handle_http_request(mut app, method, path, auth_header, body) -> (i64, str)`
+/// covering `/health`, `/openapi.json`, `/auth/*` (when TUserStore/TAuthMiddleware exist),
+/// and every `TRestEndpoint` bound to a dataset or `TUserStore`.
+pub fn emit_rest_router_code(project: visual_blood_core.Project) -> str {
+    let has_users = project_has_nv_kind(project, "TUserStore") || project_has_nv_kind(project, "TAuthMiddleware")
+    let has_http = project_has_nv_kind(project, "THttpServer") || project_has_nv_kind(project, "TRestEndpoint") || has_users
+    if !has_http {
+        return ""
+    }
+
+    let app_name = escape_blood_str(if project.name.is_empty() { "VisualBloodAPI" } else { project.name.clone() })
+    let openapi_paths = "\\\"/health\\\":{\\\"get\\\":{\\\"summary\\\":\\\"Health check\\\"}}"
+    let auth_db_expr = "\"app.db\""
+    let route_branches = ""
+
+    for f in project.forms {
+        let fname = form_field_name(f.id)
+        for nv in f.non_visuals {
+            if nv.kind == "TUserStore" {
+                let conn_id = resolve_sqlite_conn_id(f.non_visuals.clone(), nv.target)
+                if !conn_id.is_empty() {
+                    auth_db_expr = "app.${fname}.${conn_id}.target.clone()"
+                } else if !nv.target.trim().is_empty() {
+                    auth_db_expr = "app.${fname}.${safe_ident(nv.id)}.target.clone()"
+                }
+            }
+        }
+    }
+
+    if has_users {
+        openapi_paths = "${openapi_paths},\\\"/auth/register\\\":{\\\"post\\\":{\\\"summary\\\":\\\"Register user\\\"}},\\\"/auth/login\\\":{\\\"post\\\":{\\\"summary\\\":\\\"Login and issue Bearer token\\\"}},\\\"/auth/me\\\":{\\\"get\\\":{\\\"summary\\\":\\\"Current authenticated user\\\"}},\\\"/auth/logout\\\":{\\\"post\\\":{\\\"summary\\\":\\\"Revoke Bearer token\\\"}}"
+    }
+
+    for f in project.forms {
+        let fname = form_field_name(f.id)
+        for nv in f.non_visuals {
+            if nv.kind != "TRestEndpoint" { continue }
+            let ep_path = escape_blood_str(if nv.path.trim().is_empty() { "/api/${safe_ident(nv.id)}" } else { nv.path.trim().clone() })
+            openapi_paths = "${openapi_paths},\\\"${ep_path}\\\":{\\\"get\\\":{\\\"summary\\\":\\\"${escape_blood_str(nv.id)} (${escape_blood_str(nv.auth)})\\\"}}"
+
+            let auth_guard = if nv.auth == "bearer" {
+                "        match user_verify_token(${auth_db_expr}, auth_header.clone()) { .Some(_) => (), .None => return (401, \"{\\\"error\\\":\\\"unauthorized\\\"}\") }\n"
+            } else if nv.auth == "role:admin" {
+                "        match user_verify_token(${auth_db_expr}, auth_header.clone()) { .Some((_, role)) => if role != \"admin\" { return (403, \"{\\\"error\\\":\\\"forbidden\\\"}\") }, .None => return (401, \"{\\\"error\\\":\\\"unauthorized\\\"}\") }\n"
+            } else {
+                ""
+            }
+
+            // Resolve bound dataset: TUserStore, TRedisConnection, TMongoConnection, or SQL TDataSource/TQuery
+            let target_kind = ""
+            let target_id = safe_ident(nv.target)
+            match find_nv_by_id(f.non_visuals.clone(), nv.target) {
+                .Some(tnv) => target_kind = tnv.kind.clone(),
+                .None => (),
+            }
+
+            if target_kind == "TUserStore" {
+                route_branches = "${route_branches}    if path == \"${ep_path}\" && method == \"GET\" {\n${auth_guard}        let (cols, rows) = user_list_table(${auth_db_expr})\n        return (200, rest_table_to_json(cols, rows))\n    }\n"
+            } else if target_kind == "TRedisConnection" {
+                let db_inc = if project_needs_obs_runtime(project) { "        metric_inc(mut app, \"db_queries_total\", 1, \"{\\\"store\\\":\\\"redis\\\"}\")\n" } else { "" }
+                route_branches = "${route_branches}    if path == \"${ep_path}\" && method == \"GET\" {\n${auth_guard}${db_inc}        let (cols, rows) = redis_list_table(app.${fname}.${target_id}.target.clone())\n        return (200, rest_table_to_json(cols, rows))\n    }\n"
+                route_branches = "${route_branches}    if path == \"${ep_path}\" && method == \"POST\" {\n${auth_guard}${db_inc}        let rk = rest_extract_json_str(body.clone(), \"key\")\n        let rv = rest_extract_json_str(body.clone(), \"value\")\n        if rk.is_empty() { return (400, \"{\\\"error\\\":\\\"key required\\\"}\") }\n        let ok = redis_set(app.${fname}.${target_id}.target.clone(), rk.clone(), rv.clone())\n        return if ok { (201, \"{\\\"ok\\\":true,\\\"key\\\":\\\"$${rest_json_escape(rk)}\\\"}\") } else { (500, \"{\\\"error\\\":\\\"redis set failed\\\"}\") }\n    }\n"
+            } else if target_kind == "TMongoConnection" {
+                let coll = escape_blood_str(if !nv.query.trim().is_empty() { nv.query.trim().clone() } else { "events" })
+                let db_inc = if project_needs_obs_runtime(project) { "        metric_inc(mut app, \"db_queries_total\", 1, \"{\\\"store\\\":\\\"mongo\\\"}\")\n" } else { "" }
+                route_branches = "${route_branches}    if path == \"${ep_path}\" && method == \"GET\" {\n${auth_guard}${db_inc}        let (cols, rows) = mongo_find_table(app.${fname}.${target_id}.target.clone(), \"${coll}\", \"{}\")\n        return (200, rest_table_to_json(cols, rows))\n    }\n"
+                route_branches = "${route_branches}    if path == \"${ep_path}\" && method == \"POST\" {\n${auth_guard}${db_inc}        if body.trim().is_empty() { return (400, \"{\\\"error\\\":\\\"json document body required\\\"}\") }\n        let ok = mongo_insert_doc(app.${fname}.${target_id}.target.clone(), \"${coll}\", body.clone())\n        return if ok { (201, \"{\\\"ok\\\":true,\\\"collection\\\":\\\"${coll}\\\"}\") } else { (500, \"{\\\"error\\\":\\\"mongo insert failed\\\"}\") }\n    }\n"
+            } else {
+                let (conn_id, conn_kind) = resolve_sql_conn_with_kind(f.non_visuals.clone(), nv.target)
+                let q_fn = match conn_kind {
+                    "TPostgresConnection" => "pg_query_table",
+                    "TMysqlConnection" => "mysql_query_table",
+                    _ => "sqlite_query_table",
+                }
+                let sql_expr = if !nv.query.trim().is_empty() {
+                    "app.${fname}.${safe_ident(nv.id)}.query.clone()"
+                } else {
+                    match find_nv_by_id(f.non_visuals.clone(), nv.target) {
+                        .Some(tnv) => {
+                            if tnv.kind == "TQuery" {
+                                "app.${fname}.${safe_ident(tnv.id)}.query.clone()"
+                            } else {
+                                match find_nv_by_id(f.non_visuals.clone(), tnv.target) {
+                                    .Some(qnv) => "app.${fname}.${safe_ident(qnv.id)}.query.clone()",
+                                    .None => "app.${fname}.${safe_ident(tnv.id)}.query.clone()",
+                                }
+                            }
+                        },
+                        .None => "\"SELECT 1 AS ok\"",
+                    }
+                }
+                let db_expr = if !conn_id.is_empty() { "app.${fname}.${conn_id}.target.clone()" } else { "\"app.db\"" }
+                let db_inc = if project_needs_obs_runtime(project) { "        metric_inc(mut app, \"db_queries_total\", 1, \"{\\\"store\\\":\\\"sql\\\"}\")\n" } else { "" }
+                route_branches = "${route_branches}    if path == \"${ep_path}\" && method == \"GET\" {\n${auth_guard}${db_inc}        let (cols, rows) = ${q_fn}(${db_expr}, ${sql_expr})\n        return (200, rest_table_to_json(cols, rows))\n    }\n"
+            }
+        }
+    }
+
+    let has_obs = project_needs_obs_runtime(project)
+    let auto_http_obs = has_obs && project.options.obs_trace_http
+    let http_needs = if has_obs {
+        "std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process"
+    } else {
+        "std.sys.Process"
+    }
+    let obs_start = if auto_http_obs {
+        "    let _ = obs_start_span(mut app, \"http\")\n    metric_inc(mut app, \"http_requests_total\", 1, \"{}\")\n    log_info(mut app, \"http\", \"$${method} $${path}\", \"{}\")\n    obs_emit_span(mut app, \"$${method} $${path}\", \"http\", \"ok\", \"{}\")\n"
+    } else {
+        ""
+    }
+    let metrics_route = if has_obs {
+        "    if path == \"/metrics\" && method == \"GET\" {\n        return (200, obs_render_prometheus_metrics(app))\n    }\n"
+    } else {
+        ""
+    }
+    let out = "pub fn handle_http_request(mut app: App, method: str, path: str, auth_header: str, body: str) -> (i64, str) needs { ${http_needs} } {\n"
+    out = "${out}${obs_start}"
+    out = "${out}    if path == \"/health\" && method == \"GET\" {\n"
+    out = "${out}        return (200, \"{\\\"ok\\\":true,\\\"app\\\":\\\"${app_name}\\\"}\")\n"
+    out = "${out}    }\n"
+    out = "${out}${metrics_route}"
+    out = "${out}    if path == \"/openapi.json\" && method == \"GET\" {\n"
+    out = "${out}        return (200, \"{\\\"openapi\\\":\\\"3.0.3\\\",\\\"info\\\":{\\\"title\\\":\\\"${app_name}\\\",\\\"version\\\":\\\"0.1.0\\\"},\\\"paths\\\":{${openapi_paths}}}\")\n"
+    out = "${out}    }\n"
+    if has_users {
+        let login_inc = if has_obs { "                metric_inc(mut app, \"auth_logins_total\", 1, \"{}\")\n" } else { "" }
+        out = "${out}    if path == \"/auth/register\" && method == \"POST\" {\n"
+        out = "${out}        let email = rest_extract_json_str(body.clone(), \"email\")\n"
+        out = "${out}        let pass = rest_extract_json_str(body.clone(), \"password\")\n"
+        out = "${out}        let role = rest_extract_json_str(body.clone(), \"role\")\n"
+        out = "${out}        if email.is_empty() || pass.is_empty() { return (400, \"{\\\"error\\\":\\\"email and password required\\\"}\") }\n"
+        out = "${out}        let ok = user_create(${auth_db_expr}, email.clone(), pass, role)\n"
+        out = "${out}        return if ok { (201, \"{\\\"ok\\\":true,\\\"email\\\":\\\"$${rest_json_escape(email)}\\\"}\") } else { (409, \"{\\\"error\\\":\\\"user exists or db error\\\"}\") }\n"
+        out = "${out}    }\n"
+        out = "${out}    if path == \"/auth/login\" && method == \"POST\" {\n"
+        out = "${out}        let email = rest_extract_json_str(body.clone(), \"email\")\n"
+        out = "${out}        let pass = rest_extract_json_str(body.clone(), \"password\")\n"
+        out = "${out}        match user_verify_login(${auth_db_expr}, email.clone(), pass) {\n"
+        out = "${out}            .Some(tok) => {\n${login_inc}                return (200, \"{\\\"ok\\\":true,\\\"token\\\":\\\"$${rest_json_escape(tok)}\\\"}\")\n            },\n"
+        out = "${out}            .None => return (401, \"{\\\"error\\\":\\\"invalid credentials\\\"}\"),\n"
+        out = "${out}        }\n"
+        out = "${out}    }\n"
+        out = "${out}    if path == \"/auth/me\" && method == \"GET\" {\n"
+        out = "${out}        match user_verify_token(${auth_db_expr}, auth_header.clone()) {\n"
+        out = "${out}            .Some((email, role)) => return (200, \"{\\\"email\\\":\\\"$${rest_json_escape(email)}\\\",\\\"role\\\":\\\"$${rest_json_escape(role)}\\\"}\"),\n"
+        out = "${out}            .None => return (401, \"{\\\"error\\\":\\\"unauthorized\\\"}\"),\n"
+        out = "${out}        }\n"
+        out = "${out}    }\n"
+        out = "${out}    if path == \"/auth/logout\" && method == \"POST\" {\n"
+        out = "${out}        let _ = user_logout(${auth_db_expr}, auth_header.clone())\n"
+        out = "${out}        return (200, \"{\\\"ok\\\":true}\")\n"
+        out = "${out}    }\n"
+    }
+    out = "${out}${route_branches}"
+    out = "${out}    (404, \"{\\\"error\\\":\\\"not found\\\",\\\"path\\\":\\\"$${rest_json_escape(path)}\\\"}\")\n"
+    out = "${out}}\n\n"
+    out
+}
+
+/// Emit a standalone, zero-BloodSwiftKit headless CLI REST Server `main.blood`
+/// sharing the exact same `App`, `TService`, `TUserStore`, `TRestEndpoint`, and `handle_http_request`.
+pub fn emit_cli_server_main(unit_ns: str, project: visual_blood_core.Project) -> str {
+    let app_name = escape_blood_str(if project.name.is_empty() { "VisualBloodServer" } else { project.name.clone() })
+    let form_structs = ""
+    let app_fields = ""
+    let app_inits = ""
+    let default_host = "127.0.0.1"
+    let default_port: i64 = 8080
+
+    let seen_forms: Vec<str> = []
+    for f in project.forms {
+        let ftype = form_struct_name(f.id)
+        let fname = form_field_name(f.id)
+        let dup_f = false
+        for sf in seen_forms { if sf == fname { dup_f = true } }
+        if dup_f { continue }
+        seen_forms.push(fname.clone())
+
+        let nv_fields = ""
+        let nv_inits = ""
+        let seen_nv: Vec<str> = []
+        for nv in f.non_visuals {
+            let nvid = safe_ident(nv.id)
+            let dup_nv = false
+            for snv in seen_nv { if snv == nvid { dup_nv = true } }
+            if dup_nv { continue }
+            seen_nv.push(nvid.clone())
+            if nv.kind == "THttpServer" {
+                if !nv.target.trim().is_empty() { default_host = escape_blood_str(nv.target.trim().clone()) }
+                if nv.port > 0 { default_port = nv.port }
+            }
+            let nv_en = if nv.enabled { "true" } else { "false" }
+            nv_fields = "${nv_fields}    pub ${nvid}: TService\n"
+            nv_inits = "${nv_inits}                ${nvid}: TService { id: \"${escape_blood_str(nv.id)}\", kind: \"${escape_blood_str(nv.kind)}\", target: \"${escape_blood_str(nv.target)}\", query: \"${escape_blood_str(nv.query)}\", path: \"${escape_blood_str(nv.path)}\", methods: \"${escape_blood_str(nv.methods)}\", auth: \"${escape_blood_str(nv.auth)}\", transport: \"${escape_blood_str(nv.transport)}\", port: ${nv.port}, level: \"${escape_blood_str(nv.level)}\", sink: \"${escape_blood_str(nv.sink)}\", token: \"\", enabled: ${nv_en}, last_error: \"\" },\n"
+        }
+        form_structs = "${form_structs}pub struct ${ftype} {\n    pub title: str\n    pub status: str\n${nv_fields}}\n\n"
+        app_fields = "${app_fields}    pub ${fname}: ${ftype}\n"
+        app_inits = "${app_inits}            ${fname}: ${ftype} {\n                title: \"${escape_blood_str(f.title)}\",\n                status: \"Ready\",\n${nv_inits}            },\n"
+    }
+
+    let has_obs = project_needs_obs_runtime(project)
+    let out = "namespace ${unit_ns}\n\n"
+    out = "${out}// Headless Pure-Blood CLI REST Server (zero BloodSwiftKit dependency)\n\n"
+    out = "${out}pub struct TService { pub id: str, pub kind: str, pub target: str, pub query: str, pub path: str = \"\", pub methods: str = \"GET\", pub auth: str = \"public\", pub transport: str = \"stdio\", pub port: i64 = 0, pub level: str = \"info\", pub sink: str = \"file\", pub token: str = \"\", pub enabled: bool = true, pub last_error: str = \"\" }\n\n"
+    out = "${out}pub fn sqlite_query_table(db_path: str, sql: str) -> (Vec<str>, Vec<Vec<str>>) needs { std.sys.Process } {\n"
+    out = "${out}    let cmd = std.sys.Command { program: \"/usr/bin/sqlite3\", args: [\"-header\", \"-separator\", \"\\t\", db_path.clone(), sql.clone()], cwd: \".\", stdout: std.sys.Stream.Capture, stderr: std.sys.Stream.MergeStdout, timeout_ns: 15000000000u64 }\n"
+    out = "${out}    let cols: Vec<str> = []\n    let rows: Vec<Vec<str>> = []\n"
+    out = "${out}    try {\n        let res = std.sys.Process.run_status(cmd)?\n        let is_header = true\n        for line in res.stdout.lines() {\n            if line.trim().is_empty() { continue }\n            let parts: Vec<str> = []\n            for cell in line.split(\"\\t\") { parts.push(cell.clone()) }\n            if is_header { cols = parts; is_header = false } else { rows.push(parts) }\n        }\n    } catch { _ => () }\n    (cols, rows)\n}\n\n"
+    out = "${out}pub fn sqlite_exec(db_path: str, sql: str) -> bool needs { std.sys.Process } {\n"
+    out = "${out}    let cmd = std.sys.Command { program: \"/usr/bin/sqlite3\", args: [db_path.clone(), sql.clone()], cwd: \".\", stdout: std.sys.Stream.Capture, stderr: std.sys.Stream.MergeStdout, timeout_ns: 15000000000u64 }\n"
+    out = "${out}    try { let res = std.sys.Process.run_status(cmd)?; match res.status { .Code { code } => code == 0, _ => false } } catch { _ => false }\n}\n\n"
+    out = "${out}${emit_extra_db_helpers(project)}"
+    out = "${out}${emit_component_runtime_helpers(project)}"
+    out = "${out}${emit_rest_runtime_helpers(project)}"
+    out = "${out}${emit_obs_runtime_helpers(project)}"
+    out = "${out}${form_structs}"
+    let obs_field = if has_obs { "    pub obs: ObsContext = ObsContext {}\n" } else { "" }
+    out = "${out}pub struct App {\n    pub running: bool = true\n${obs_field}${app_fields}}\n\n"
+    out = "${out}${emit_rest_router_code(project)}"
+    out = "${out}pub fn new_app() -> App {\n    App {\n        running: true,\n${app_inits}    }\n}\n\n"
+    out = "${out}pub fn parse_http_request(raw: str) -> (str, str, str, str) {\n"
+    out = "${out}    let method = \"GET\"\n"
+    out = "${out}    let path = \"/\"\n"
+    out = "${out}    let auth_hdr = \"\"\n"
+    out = "${out}    let body = \"\"\n"
+    out = "${out}    let split_body = raw.split(\"\\r\\n\\r\\n\")\n"
+    out = "${out}    let head = if split_body.len() > 0 { split_body[0].clone() } else { raw.clone() }\n"
+    out = "${out}    if split_body.len() > 1 { body = split_body[1].clone() }\n"
+    out = "${out}    let first = true\n"
+    out = "${out}    for line in head.lines() {\n"
+    out = "${out}        let t = line.trim()\n"
+    out = "${out}        if first {\n"
+    out = "${out}            let parts = t.split(\" \")\n"
+    out = "${out}            if parts.len() >= 2 { method = parts[0].trim().clone(); path = parts[1].trim().clone() }\n"
+    out = "${out}            first = false\n"
+    out = "${out}        } else if t.starts_with(\"Authorization:\") || t.starts_with(\"authorization:\") {\n"
+    out = "${out}            auth_hdr = t[14..t.len()].trim().clone()\n"
+    out = "${out}        }\n"
+    out = "${out}    }\n"
+    out = "${out}    (method, path, auth_hdr, body)\n"
+    out = "${out}}\n\n"
+    out = "${out}pub fn http_status_text(code: i64) -> str {\n"
+    out = "${out}    match code {\n"
+    out = "${out}        200 => \"OK\",\n"
+    out = "${out}        201 => \"Created\",\n"
+    out = "${out}        400 => \"Bad Request\",\n"
+    out = "${out}        401 => \"Unauthorized\",\n"
+    out = "${out}        403 => \"Forbidden\",\n"
+    out = "${out}        404 => \"Not Found\",\n"
+    out = "${out}        409 => \"Conflict\",\n"
+    out = "${out}        _ => \"Internal Server Error\",\n"
+    out = "${out}    }\n"
+    out = "${out}}\n\n"
+    out = "${out}fn parse_content_length(raw: str) -> i64 {\n"
+    out = "${out}    let head = raw.split(\"\\r\\n\\r\\n\")[0].clone()\n"
+    out = "${out}    for line in head.lines() {\n"
+    out = "${out}        let t = line.trim()\n"
+    out = "${out}        if t.starts_with(\"Content-Length:\") || t.starts_with(\"content-length:\") {\n"
+    out = "${out}            return try { std.text.parse_i64(t[15..t.len()].trim())? } catch { _ => 0 }\n"
+    out = "${out}        }\n"
+    out = "${out}    }\n"
+    out = "${out}    0\n"
+    out = "${out}}\n\n"
+    let obs_dur_start = if has_obs { "        let req_t0 = std.sys.Clock.now()\n" } else { "" }
+    let obs_dur_end = if has_obs {
+        "        let req_t1 = std.sys.Clock.now()\n        let dur_ms = if req_t1 >= req_t0 { ((req_t1 - req_t0) / 1000000u64).to_i64() } else { 0 }\n        obs_record_http_duration(mut app, dur_ms)\n        if code >= 400 { metric_inc(mut app, \"http_errors_total\", 1, \"{}\") }\n"
+    } else {
+        ""
+    }
+    out = "${out}pub fn serve_http_forever(mut app: App, port: u16) -> u8 needs { std.sys.Net, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } {\n"
+    out = "${out}    let listener = try {\n"
+    out = "${out}        std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions { reuse_port: true, backlog: 64 })?\n"
+    out = "${out}    } catch {\n"
+    out = "${out}        err => {\n"
+    out = "${out}            std.sys.Stdio.eprintln(\"Failed to bind 127.0.0.1:$${port}: $${std.text.show(err)}\")\n"
+    out = "${out}            return 1u8\n"
+    out = "${out}        },\n"
+    out = "${out}    }\n"
+    out = "${out}    defer { std.sys.Net.close_quiet(move listener) }\n"
+    out = "${out}    std.sys.Stdio.write_out(\"${app_name} listening on http://127.0.0.1:$${port}\\n\") ?? ()\n"
+    out = "${out}    while app.running {\n"
+    out = "${out}        let conn = try { std.sys.Net.accept(listener)? } catch { _ => continue }\n"
+    out = "${out}${obs_dur_start}"
+    out = "${out}        let rx = std.bytes.Bytes.new()\n"
+    out = "${out}        let _ = try { std.sys.Net.recv(conn, mut rx)? } catch { _ => 0u64 }\n"
+    out = "${out}        let raw = try { rx.to_str()? } catch { _ => \"\" }\n"
+    out = "${out}        let need_len = parse_content_length(raw.clone())\n"
+    out = "${out}        if need_len > 0 {\n"
+    out = "${out}            let sp = raw.split(\"\\r\\n\\r\\n\")\n"
+    out = "${out}            let have_body: i64 = if sp.len() > 1 { sp[1].len().to_i64() } else { 0 }\n"
+    out = "${out}            if have_body < need_len {\n"
+    out = "${out}                let rx2 = std.bytes.Bytes.new()\n"
+    out = "${out}                let n2 = try { std.sys.Net.recv(conn, mut rx2)? } catch { _ => 0u64 }\n"
+    out = "${out}                if n2 > 0 { let more = try { rx2.to_str()? } catch { _ => \"\" }; raw = \"$${raw}$${more}\" }\n"
+    out = "${out}            }\n"
+    out = "${out}        }\n"
+    out = "${out}        let (method, path, auth_hdr, body) = parse_http_request(raw)\n"
+    out = "${out}        let (code, resp_body) = handle_http_request(mut app, method, path.clone(), auth_hdr, body)\n"
+    out = "${out}${obs_dur_end}"
+    out = "${out}        let ct = if path == \"/metrics\" { \"text/plain; version=0.0.4\" } else { \"application/json\" }\n"
+    out = "${out}        let resp = \"HTTP/1.1 $${code} $${http_status_text(code)}\\r\\nContent-Type: $${ct}\\r\\nAccess-Control-Allow-Origin: *\\r\\nContent-Length: $${resp_body.len()}\\r\\nConnection: close\\r\\n\\r\\n$${resp_body}\"\n"
+    out = "${out}        let _ = try { std.sys.Net.send(conn, std.bytes.of_str(resp))? } catch { _ => () }\n"
+    out = "${out}        std.sys.Net.close_quiet(move conn)\n"
+    out = "${out}    }\n"
+    out = "${out}    0u8\n"
+    out = "${out}}\n\n"
+    out = "${out}pub fn main() -> u8 {\n"
+    out = "${out}    provide { std.sys.Host } {\n"
+    out = "${out}        let args = std.os.args()\n"
+    out = "${out}        let app = new_app()\n"
+    out = "${out}        if args.len() >= 1 && args[0] == \"--serve\" {\n"
+    out = "${out}            let p: u16 = if args.len() >= 2 { try { std.text.parse_i64(args[1].trim())?.to_u16() } catch { _ => ${default_port}u16 } } else { ${default_port}u16 }\n"
+    out = "${out}            return serve_http_forever(mut app, p)\n"
+    out = "${out}        }\n"
+    out = "${out}        if args.len() >= 1 && args[0] == \"--openapi\" {\n"
+    out = "${out}            let (_, body) = handle_http_request(mut app, \"GET\", \"/openapi.json\", \"\", \"\")\n"
+    out = "${out}            std.sys.Stdio.write_out(\"$${body}\\n\") ?? ()\n"
+    out = "${out}            return 0\n"
+    out = "${out}        }\n"
+    out = "${out}        if args.len() >= 3 && args[0] == \"--request\" {\n"
+    out = "${out}            let body = if args.len() >= 4 { args[3].clone() } else { \"\" }\n"
+    out = "${out}            let auth = if args.len() >= 5 { args[4].clone() } else { \"\" }\n"
+    out = "${out}            let (code, resp) = handle_http_request(mut app, args[1].clone(), args[2].clone(), auth, body)\n"
+    out = "${out}            std.sys.Stdio.write_out(\"$${code} $${resp}\\n\") ?? ()\n"
+    out = "${out}            return if code >= 200 && code < 400 { 0u8 } else { 1u8 }\n"
+    out = "${out}        }\n"
+    out = "${out}        let (_, health) = handle_http_request(mut app, \"GET\", \"/health\", \"\", \"\")\n"
+    out = "${out}        std.sys.Stdio.write_out(\"${app_name} CLI Server (${default_host}:${default_port}) -> $${health}\\n\") ?? ()\n"
+    out = "${out}        0u8\n"
+    out = "${out}    }\n"
+    out = "${out}}\n"
+    out
+}
+
+/// Compile a headless, zero-BloodSwiftKit CLI REST Server binary (`dist/<slug>-server`).
+pub fn build_cli_server_bundle(s: IdeState, force_release: bool) -> BuildResult needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let opts = s.project.options
+    let base_ns = project_unit_ns(s.project)
+    let unit_ns = "${base_ns}_server"
+    let eff_name = if !opts.app_name.trim().is_empty() { opts.app_name.trim().clone() } else if !s.project.name.trim().is_empty() { s.project.name.trim().clone() } else { "app" }
+    let slug = visual_blood_core.slugify_project(eff_name)
+    let proj_dir = dir_of_path(s.project_path)
+    let out_dir = if !proj_dir.is_empty() && proj_dir != "." { "${proj_dir}/dist" } else { "/tmp/visual-blood-builds/${unit_ns}/dist" }
+    let binary_path = "${out_dir}/${slug}-server"
+    let root = "/tmp/visual-blood-builds/${unit_ns}"
+    let src_dir = "${root}/src"
+    let source_path = "${src_dir}/main.blood"
+    let log = "[server] Staging headless CLI REST server ${unit_ns} -> ${binary_path}\n"
+
+    try {
+        std.sys.Fs.make_dir_all(src_dir)?
+        std.sys.Fs.make_dir_all(out_dir)?
+    } catch {
+        err => return BuildResult { ok: false, app_path: binary_path.clone(), binary_path: binary_path, source_path: source_path, unit_name: unit_ns, log: "${log}[server] ERROR mkdir: ${std.text.show(err)}\n" },
+    }
+
+    let eff_caps = visual_blood_core.emit_package_blood_caps(s.project, [".Fs", ".Clock", ".Stdio", ".Env", ".Process", ".Net"])
+    let extra_deps = visual_blood_core.emit_package_blood_deps(s.project)
+    let deps_block = if extra_deps.is_empty() { "[]" } else { "[\n${extra_deps}    ]" }
+    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    test_caps: ${eff_caps}\n    deps: ${deps_block}\n}\n"
+    let main_src = emit_cli_server_main(unit_ns, s.project)
+    try {
+        std.sys.write_text("${root}/package.blood", pkg_manifest)?
+        std.sys.write_text(source_path, main_src)?
+    } catch {
+        err => return BuildResult { ok: false, app_path: binary_path.clone(), binary_path: binary_path, source_path: source_path, unit_name: unit_ns, log: "${log}[server] ERROR write: ${std.text.show(err)}\n" },
+    }
+
+    let blood_bin = find_blood_bin()
+    if !extra_deps.is_empty() {
+        let (lock_ok, lock_out) = run_step(blood_bin, ["pkg", "lock"], root)
+        log = "${log}${lock_out}"
+        if !lock_ok {
+            return BuildResult { ok: false, app_path: binary_path.clone(), binary_path: binary_path, source_path: source_path, unit_name: unit_ns, log: "${log}[server] blood pkg lock failed\n" }
+        }
+    }
+    let build_args: Vec<str> = ["build", "${unit_ns}.main", "-o", binary_path.clone()]
+    if force_release {
+        build_args.push("--release")
+        build_args.push("--opt")
+        build_args.push("2")
+        build_args.push("--lto")
+        build_args.push("thin")
+    }
+    let (ok, build_out) = run_step(blood_bin, build_args, root)
+    log = "${log}${build_out}"
+    if !ok {
+        return BuildResult { ok: false, app_path: binary_path.clone(), binary_path: binary_path, source_path: source_path, unit_name: unit_ns, log: "${log}[server] Compilation failed\n" }
+    }
+    let _ = run_step("/usr/bin/codesign", ["--force", "--sign", "-", binary_path.clone()], root)
+    log = "${log}[server] Built & signed headless CLI server: ${binary_path}\n"
+    BuildResult { ok: true, app_path: binary_path.clone(), binary_path: binary_path, source_path: source_path, unit_name: unit_ns, log: log }
+}

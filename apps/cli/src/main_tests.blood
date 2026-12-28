@@ -1,10 +1,14 @@
 namespace visual_blood_cli
 
-test "mcp server adds component and persists vbf json" {
-    provide { std.sys.MemFs } {
+test "mcp server adds component, lists screenshot tools, and persists vbf json" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess } {
         let path = "app.vbf.json"
         let init_resp = handle_mcp_line(path, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}")
         assert init_resp.contains("visual-blood-mcp")
+
+        let tools_resp = handle_mcp_line(path, "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/list\"}")
+        assert tools_resp.contains("vb_list_running_apps")
+        assert tools_resp.contains("vb_screenshot")
 
         let add_resp = handle_mcp_line(path, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"vb_add_component\",\"arguments\":{\"id\":\"btn_ai\",\"kind\":\"TButton\",\"label\":\"AI Boek\",\"x\":610,\"y\":55}}}")
         assert add_resp.contains("Added TButton 'btn_ai'")
@@ -12,5 +16,89 @@ test "mcp server adds component and persists vbf json" {
         let get_resp = handle_mcp_line(path, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"vb_get_project\"}}")
         assert get_resp.contains("btn_ai")
         assert get_resp.contains("AI Boek")
+    }
+}
+
+
+test "mcp server exposes and serves build and debug output tools with stream filtering" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess } {
+        let path = "app.vbf.json"
+        let tools_resp = handle_mcp_line(path, "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/list\"}")
+        assert tools_resp.contains("vb_get_build_output")
+        assert tools_resp.contains("vb_get_debug_output")
+        assert tools_resp.contains("vb_build_app")
+        assert tools_resp.contains("vb_debug_command")
+        assert tools_resp.contains("vb_run_tests")
+        assert dispatch(["--help"]).contains("test-app")
+
+        std.sys.Fs.make_dir_all("/tmp/bsk-apps")?
+        let snap = visual_blood_core.AppOutputSnapshot {
+            app_slug: "visual-blood",
+            project_name: "Project1",
+            project_path: "app.vbf.json",
+            active_form: "Form1",
+            unit_name: "Form1_unit",
+            app_path: "/tmp/visual-blood-builds/Form1_unit/Project1.app",
+            binary_path: "/tmp/visual-blood-builds/Form1_unit/Project1.app/Contents/MacOS/Form",
+            source_path: "/tmp/visual-blood-builds/Form1_unit/src/handlers.blood",
+            debug_state: "paused",
+            status: "Paused at line 12",
+            active_debug_line: 12,
+            breakpoints: [12, 24],
+            build_ok: true,
+            build_log: "[build] Staging Form1_unit\n[build] Built & signed app\n",
+            console_log: "[build] Staging Form1_unit\n[run] Launched pid=99\n[lldb-dap] Stopped (thread 1)\n[lldb-dap] Frame at line 12\n",
+            updated_seq: 3,
+        }
+        std.sys.write_text("/tmp/bsk-apps/visual-blood.output.json", std.json.encode(snap))?
+
+        let build_resp = handle_mcp_line(path, "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"tools/call\",\"params\":{\"name\":\"vb_get_build_output\",\"arguments\":{\"app\":\"visual-blood\",\"tail_lines\":10}}}")
+        assert build_resp.contains("Form1_unit")
+        assert build_resp.contains("Built & signed app")
+        assert build_resp.contains("build_ok")
+
+        let debug_resp = handle_mcp_line(path, "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"tools/call\",\"params\":{\"name\":\"vb_get_debug_output\",\"arguments\":{\"app\":\"visual-blood\",\"stream\":\"debug\",\"tail_lines\":1}}}")
+        assert debug_resp.contains("paused")
+        assert debug_resp.contains("Frame at line 12")
+        assert debug_resp.contains("active_debug_line")
+        assert debug_resp.contains("truncated")
+    }
+}
+
+test "MCP tools cover service CRUD, registry, forms, project options, logs, and debug inspection" {
+    provide { std.sys.Host } {
+        let path = "/tmp/vb-mcp-phase3-test.vbf.json"
+        let tools_resp = handle_mcp_line(path, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}")
+        assert tools_resp.contains("vb_list_registry")
+        assert tools_resp.contains("vb_add_service")
+        assert tools_resp.contains("vb_set_service_property")
+        assert tools_resp.contains("vb_delete_service")
+        assert tools_resp.contains("vb_add_form")
+        assert tools_resp.contains("vb_set_project_options")
+        assert tools_resp.contains("vb_list_projects")
+        assert tools_resp.contains("vb_get_generated_code")
+        assert tools_resp.contains("vb_get_metrics")
+        assert tools_resp.contains("vb_get_logs")
+        assert tools_resp.contains("vb_debug_stack")
+        assert tools_resp.contains("vb_debug_vars")
+        assert tools_resp.contains("vb_debug_eval")
+        assert tools_resp.contains("run_server")
+
+        let reg_resp = handle_mcp_line(path, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"vb_list_registry\",\"arguments\":{}}}")
+        assert reg_resp.contains("TPdfDocument")
+        assert reg_resp.contains("TAwsS3")
+        assert reg_resp.contains("TMongoConnection")
+
+        let add_svc = handle_mcp_line(path, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"vb_add_service\",\"arguments\":{\"id\":\"pg_test\",\"kind\":\"TPostgresConnection\",\"target\":\"docker://vb-postgres/vb/appdb\"}}}")
+        assert add_svc.contains("Added service TPostgresConnection")
+        let set_svc = handle_mcp_line(path, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"vb_set_service_property\",\"arguments\":{\"id\":\"pg_test\",\"prop\":\"port\",\"value\":\"5432\"}}}")
+        assert set_svc.contains("pg_test.port")
+        let add_f = handle_mcp_line(path, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"vb_add_form\",\"arguments\":{\"form_id\":\"SubForm\",\"title\":\"Details\"}}}")
+        assert add_f.contains("SubForm")
+        let set_opt = handle_mcp_line(path, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"vb_set_project_options\",\"arguments\":{\"prop\":\"obs_service_name\",\"value\":\"demo-svc\"}}}")
+        assert set_opt.contains("demo-svc")
+        let del_svc = handle_mcp_line(path, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"vb_delete_service\",\"arguments\":{\"id\":\"pg_test\"}}}")
+        assert del_svc.contains("Deleted service")
+        try { std.sys.Fs.remove(path)? } catch { _ => () }
     }
 }

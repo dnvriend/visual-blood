@@ -43,4 +43,13 @@ if [[ "$INCLUDE_GUI" == "yes" ]]; then
     APP_DIR="dist/${APP_NAME}.app"
     codesign --verify --strict "$APP_DIR"
     verify_binary "${APP_DIR}/Contents/MacOS/${CLI_BIN}" "$MAX_GUI_BYTES" "GUI (${APP_DIR})"
+    FAT_LIB="dist/libvisual_blood_fat.a"
+    APP_FAT_LIB="${APP_DIR}/Contents/Resources/libvisual_blood_fat.a"
+    if [[ ! -f "$FAT_LIB" || ! -f "$APP_FAT_LIB" ]]; then
+        echo "FAIL: missing fat static driver archive (${FAT_LIB} / ${APP_FAT_LIB})" >&2
+        exit 1
+    fi
+    FAT_BYTES="$(stat -f%z "$FAT_LIB")"
+    FAT_OBJS="$(ar -t "$FAT_LIB" | wc -l | tr -d ' ')"
+    echo "OK: Fat static driver lib (${FAT_LIB}, ${FAT_BYTES} B, ${FAT_OBJS} static object members, bundled in ${APP_DIR})"
 fi

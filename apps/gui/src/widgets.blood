@@ -1,0 +1,715 @@
+namespace visual_blood_gui
+
+// Pure-Blood Custom IDE Widgets (Blood RAD Workbench on BloodSwiftKit)
+
+pub fn kind_symbol(kind: str) -> str {
+    match kind {
+        "TCheckBox" => "checkmark.square",
+        "TMemo" => "text.alignleft",
+        "TComboBox" => "rectangle.and.pencil.and.ellipsis",
+        "TPopUpButton" => "chevron.up.chevron.down",
+        "TListBox" => "list.bullet",
+        "TRadioGroup" => "circle.inset.filled",
+        "TSegmentedControl" => "rectangle.split.3x1",
+        "TSlider" => "slider.horizontal.3",
+        "TStepper" => "plusminus",
+        "TDatePicker" => "calendar",
+        "TTimePicker" => "clock",
+        "TColorPicker" => "paintpalette",
+        "TProgressBar" => "chart.bar.fill",
+        "TSpinner" => "arrow.triangle.2.circlepath",
+        "TSeparator" => "minus",
+        "TSymbol" => "star.fill",
+        "TButton" => "rectangle.roundedtop",
+        "TDestructiveButton" => "exclamationmark.triangle",
+        "TTextField" => "character.cursor.ibeam",
+        "TSecureField" => "lock.fill",
+        "TLabel" => "textformat",
+        "TFilterBar" => "magnifyingglass",
+        "TSwitch" => "switch.2",
+        "TBadge" => "seal",
+        "TCard" => "rectangle.on.rectangle",
+        "TDataGrid" => "tablecells",
+        "TChart" => "chart.xyaxis.line",
+        "TMarkdown" => "doc.richtext",
+        "TToast" => "bell.badge",
+        "TMenuButton" => "ellipsis.circle",
+        "TPopover" => "bubble.left.and.bubble.right",
+        "TDropZone" => "arrow.down.doc",
+        "TOutlineList" => "list.bullet.indent",
+        "TEmptyState" => "tray",
+        "TImage" => "photo",
+        "TGauge" => "gauge.with.dots.needle.67percent",
+        "TTabControl" => "rectangle.topthird.inset.filled",
+        "TVStack" => "rectangle.split.1x2",
+        "THStack" => "rectangle.split.2x1",
+        "TSplitView" => "sidebar.left",
+        "TDisclosureGroup" => "chevron.down.square",
+        "TMainMenu" => "menubar.rectangle",
+        "TSqliteConnection" => "externaldrive.fill",
+        "TPostgresConnection" => "cylinder.fill",
+        "TMysqlConnection" => "cylinder.split.1x2.fill",
+        "TMongoConnection" => "leaf.fill",
+        "TRedisConnection" => "bolt.circle.fill",
+        "TKvStore" => "key.horizontal.fill",
+        "TParquetStore" => "tablecells.badge.ellipsis",
+        "TQuery" => "doc.text.magnifyingglass",
+        "TDataSource" => "cylinder.split.1x2",
+        "TMcpServer" => "network",
+        "THttpServer" => "server.rack",
+        "TRestEndpoint" => "arrow.left.arrow.right.circle",
+        "TRestConnection" => "network",
+        "TRestQuery" => "arrow.down.doc",
+        "TRestClient" => "icloud.and.arrow.down",
+        "TUserStore" => "person.3.fill",
+        "TAuthMiddleware" => "lock.shield.fill",
+        "TLogger" => "doc.plaintext",
+        "TOtelExporter" => "waveform.path.ecg",
+        "TScheduler" => "calendar.badge.clock",
+        "TSwarmBus" => "point.3.connected.trianglepath.dotted",
+        "TPdfDocument" => "doc.richtext.fill",
+        "TCsvStore" => "tablecells.fill",
+        "TXmlParser" => "chevron.left.forwardslash.chevron.right",
+        "TDecimal" => "eurosign.circle.fill",
+        "TBloodDB" => "arrow.triangle.branch",
+        "TFileWatcher" => "eye.circle.fill",
+        "TArchive" => "archivebox.fill",
+        "TPrinter" => "printer.fill",
+        "TFormBuilder" => "list.clipboard.fill",
+        "TDataFrame" => "chart.bar.xaxis",
+        "TMailer" => "envelope.fill",
+        "TAuthProvider" => "person.badge.key.fill",
+        "TAwsService" => "cloud.fill",
+        "TAwsS3" => "externaldrive.badge.icloud",
+        "TAwsDynamoDB" => "bolt.horizontal.fill",
+        "TAwsSqs" => "tray.full.fill",
+        "TAwsSns" => "megaphone.fill",
+        "TAwsLambda" => "function",
+        "TAwsEventBridge" => "arrow.triangle.branch",
+        "TAwsBedrock" => "brain.head.profile",
+        "TAwsIamSts" => "person.badge.shield.checkmark.fill",
+        "TLlmClient" => "sparkles",
+        "TWebScraper" => "globe.badge.chevron.backward",
+        "TBrowserBot" => "safari.fill",
+        "TVoiceRecorder" => "mic.fill",
+        "TGrpcClient" => "bolt.horizontal.circle.fill",
+        "TJobQueue" => "list.bullet.rectangle.portrait",
+        "TWorkflowGraph" => "point.topleft.down.to.point.bottomright.curvepath",
+        "TAgentRunner" => "figure.run.circle.fill",
+        "TSmtpMailer" => "envelope.badge.shield.half.filled",
+        "TNatsBroker" => "paperplane.circle.fill",
+        "TMqttClient" => "antenna.radiowaves.left.and.right",
+        "TRabbitMqClient" => "tray.2.fill",
+        "TGraphQlServer" => "hexagon.fill",
+        "TSignalRHub" => "dot.radiowaves.left.and.right",
+        "TVectorIndex" => "cube.transparent.fill",
+        "TSearchEngine" => "magnifyingglass.circle.fill",
+        "TClickHouseConnection" => "chart.bar.doc.horizontal.fill",
+        "TOlapEngine" => "tablecells.badge.ellipsis",
+        "TGeoSpatial" => "map.fill",
+        "TOfficeDocument" => "doc.text.fill",
+        "TTemplateEngine" => "curlybraces.square.fill",
+        "TScriptSandbox" => "terminal.fill",
+        "TRssFeed" => "dot.radiowaves.up.forward",
+        "TAwsCloudFront" => "globe.badge.chevron.backward",
+        "TAwsElastiCache" => "memorychip.fill",
+        "TSecretScanner" => "eye.trianglebadge.exclamationmark",
+        _ => "square.stack.3d.up",
+    }
+}
+
+/// Custom Blood Widget: Blood dock pane with header bar, icon, title, hide button, and bordered panel chrome.
+pub fn dock_pane(dock_id: str, title: str, icon: str, icon_tint: str, body: blood_swift_kit.Node) -> blood_swift_kit.Node {
+    let header = blood_swift_kit.with_chrome(
+        blood_swift_kit.with_frame(
+            blood_swift_kit.hstack(5.0, 6.0, [
+                blood_swift_kit.with_chrome(blood_swift_kit.symbol(icon), "", icon_tint, "", 0.0),
+                blood_swift_kit.text(title, "bold"),
+                blood_swift_kit.spacer(),
+                blood_swift_kit.quick_button("xmark", "Hide ${title}", "secondary", "toggle_dock", dock_id, false),
+            ]),
+            0.0,
+            26.0
+        ),
+        "header",
+        "primary",
+        "",
+        0.0
+    )
+    blood_swift_kit.with_chrome(
+        blood_swift_kit.with_style(
+            blood_swift_kit.vstack(0.0, 0.0, [
+                header,
+                blood_swift_kit.divider(),
+                body.clone(),
+            ]),
+            "expand"
+        ),
+        "panel",
+        "primary",
+        "separator",
+        0.0
+    )
+}
+
+/// Custom Blood Widget: Blood IDE Quick-Action Command Bar (File, Edit, View, Build, Run/Debug/Pause/Stop/Step, Layout, Theme).
+pub fn command_bar(s: IdeState) -> blood_swift_kit.Node {
+    let is_paused = s.debug_job == .Paused
+    let is_running = s.debug_job == .Running || s.debug_job == .Debugging || s.debug_job == .Paused
+    let can_pause = s.debug_job == .Debugging || s.debug_job == .Running
+    let theme_idx: i64 = if s.appearance == "light" { 1 } else if s.appearance == "system" { 2 } else { 0 }
+    let layout_idx: i64 = if s.layout == "Debug Layout" { 1 } else { 0 }
+
+    blood_swift_kit.with_chrome(
+        blood_swift_kit.with_frame(
+            blood_swift_kit.hstack(2.0, 6.0, [
+                blood_swift_kit.quick_button("doc.badge.plus", "New Form", "blue", "new_form", "", false),
+                blood_swift_kit.quick_button("folder.fill", "Open Project… (⌘O)", "orange", "open_dialog", "", false),
+                blood_swift_kit.quick_button("square.and.arrow.down.fill", "Save Project (⌘S)", "blue", "save", "", false),
+                blood_swift_kit.quick_button("arrow.clockwise", "Reload from Disk (⌘R)", "blue", "reload", "", false),
+                blood_swift_kit.divider(),
+                blood_swift_kit.quick_button("arrow.uturn.backward", "Undo (⌘Z)", "primary", "undo", "", s.undo_stack.is_empty()),
+                blood_swift_kit.quick_button("arrow.uturn.forward", "Redo (⌘Y)", "primary", "redo", "", s.redo_stack.is_empty()),
+                blood_swift_kit.quick_button("trash", "Delete Selected Component", "red", "delete", "", s.selected_id.is_empty()),
+                blood_swift_kit.divider(),
+                blood_swift_kit.quick_button("rectangle.3.group", "Design Form (⌘1)", "blue", "mode", "Design", false),
+                blood_swift_kit.quick_button("chevron.left.forwardslash.chevron.right", "Code Editor (⌘2)", "purple", "mode", "Code", false),
+                blood_swift_kit.quick_button("hammer.fill", "Build Standalone .app (⌘B)", "orange", "build_unit", "", false),
+                blood_swift_kit.quick_button("checkmark.seal.fill", "Run Tests (⌘T)", "teal", "run_tests", "", false),
+                blood_swift_kit.divider(),
+                blood_swift_kit.quick_button("play.fill", "Compile & Run Standalone App (⌘R)", "green", "debug_run", "", false),
+                blood_swift_kit.quick_button("server.rack", "Compile & Run CLI REST Server", "green", "run_server", "", false),
+                blood_swift_kit.quick_button("ladybug.fill", "Compile & Debug under LLDB (⌘D)", "green", "debug_start", "", false),
+                blood_swift_kit.quick_button("pause.fill", "Pause", "orange", "debug_pause", "", !can_pause),
+                blood_swift_kit.quick_button("stop.fill", "Stop", "red", "debug_stop", "", !is_running),
+                blood_swift_kit.quick_button("arrow.turn.down.right", "Step Over", "blue", "debug_step_over", "", !is_paused),
+                blood_swift_kit.quick_button("arrow.down.to.line", "Step Into", "blue", "debug_step_into", "", !is_paused),
+                blood_swift_kit.quick_button("forward.end.fill", "Continue", "green", "debug_continue", "", !is_paused),
+                blood_swift_kit.divider(),
+                blood_swift_kit.quick_button("circle.inset.filled", "Toggle Breakpoint", "red", "toggle_bp", "", false),
+                blood_swift_kit.quick_button("square.grid.3x3", "Toggle Snap-to-Grid (⌘G)", if s.show_grid { "accent" } else { "secondary" }, "toggle_grid", "", false),
+                blood_swift_kit.quick_button("questionmark.circle", "Welcome Page", "blue", "mode", "Welcome", false),
+                blood_swift_kit.spacer(),
+                blood_swift_kit.with_frame(
+                    blood_swift_kit.picker("Layout", ["Default Layout", "Debug Layout"], layout_idx, "layout"),
+                    136.0,
+                    0.0
+                ),
+                blood_swift_kit.with_frame(
+                    blood_swift_kit.segmented("Theme", ["Dark", "Light", "Auto"], theme_idx, "appearance_idx"),
+                    148.0,
+                    0.0
+                ),
+            ]),
+            0.0,
+            34.0
+        ),
+        "chrome",
+        "primary",
+        "",
+        0.0
+    )
+}
+
+/// Custom Blood Widget: Left-Top Structure Dock (Form component hierarchy or Code symbols).
+pub fn structure_pane(s: IdeState) -> blood_swift_kit.Node {
+    let form = active_form(s)
+    let rows: Vec<blood_swift_kit.Node> = []
+    if s.mode == .Code {
+        rows.push(blood_swift_kit.icon_row("${form.id}_unit.blood", "doc.text", "purple", 8.0, true, "Generated Blood unit", "mode", "Code"))
+        let src = if s.code_override.is_empty() { visual_blood_core.emit_blood_unit(form) } else { s.code_override.clone() }
+        for line in src.split("\n") {
+            let trimmed = line.trim()
+            if trimmed.starts_with("pub fn ") || trimmed.starts_with("fn ") || trimmed.starts_with("pub struct ") {
+                rows.push(blood_swift_kit.icon_row(trimmed, "function", "purple", 22.0, false, trimmed, "mode", "Code"))
+            } else if trimmed.starts_with("test \"") {
+                rows.push(blood_swift_kit.icon_row(trimmed, "checkmark.circle", "teal", 22.0, false, trimmed, "mode", "Code"))
+            }
+        }
+    } else {
+        rows.push(blood_swift_kit.icon_row(
+            "${form.id} : TForm",
+            "macwindow",
+            "blue",
+            8.0,
+            s.selected_id == form.id,
+            "Active Form",
+            "select",
+            form.id
+        ))
+        for c in form.components {
+            rows.push(blood_swift_kit.icon_row(
+                c.id,
+                kind_symbol(c.kind),
+                "blue",
+                24.0,
+                c.id == s.selected_id,
+                c.kind,
+                "select",
+                c.id
+            ))
+        }
+        for nv in form.non_visuals {
+            rows.push(blood_swift_kit.icon_row(
+                nv.id,
+                kind_symbol(nv.kind),
+                "orange",
+                24.0,
+                nv.id == s.selected_id,
+                "${nv.kind} (non-visual)",
+                "select",
+                nv.id
+            ))
+        }
+    }
+    blood_swift_kit.scroll([
+        blood_swift_kit.vstack(0.0, 2.0, rows),
+    ])
+}
+
+fn prop_row(title: str, editor: blood_swift_kit.Node) -> blood_swift_kit.Node {
+    blood_swift_kit.vstack(0.0, 0.0, [
+        blood_swift_kit.hstack(4.0, 2.0, [
+            blood_swift_kit.with_frame(blood_swift_kit.caption(title), 62.0, 0.0),
+            editor.clone(),
+        ]),
+        blood_swift_kit.divider(),
+    ])
+}
+
+/// Custom Blood Widget: Left-Bottom Blood Object Inspector (component picker, Properties/Events tabs, 2-column grid, filter).
+pub fn object_inspector_pane(s: IdeState) -> blood_swift_kit.Node {
+    let form = active_form(s)
+    let item_labels: Vec<str> = ["${form.id}   TForm"]
+    let sel_idx: i64 = 0
+    let idx: i64 = 1
+    for c in form.components {
+        item_labels.push("${c.id}   ${c.kind}")
+        if c.id == s.selected_id { sel_idx = idx }
+        idx = idx + 1
+    }
+    for nv in form.non_visuals {
+        item_labels.push("${nv.id}   ${nv.kind}")
+        if nv.id == s.selected_id { sel_idx = idx }
+        idx = idx + 1
+    }
+
+    let tab_name = if s.inspector_tab == .Events { "Events" } else { "Properties" }
+    let filter_q = s.inspector_filter.trim()
+    let rows: Vec<blood_swift_kit.Node> = []
+
+    match find_selected(s) {
+        .Some(c) => {
+            if s.inspector_tab == .Properties {
+                if filter_q.is_empty() || "Name".contains(filter_q) {
+                    rows.push(prop_row("Name", blood_swift_kit.text("${c.id} (${c.kind})", "bold")))
+                }
+                if filter_q.is_empty() || "Caption".contains(filter_q) || "Label".contains(filter_q) {
+                    rows.push(prop_row("Caption", blood_swift_kit.text_field("Caption", c.label, "label")))
+                }
+                if filter_q.is_empty() || "Text".contains(filter_q) {
+                    rows.push(prop_row("Text", blood_swift_kit.text_field("Text / Data", c.text, "text")))
+                }
+                if filter_q.is_empty() || "Binding".contains(filter_q) {
+                    rows.push(prop_row("Binding", blood_swift_kit.text_field("Data Binding", c.binding, "binding")))
+                }
+                if filter_q.is_empty() || "Parent".contains(filter_q) {
+                    rows.push(prop_row("Parent", blood_swift_kit.text_field("Container ID", c.parent, "parent")))
+                }
+                rows.push(blood_swift_kit.disclosure_group("Geometry", true, [
+                    prop_row("Left", blood_swift_kit.text_field("X", "${c.x}", "coord_x")),
+                    prop_row("Top", blood_swift_kit.text_field("Y", "${c.y}", "coord_y")),
+                    prop_row("Width", blood_swift_kit.text_field("W", "${c.w}", "coord_w")),
+                    prop_row("Height", blood_swift_kit.text_field("H", "${c.h}", "coord_h")),
+                ]))
+            } else {
+                rows.push(prop_row("OnClick", blood_swift_kit.hstack(4.0, 0.0, [
+                    blood_swift_kit.text_field("handler", c.on_click, "on_click"),
+                    blood_swift_kit.button("…", "jump_handler", "on_click"),
+                ])))
+                rows.push(prop_row("OnChange", blood_swift_kit.hstack(4.0, 0.0, [
+                    blood_swift_kit.text_field("handler", c.on_change, "on_change"),
+                    blood_swift_kit.button("…", "jump_handler", "on_change"),
+                ])))
+            }
+        },
+        .None => {
+            match find_selected_service(s) {
+                .Some(nv) => {
+                    rows.push(prop_row("Name", blood_swift_kit.text("${nv.id} (${nv.kind})", "bold")))
+                    rows.push(prop_row("Enabled", blood_swift_kit.toggle("Active", nv.enabled, "nv_enabled")))
+                    if nv.kind == "TMcpServer" {
+                        let tr_idx: i64 = if nv.transport == "http" { 1 } else { 0 }
+                        rows.push(prop_row("Transport", blood_swift_kit.picker("Transport", ["stdio", "http"], tr_idx, "nv_transport")))
+                        rows.push(prop_row("Port", blood_swift_kit.text_field("8765", "${nv.port}", "nv_port")))
+                    } else if nv.kind == "THttpServer" {
+                        rows.push(prop_row("Port", blood_swift_kit.text_field("8080", "${nv.port}", "nv_port")))
+                    } else if nv.kind == "TRestEndpoint" {
+                        let auth_idx: i64 = match nv.auth {
+                            "bearer" => 1,
+                            "role:admin" => 2,
+                            _ => 0,
+                        }
+                        rows.push(prop_row("Path", blood_swift_kit.text_field("/api/items", nv.path, "nv_path")))
+                        rows.push(prop_row("Methods", blood_swift_kit.text_field("CRUD or GET|POST", nv.methods, "nv_methods")))
+                        rows.push(prop_row("Auth", blood_swift_kit.picker("Auth", ["public", "bearer", "role:admin"], auth_idx, "nv_auth")))
+                    } else if nv.kind == "TRestConnection" {
+                        let rauth_idx: i64 = match nv.auth {
+                            "bearer" => 1,
+                            "basic" => 2,
+                            "api_key" => 3,
+                            _ => 0,
+                        }
+                        rows.push(prop_row("Auth", blood_swift_kit.picker("Auth", ["public", "bearer", "basic", "api_key"], rauth_idx, "nv_rest_auth")))
+                    } else if nv.kind == "TRestQuery" {
+                        let m_idx: i64 = match nv.methods {
+                            "POST" => 1,
+                            "PUT" => 2,
+                            "PATCH" => 3,
+                            "DELETE" => 4,
+                            _ => 0,
+                        }
+                        rows.push(prop_row("Method", blood_swift_kit.picker("Method", ["GET", "POST", "PUT", "PATCH", "DELETE"], m_idx, "nv_rest_method")))
+                        rows.push(prop_row("Path", blood_swift_kit.text_field("/users/:user_id/posts", nv.path, "nv_path")))
+                    } else if nv.kind == "TRestClient" {
+                        rows.push(prop_row("Path", blood_swift_kit.text_field("/api/items", nv.path, "nv_path")))
+                        let auth_idx: i64 = if nv.auth == "bearer" { 1 } else { 0 }
+                        rows.push(prop_row("Auth", blood_swift_kit.picker("Auth", ["public", "bearer"], auth_idx, "nv_auth")))
+                    } else if nv.kind == "TLogger" {
+                        let lvl_idx: i64 = match nv.level {
+                            "debug" => 0,
+                            "warn" => 2,
+                            "error" => 3,
+                            _ => 1,
+                        }
+                        let sink_idx: i64 = match nv.sink {
+                            "stdout" => 1,
+                            "stderr" => 2,
+                            "file+stdout" => 3,
+                            "otlp" => 4,
+                            _ => 0,
+                        }
+                        rows.push(prop_row("Level", blood_swift_kit.picker("Level", ["debug", "info", "warn", "error"], lvl_idx, "nv_level")))
+                        rows.push(prop_row("Sink", blood_swift_kit.picker("Sink", ["file", "stdout", "stderr", "file+stdout", "otlp"], sink_idx, "nv_sink")))
+                    } else if nv.kind == "TOtelExporter" {
+                        let proto_idx: i64 = match nv.transport {
+                            "grpc" => 1,
+                            "file" => 2,
+                            _ => 0,
+                        }
+                        rows.push(prop_row("Protocol", blood_swift_kit.picker("Protocol", ["http/json", "grpc", "file"], proto_idx, "nv_otel_proto")))
+                        rows.push(prop_row("Port", blood_swift_kit.text_field("4318", "${nv.port}", "nv_port")))
+                    } else if nv.kind == "TPostgresConnection" || nv.kind == "TMysqlConnection" || nv.kind == "TMongoConnection" {
+                        let tls_idx: i64 = if nv.transport == "tls" { 1 } else { 0 }
+                        let def_port = if nv.kind == "TPostgresConnection" { "5432" } else if nv.kind == "TMongoConnection" { "27017" } else { "3306" }
+                        rows.push(prop_row("TLS", blood_swift_kit.picker("TLS", ["plain", "tls"], tls_idx, "nv_db_tls")))
+                        rows.push(prop_row("Port", blood_swift_kit.text_field(def_port, "${nv.port}", "nv_port")))
+                    } else if nv.kind == "TRedisConnection" {
+                        let r_idx: i64 = if nv.transport == "rediss" { 1 } else { 0 }
+                        rows.push(prop_row("TLS", blood_swift_kit.picker("Scheme", ["redis", "rediss"], r_idx, "nv_redis_tls")))
+                        rows.push(prop_row("Port", blood_swift_kit.text_field("6379", "${nv.port}", "nv_port")))
+                    } else if nv.kind == "TCsvStore" {
+                        let d_idx: i64 = if nv.transport == "semicolon" { 1 } else { 0 }
+                        rows.push(prop_row("Delimiter", blood_swift_kit.picker("Delimiter", ["comma", "semicolon"], d_idx, "nv_csv_delim")))
+                    } else if nv.kind == "TDecimal" {
+                        let loc_idx: i64 = if nv.transport == "en-US" { 1 } else { 0 }
+                        rows.push(prop_row("Locale", blood_swift_kit.picker("Locale", ["nl-NL", "en-US"], loc_idx, "nv_dec_locale")))
+                    } else if nv.kind == "TArchive" {
+                        let a_idx: i64 = if nv.transport == "tar.gz" { 1 } else { 0 }
+                        rows.push(prop_row("Format", blood_swift_kit.picker("Format", ["zip", "tar.gz"], a_idx, "nv_archive_fmt")))
+                    } else if nv.kind == "TPrinter" {
+                        let pm_idx: i64 = match nv.transport { "Letter" => 1, "Receipt80mm" => 2, _ => 0 }
+                        rows.push(prop_row("Paper", blood_swift_kit.picker("Paper", ["A4", "Letter", "Receipt80mm"], pm_idx, "nv_print_media")))
+                    } else if nv.kind == "TBloodDB" {
+                        rows.push(prop_row("Branch", blood_swift_kit.text_field("main", nv.transport, "nv_branch")))
+                    } else if nv.kind == "TMailer" {
+                        let m_idx: i64 = match nv.transport { "resend" => 1, "ses" => 2, "postmark" => 3, _ => 0 }
+                        rows.push(prop_row("Provider", blood_swift_kit.picker("Provider", ["smtp", "resend", "ses", "postmark"], m_idx, "nv_mailer_mode")))
+                        rows.push(prop_row("Port", blood_swift_kit.text_field("587", "${nv.port}", "nv_port")))
+                    } else if nv.kind == "TAwsService" {
+                        let svc_idx: i64 = match nv.transport {
+                            "dynamodb" => 1,
+                            "sqs" => 2,
+                            "sns" => 3,
+                            "lambda" => 4,
+                            "bedrock" => 5,
+                            "eventbridge" => 6,
+                            "scheduler" => 7,
+                            "ec2" => 8,
+                            "iam" => 9,
+                            "sts" => 10,
+                            "cloudfront" => 11,
+                            _ => 0,
+                        }
+                        rows.push(prop_row("Service", blood_swift_kit.picker("Service", ["s3", "dynamodb", "sqs", "sns", "lambda", "bedrock", "eventbridge", "scheduler", "ec2", "iam", "sts", "cloudfront"], svc_idx, "nv_aws_svc")))
+                    } else if nv.kind == "TLlmClient" {
+                        let p_idx: i64 = match nv.transport { "anthropic" => 1, "bedrock" => 2, "gemini" => 3, "local-gguf" => 4, _ => 0 }
+                        rows.push(prop_row("Provider", blood_swift_kit.picker("Provider", ["openai", "anthropic", "bedrock", "gemini", "local-gguf"], p_idx, "nv_llm_provider")))
+                    } else if nv.kind == "TBrowserBot" {
+                        rows.push(prop_row("CDP Port", blood_swift_kit.text_field("9222", "${nv.port}", "nv_port")))
+                    } else if nv.kind == "TGrpcClient" {
+                        let g_idx: i64 = if nv.transport == "plaintext" { 1 } else { 0 }
+                        rows.push(prop_row("TLS", blood_swift_kit.picker("TLS", ["tls", "plaintext"], g_idx, "nv_grpc_tls")))
+                        rows.push(prop_row("Port", blood_swift_kit.text_field("50051", "${nv.port}", "nv_port")))
+                        rows.push(prop_row("Method", blood_swift_kit.text_field("/pkg.Svc/Call", nv.path, "nv_path")))
+                    } else if nv.kind == "TScheduler" {
+                        let s_idx: i64 = if nv.transport == "interval" { 1 } else { 0 }
+                        rows.push(prop_row("Mode", blood_swift_kit.picker("Mode", ["cron", "interval"], s_idx, "nv_sched_mode")))
+                    } else if nv.kind == "TJobQueue" {
+                        rows.push(prop_row("Port", blood_swift_kit.text_field("8090", "${nv.port}", "nv_port")))
+                    } else if nv.kind == "TWorkflowGraph" {
+                        let wf_idx: i64 = if nv.transport == "memory" { 1 } else { 0 }
+                        rows.push(prop_row("Checkpoint", blood_swift_kit.picker("Checkpoint", ["sqlite", "memory"], wf_idx, "nv_wf_store")))
+                    } else if nv.kind == "TAgentRunner" {
+                        let ag_idx: i64 = if nv.transport == "autonomous" { 1 } else { 0 }
+                        rows.push(prop_row("Mode", blood_swift_kit.picker("Mode", ["approval", "autonomous"], ag_idx, "nv_agent_mode")))
+                    } else if nv.kind == "TSmtpMailer" {
+                        let sm_idx: i64 = if nv.transport == "console" { 1 } else { 0 }
+                        rows.push(prop_row("Mode", blood_swift_kit.picker("Mode", ["smtps", "console"], sm_idx, "nv_smtp_tls_mode")))
+                        rows.push(prop_row("Port", blood_swift_kit.text_field("465", "${nv.port}", "nv_port")))
+                    } else if nv.kind == "TNatsBroker" || nv.kind == "TMqttClient" || nv.kind == "TRabbitMqClient" {
+                        let tls_idx: i64 = if nv.transport == "tls" { 1 } else { 0 }
+                        let def_port = if nv.kind == "TNatsBroker" { "4222" } else if nv.kind == "TMqttClient" { "1883" } else { "5672" }
+                        rows.push(prop_row("TLS", blood_swift_kit.picker("TLS", ["plain", "tls"], tls_idx, "nv_db_tls")))
+                        rows.push(prop_row("Port", blood_swift_kit.text_field(def_port, "${nv.port}", "nv_port")))
+                    } else if nv.kind == "TGraphQlServer" {
+                        let gql_idx: i64 = if nv.transport == "server" { 1 } else { 0 }
+                        rows.push(prop_row("Mode", blood_swift_kit.picker("Mode", ["http", "server"], gql_idx, "nv_gql_mode")))
+                        rows.push(prop_row("Port", blood_swift_kit.text_field("8080", "${nv.port}", "nv_port")))
+                        rows.push(prop_row("Path", blood_swift_kit.text_field("/graphql", nv.path, "nv_path")))
+                    } else if nv.kind == "TSignalRHub" {
+                        let sr_idx: i64 = if nv.transport == "sse" { 1 } else { 0 }
+                        rows.push(prop_row("Transport", blood_swift_kit.picker("Transport", ["websocket", "sse"], sr_idx, "nv_signalr_mode")))
+                        rows.push(prop_row("Port", blood_swift_kit.text_field("8080", "${nv.port}", "nv_port")))
+                        rows.push(prop_row("Hub Path", blood_swift_kit.text_field("/hubs/app", nv.path, "nv_path")))
+                    } else if nv.kind == "TVectorIndex" {
+                        let vm_idx: i64 = match nv.transport { "dot" => 1, "l2" => 2, _ => 0 }
+                        rows.push(prop_row("Metric", blood_swift_kit.picker("Metric", ["cosine", "dot", "l2"], vm_idx, "nv_vec_metric")))
+                    } else if nv.kind == "TSearchEngine" {
+                        let se_idx: i64 = match nv.transport { "fulltext" => 1, "vector" => 2, _ => 0 }
+                        rows.push(prop_row("Mode", blood_swift_kit.picker("Mode", ["hybrid", "fulltext", "vector"], se_idx, "nv_search_mode")))
+                        rows.push(prop_row("Port", blood_swift_kit.text_field("7700", "${nv.port}", "nv_port")))
+                    } else if nv.kind == "TClickHouseConnection" {
+                        let ch_idx: i64 = if nv.transport == "native" { 1 } else { 0 }
+                        rows.push(prop_row("Protocol", blood_swift_kit.picker("Protocol", ["http", "native"], ch_idx, "nv_ch_proto")))
+                        rows.push(prop_row("Port", blood_swift_kit.text_field("8123", "${nv.port}", "nv_port")))
+                    } else if nv.kind == "TOlapEngine" {
+                        let ol_idx: i64 = match nv.transport { "iceberg" => 1, "csv" => 2, _ => 0 }
+                        rows.push(prop_row("Format", blood_swift_kit.picker("Format", ["parquet", "iceberg", "csv"], ol_idx, "nv_olap_fmt")))
+                    } else if nv.kind == "TGeoSpatial" {
+                        let geo_idx: i64 = match nv.transport { "wkt" => 1, "h3" => 2, _ => 0 }
+                        rows.push(prop_row("Format", blood_swift_kit.picker("Format", ["geojson", "wkt", "h3"], geo_idx, "nv_geo_fmt")))
+                    } else if nv.kind == "TOfficeDocument" {
+                        let off_idx: i64 = match nv.transport { "docx" => 1, "pptx" => 2, _ => 0 }
+                        rows.push(prop_row("Format", blood_swift_kit.picker("Format", ["xlsx", "docx", "pptx"], off_idx, "nv_office_fmt")))
+                    } else if nv.kind == "TTemplateEngine" {
+                        let tm_idx: i64 = match nv.transport { "text" => 1, "markdown" => 2, _ => 0 }
+                        rows.push(prop_row("Format", blood_swift_kit.picker("Format", ["html", "text", "markdown"], tm_idx, "nv_tmpl_fmt")))
+                    } else if nv.kind == "TScriptSandbox" {
+                        let sb_idx: i64 = if nv.transport == "rule" { 1 } else { 0 }
+                        rows.push(prop_row("Mode", blood_swift_kit.picker("Mode", ["expr", "rule"], sb_idx, "nv_sandbox_mode")))
+                    } else if nv.kind == "TRssFeed" {
+                        let rss_idx: i64 = match nv.transport { "atom" => 1, "html" => 2, _ => 0 }
+                        rows.push(prop_row("Format", blood_swift_kit.picker("Format", ["rss", "atom", "html"], rss_idx, "nv_rss_fmt")))
+                    } else if nv.kind == "TAwsCloudFront" {
+                        let cf_idx: i64 = match nv.transport { "signed_cookie" => 1, "invalidate" => 2, _ => 0 }
+                        rows.push(prop_row("Mode", blood_swift_kit.picker("Mode", ["signed_url", "signed_cookie", "invalidate"], cf_idx, "nv_cf_mode")))
+                    } else if nv.kind == "TAwsElastiCache" {
+                        let ec_idx: i64 = if nv.transport == "memorydb" { 1 } else { 0 }
+                        rows.push(prop_row("Engine", blood_swift_kit.picker("Engine", ["elasticache", "memorydb"], ec_idx, "nv_ec_engine")))
+                        rows.push(prop_row("Port", blood_swift_kit.text_field("6379", "${nv.port}", "nv_port")))
+                    } else if nv.kind == "TSecretScanner" {
+                        let sc_idx: i64 = if nv.transport == "no_heuristics" { 1 } else { 0 }
+                        rows.push(prop_row("Detectors", blood_swift_kit.picker("Detectors", ["strict", "no_heuristics"], sc_idx, "nv_scent_mode")))
+                    }
+                    rows.push(prop_row("Target", blood_swift_kit.text_field("Target / Dataset / URL", nv.target, "nv_target")))
+                    rows.push(prop_row("Query", blood_swift_kit.text_field("SQL / Roles / Options", nv.query, "nv_query")))
+                },
+                .None => {
+                    let lay_idx: i64 = match form.layout {
+                        "hstack" => 1,
+                        "hsplit" => 2,
+                        "grid" => 3,
+                        "canvas" => 4,
+                        _ => 0,
+                    }
+                    rows.push(prop_row("Form", blood_swift_kit.text(form.id, "bold")))
+                    rows.push(prop_row("Caption", blood_swift_kit.text_field("Form Title", form.title, "form_title")))
+                    rows.push(prop_row("Layout", blood_swift_kit.picker("Layout", ["vstack", "hstack", "hsplit", "grid", "canvas"], lay_idx, "form_layout")))
+                    rows.push(prop_row("Width", blood_swift_kit.text_field("Width", "${form.width}", "form_width")))
+                    rows.push(prop_row("Height", blood_swift_kit.text_field("Height", "${form.height}", "form_height")))
+                    rows.push(prop_row("Grid", blood_swift_kit.text_field("Grid px", "${form.grid_size}", "form_grid")))
+                },
+            }
+        },
+    }
+
+    blood_swift_kit.with_style(
+        blood_swift_kit.vstack(0.0, 0.0, [
+            blood_swift_kit.hstack(4.0, 4.0, [
+                blood_swift_kit.picker("Object", item_labels, sel_idx, "select_idx"),
+            ]),
+            blood_swift_kit.with_chrome(
+                blood_swift_kit.tab_strip(["Properties", "Events"], [], tab_name, "bottom", "inspector_tab"),
+                "chrome",
+                "primary",
+                "",
+                0.0
+            ),
+            blood_swift_kit.divider(),
+            blood_swift_kit.scroll([
+                blood_swift_kit.vstack(0.0, 4.0, rows),
+            ]),
+            blood_swift_kit.divider(),
+            blood_swift_kit.hstack(4.0, 4.0, [
+                blood_swift_kit.search_field("Filter properties", s.inspector_filter, "inspector_filter"),
+            ]),
+        ]),
+        "expand"
+    )
+}
+
+/// Custom Blood Widget: Right-Top Blood Project Manager (Activate/New/Open bar, Project/Model/Data Explorer tabs).
+pub fn project_manager_pane(s: IdeState) -> blood_swift_kit.Node {
+    let form = active_form(s)
+    let tab_name = match s.manager_tab {
+        .Project => "Project",
+        .Model => "Model",
+        .DataExplorer => "Data Explorer",
+    }
+    let rows: Vec<blood_swift_kit.Node> = []
+    match s.manager_tab {
+        .Project => {
+            let main_id = visual_blood_core.main_form_id(s.project)
+            rows.push(blood_swift_kit.icon_row(s.project.name, "folder.fill", "orange", 8.0, false, s.project_path, "mode", "Welcome"))
+            rows.push(blood_swift_kit.icon_row("${s.project.name}.app", "app.fill", "blue", 20.0, false, "Build application", "build_unit", ""))
+            for f in s.project.forms {
+                let tag = if f.id == main_id { " (Main)" } else { "" }
+                rows.push(blood_swift_kit.icon_row("${f.id}_unit.blood", "doc.text", "purple", 34.0, f.id == form.id && s.mode == .Code, "Open unit code", "select_form_code", f.id))
+                rows.push(blood_swift_kit.icon_row("${f.id}${tag}", "macwindow", if f.id == main_id { "orange" } else { "blue" }, 46.0, f.id == form.id && s.mode == .Design, "Open form designer", "select_form", f.id))
+            }
+        },
+        .Model => {
+            for c in form.components {
+                rows.push(blood_swift_kit.icon_row("${c.kind}  ${c.id}", kind_symbol(c.kind), "blue", 10.0, c.id == s.selected_id, c.label, "select", c.id))
+            }
+        },
+        .DataExplorer => {
+            for nv in form.non_visuals {
+                rows.push(blood_swift_kit.icon_row("${nv.kind}  ${nv.id}", kind_symbol(nv.kind), "orange", 10.0, nv.id == s.selected_id, nv.target, "select", nv.id))
+            }
+            if form.non_visuals.is_empty() {
+                rows.push(blood_swift_kit.caption("  No non-visual services on this form."))
+            }
+        },
+    }
+
+    blood_swift_kit.with_style(
+        blood_swift_kit.vstack(0.0, 0.0, [
+            blood_swift_kit.with_chrome(
+                blood_swift_kit.hstack(4.0, 4.0, [
+                    blood_swift_kit.quick_button("hammer.fill", "Build", "orange", "build_unit", "", false),
+                    blood_swift_kit.button("Activate", "mode", "Design"),
+                    blood_swift_kit.quick_button("doc.badge.plus", "Add Form", "blue", "new_form", "", false),
+                    blood_swift_kit.quick_button("star.fill", "Set Active Form as Main Form", "orange", "set_main_form", form.id, false),
+                    blood_swift_kit.quick_button("folder", "Open Project…", "orange", "open_dialog", "", false),
+                    blood_swift_kit.spacer(),
+                ]),
+                "chrome",
+                "primary",
+                "",
+                0.0
+            ),
+            blood_swift_kit.divider(),
+            blood_swift_kit.scroll([
+                blood_swift_kit.vstack(0.0, 2.0, rows),
+            ]),
+            blood_swift_kit.divider(),
+            blood_swift_kit.with_chrome(
+                blood_swift_kit.tab_strip(["Project", "Model", "Data Explorer"], [], tab_name, "bottom", "manager_tab"),
+                "chrome",
+                "primary",
+                "",
+                0.0
+            ),
+        ]),
+        "expand"
+    )
+}
+
+/// Custom Blood Widget: Right-Bottom Blood Tool Palette with filter + collapsible categories.
+pub fn tool_palette_pane(s: IdeState) -> blood_swift_kit.Node {
+    let all = visual_blood_core.default_palette()
+    let q = s.palette_filter.trim()
+    let cats: Vec<str> = ["Standard", "Choices", "Values", "Display", "Layout", "macOS", "Business", "Data", "AWS", "Web/MCP", "Auth", "Observability", "EnterpriseAI"]
+    let sections: Vec<blood_swift_kit.Node> = []
+    for cat in cats {
+        let cat_rows: Vec<blood_swift_kit.Node> = []
+        for item in all {
+            if item.category == cat {
+                let matches = q.is_empty() || item.kind.contains(q) || item.label.contains(q) || item.category.contains(q)
+                if matches {
+                    let tint = if item.is_non_visual { "orange" } else { "blue" }
+                    cat_rows.push(blood_swift_kit.icon_row(
+                        item.kind,
+                        kind_symbol(item.kind),
+                        tint,
+                        14.0,
+                        false,
+                        item.description,
+                        "add",
+                        item.kind
+                    ))
+                }
+            }
+        }
+        if !cat_rows.is_empty() {
+            let expanded = !q.is_empty() || cat == "Standard" || cat == "Business" || cat == "Data" || cat == "macOS"
+            sections.push(blood_swift_kit.disclosure_group(cat, expanded, cat_rows))
+        }
+    }
+
+    let form = active_form(s)
+    blood_swift_kit.with_style(
+        blood_swift_kit.vstack(0.0, 0.0, [
+            blood_swift_kit.hstack(4.0, 4.0, [
+                blood_swift_kit.quick_button("cursorarrow", "Select Form", "primary", "select", form.id, false),
+                blood_swift_kit.search_field("Filter components", s.palette_filter, "palette_filter"),
+            ]),
+            blood_swift_kit.divider(),
+            blood_swift_kit.scroll([
+                blood_swift_kit.vstack(4.0, 6.0, sections),
+            ]),
+        ]),
+        "expand"
+    )
+}
+
+/// Custom Blood Widget: Bottom Blood Status Bar.
+pub fn status_bar(s: IdeState) -> blood_swift_kit.Node {
+    let status_text = s.status.clone()
+    let dot_color = if s.dirty { "orange" } else { "green" }
+    let job_str = debug_job_label(s.debug_job)
+    blood_swift_kit.with_chrome(
+        blood_swift_kit.with_frame(
+            blood_swift_kit.hstack(8.0, 6.0, [
+                blood_swift_kit.with_chrome(blood_swift_kit.symbol("circle.fill"), "", dot_color, "", 0.0),
+                blood_swift_kit.caption(status_text),
+                blood_swift_kit.spacer(),
+                blood_swift_kit.badge(job_str),
+                blood_swift_kit.divider(),
+                blood_swift_kit.button(if s.show_console { "Output ●" } else { "Output" }, "toggle_console", ""),
+                blood_swift_kit.divider(),
+                blood_swift_kit.caption("Theme: ${s.appearance}"),
+                blood_swift_kit.divider(),
+                blood_swift_kit.caption("Blood 0.0.25"),
+            ]),
+            0.0,
+            24.0
+        ),
+        "chrome",
+        "primary",
+        "",
+        0.0
+    )
+}

@@ -8,6 +8,8 @@
     <string>Visual Blood</string>
     <key>CFBundleExecutable</key>
     <string>visual-blood</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>dev.dennisvriend.visual-blood</string>
     <key>CFBundleInfoDictionaryVersion</key>

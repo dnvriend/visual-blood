@@ -1,26 +1,979 @@
 namespace visual_blood_gui
 
-test "IDE pure MVU design workflow: add, nudge, edit props, switch mode" {
+test "Blood workbench defaults to dark mode, has no Run tab, and emits standalone BloodSwiftKit app code" {
     let s = new_state_in_memory()
+    assert s.appearance == "dark"
     assert s.mode == .Design
-    assert s.project.forms[0].components.len() == 6
+    assert s.debug_job == .Idle
+
+    let dark_win = build_window(s)
+    assert dark_win.appearance == "dark"
+    assert dark_win.control_size == "small"
+    let dark_json = std.json.encode(dark_win)
+    assert dark_json.contains("Structure")
+    assert dark_json.contains("Object Inspector")
+    assert dark_json.contains("Project Manager")
+    assert dark_json.contains("Tool Palette")
+    assert dark_json.contains("Compile & Run Standalone App")
+    assert dark_json.contains("Compile & Debug under LLDB")
+    assert !dark_json.contains("\"Run\",\"History\"")
+
+    // Verify standalone app codegen for active form
+    let form = active_form(s)
+    let unit_ns = safe_ident("${form.id}_unit")
+    let handlers = emit_handler_unit(unit_ns, form)
+    let main_src = emit_standalone_main(unit_ns, s.project.name, form, s.appearance)
+    assert handlers.contains("namespace ${unit_ns}")
+    assert handlers.contains("pub fn on_form_event")
+    assert main_src.contains("blood_swift_kit.Window")
+    assert main_src.contains("blood_swift_kit.next_event()")
+
+    on_pure(mut s, move Msg.SetAppearance("light"))
+    assert build_window(s).appearance == "light"
+    on_pure(mut s, move Msg.SetAppearance("system"))
+    assert build_window(s).appearance == "system"
+
+    on_pure(mut s, move Msg.ToggleBreakpoint(5))
+    assert breakpoints_csv(s.breakpoints) == "5"
+}
+
+test "Swift-less RAD MVU workflow: add, drag-move, corner-resize, undo/redo, new form, floating console" {
+    let s = new_state_in_memory()
+    assert s.project.forms[0].components.len() == 4
 
     on_pure(mut s, move Msg.AddFromPalette("TButton"))
-    assert s.project.forms[0].components.len() == 7
-    let added_id = s.selected_id.clone()
-    assert added_id == "TButton_1"
+    assert s.project.forms[0].components.len() == 5
+    assert s.selected_id == "TButton_1"
 
-    on_pure(mut s, move Msg.NudgeSelected(16, 8))
-    on_pure(mut s, move Msg.EditLabel("Export CSV"))
-    on_pure(mut s, move Msg.EditOnClick("on_export_csv"))
+    match message(blood_swift_kit.EventEnvelope { action: "canvas_move", value: "TButton_1:96:64" }) {
+        .Some(msg) => on_pure(mut s, move msg),
+        .None => assert false,
+    }
+    match message(blood_swift_kit.EventEnvelope { action: "canvas_resize", value: "TButton_1:160:40" }) {
+        .Some(msg) => on_pure(mut s, move msg),
+        .None => assert false,
+    }
     match find_selected(s) {
         .Some(c) => {
-            assert c.label == "Export CSV"
-            assert c.on_click == "on_export_csv"
+            assert c.x == 96
+            assert c.y == 64
+            assert c.w == 160
+            assert c.h == 40
         },
         .None => assert false,
     }
 
-    on_pure(mut s, move Msg.SetMode(.Run))
-    assert s.mode == .Run
+    on_pure(mut s, move Msg.Undo)
+    match find_selected(s) {
+        .Some(c) => assert c.w == 120,
+        .None => assert false,
+    }
+    on_pure(mut s, move Msg.Redo)
+    match find_selected(s) {
+        .Some(c) => assert c.w == 160,
+        .None => assert false,
+    }
+
+    on_pure(mut s, move Msg.NewForm)
+    assert s.project.forms.len() == 2
+    assert s.project.active_form == "Form2"
+
+    on_pure(mut s, move Msg.ToggleFloatDock("console"))
+    assert build_window(s).panels.len() == 1
+}
+
+test "Window config persistence, Recently Opened list + clear, and zero hardcoded sample menus" {
+    let s = new_state_in_memory()
+    let win_json = std.json.encode(build_window(s))
+    assert !win_json.contains("Open Component Portfolio")
+    assert !win_json.contains("Open Visual Boekhouden SKS")
+    assert win_json.contains("Recently Opened (Empty)")
+
+    s.recent_projects = add_recent_project(mut s.recent_projects, "/tmp/demo1/app.vbf.json")
+    s.recent_projects = add_recent_project(mut s.recent_projects, "/tmp/demo2/app.vbf.json")
+    s.recent_projects = add_recent_project(mut s.recent_projects, "/tmp/demo1/app.vbf.json")
+    assert s.recent_projects.len() == 2
+    assert s.recent_projects[0] == "/tmp/demo1/app.vbf.json"
+    let recent_json = std.json.encode(build_window(s))
+    assert recent_json.contains("Clear Recently Opened")
+    assert recent_json.contains("/tmp/demo1/app.vbf.json")
+
+    on_pure(mut s, move Msg.ClearRecent)
+    assert s.recent_projects.is_empty()
+
+    on_pure(mut s, move Msg.SetWindowSize(1600, 1000))
+    let resized = build_window(s)
+    assert resized.width == 1600.0
+    assert resized.height == 1000.0
+}
+
+
+test "Binary split-tree DockTree supports proportional resize, drag-snap move (left/right/top/bottom/tab), close-collapse, and multi-form tabs" {
+    let s = new_state_in_memory()
+    assert dock_contains(s.dock_tree.clone(), "structure")
+    assert dock_contains(s.dock_tree.clone(), "inspector")
+    assert dock_contains(s.dock_tree.clone(), "project")
+    assert dock_contains(s.dock_tree.clone(), "palette")
+    assert dock_contains(s.dock_tree.clone(), "form:Form1")
+
+    // Proportional resize updates ratio cleanly
+    on_pure(mut s, move Msg.DockResize("split_root", 240))
+    assert s.dock_tree.ratio == 240
+
+    // Drag Structure onto Project Manager center -> stacks as tab, auto-collapses old leaf
+    on_pure(mut s, move Msg.DockMove("structure", "leaf_project", "center"))
+    assert dock_contains(s.dock_tree.clone(), "structure")
+    assert dock_contains(s.dock_tree.clone(), "project")
+
+    // Adding Form2 appends form:Form2 tab to center document leaf
+    on_pure(mut s, move Msg.NewForm)
+    assert dock_contains(s.dock_tree.clone(), "form:Form2")
+
+    // Closing a pane removes it; restoring brings it back; Reset restores Blood default
+    on_pure(mut s, move Msg.DockClose("palette"))
+    assert !dock_contains(s.dock_tree.clone(), "palette")
+    on_pure(mut s, move Msg.DockRestore("palette"))
+    assert dock_contains(s.dock_tree.clone(), "palette")
+    on_pure(mut s, move Msg.ResetDockLayout)
+    assert s.dock_tree.ratio == 185
+}
+
+
+test "File -> Close Project clears active project, returns to Welcome Page, and strips form tabs" {
+    let s = new_state_in_memory()
+    let before = std.json.encode(build_window(s))
+    assert before.contains("Close Project")
+    assert dock_contains(s.dock_tree.clone(), "form:Form1")
+
+    on_pure(mut s, move Msg.CloseProject)
+    assert s.project.forms.is_empty()
+    assert s.project_path.is_empty()
+    assert s.mode == .Welcome
+    assert !dock_contains(s.dock_tree.clone(), "form:Form1")
+    assert build_window(s).title == "Visual Blood"
+}
+
+
+test "New Project custom modal sheet renders GUI/CLI selector, folder picker, and live target preview" {
+    let s = new_state_in_memory()
+    assert build_window(s).sheet == .None
+    s.active_dialog = .NewProject
+    s.new_project.name = "Telemetry Hub"
+    s.new_project.parent_dir = "/Users/dennisvriend/projects"
+    s.new_project.kind = "gui"
+    let w = build_window(s)
+    assert w.sheet != .None
+    let json = std.json.encode(w)
+    assert json.contains("New Visual Blood Project")
+    assert json.contains("Native macOS GUI + CLI")
+    assert json.contains("Choose Folder…")
+    assert json.contains("/Users/dennisvriend/projects/telemetry-hub")
+}
+
+
+test "Blood double-click event wiring generates handler stub, switches to Code, sets cursor_line, and checks syntax" {
+    let s = new_state_in_memory()
+    let (hname, ln) = wire_component_event(mut s, "btn_action", "")
+    assert hname == "on_action_click"
+    assert ln > 1
+    assert s.mode == .Code
+    assert s.cursor_line == ln
+    assert s.diagnostics.is_empty()
+
+    on_pure(mut s, move Msg.EditCode("namespace bad\npub fn broken() {\n  \"unterminated\n"))
+    assert s.diagnostics.len() == 2
+    let code_win = std.json.encode(build_window(s))
+    assert code_win.contains("Unterminated string literal")
+    assert code_win.contains("blood_swift_kit.Window")
+    assert code_win.contains("app.form1.lbl_title")
+    assert code_win.contains("app.form1.lbl_title.caption")
+    assert code_win.contains("app.form1.txt_input.text")
+}
+
+test "Blood multi-form codegen generates App, ModalResult, Show/ShowModal/Close, and sheet/panel rendering" {
+    let s = new_state_in_memory()
+    on_pure(mut s, move Msg.NewForm)
+    assert s.project.forms.len() == 2
+    assert visual_blood_core.main_form_id(s.project) == "Form1"
+
+    let main_src = emit_project_main("rad_Form1_unit", s.project, "dark")
+    assert main_src.contains("pub enum ModalResult")
+    assert main_src.contains("pub struct Form1")
+    assert main_src.contains("pub struct Form2")
+    assert main_src.contains("pub struct App")
+    assert main_src.contains("pub fn show_form2(mut app: App)")
+    assert main_src.contains("pub fn show_modal_form2(mut app: App)")
+    assert main_src.contains("pub fn close_modal_form2(mut app: App, result: ModalResult)")
+    assert main_src.contains("blood_swift_kit.panel(\"Form2\"")
+    assert main_src.contains("sheet: modal_sheet")
+
+    let unit1 = emit_handler_unit_for("rad_Form1_unit", s.project.forms[0], true)
+    assert unit1.contains("pub fn on_action_click(mut app: App)")
+    let unit2 = emit_handler_unit_for("rad_Form1_unit", s.project.forms[1], false)
+    assert unit2.contains("pub fn on_form2_closed(mut app: App, result: ModalResult)")
+
+    let comps = blood_completions_for(s)
+    let comps_json = std.json.encode(comps)
+    assert comps_json.contains("app.form2")
+    assert comps_json.contains("show_modal_form2")
+    assert comps_json.contains("close_modal_form2")
+}
+
+test "Project menu and Project Options sheet configure .app bundle metadata and output path" {
+    let s = new_state_in_memory()
+    let win_json = std.json.encode(build_window(s))
+    assert win_json.contains("Build Release .app")
+    assert win_json.contains("Reveal .app in Finder")
+    assert win_json.contains("Install .app to /Applications")
+    assert win_json.contains("Options…")
+
+    let draft = options_draft_from_project(s.project)
+    draft.app_name = "MyBloodApp"
+    draft.bundle_id = "com.example.mybloodapp"
+    draft.short_version = "1.2.0"
+    draft.build_config = "release"
+    draft.output_dir = "/tmp/vb-release-test"
+    apply_options_draft(mut s.project, draft)
+    assert s.project.options.app_name == "MyBloodApp"
+    assert s.project.options.bundle_id == "com.example.mybloodapp"
+    assert s.project.options.build_config == "release"
+    assert resolve_app_output_path(s, "rad_Form1_unit") == "/tmp/vb-release-test/MyBloodApp.app"
+
+    s.project_options = options_draft_from_project(s.project)
+    s.active_dialog = .ProjectOptions
+    let sheet_json = std.json.encode(build_window(s))
+    assert sheet_json.contains("Project Options")
+    assert sheet_json.contains("com.example.mybloodapp")
+
+    assert win_json.contains("About Visual Blood")
+    s.active_dialog = .About
+    let about_json = std.json.encode(build_window(s))
+    assert about_json.contains("About Visual Blood")
+    assert about_json.contains("BloodSwiftKit v")
+}
+
+test "Full RAD palette codegen: TDataGrid, choices, dates, nested layouts, TMainMenu, dialogs, and SQLite data-binding" {
+    let f = visual_blood_core.Form {
+        id: "JournaalForm",
+        title: "Boekhouden SKS",
+        layout: "hsplit",
+        components: [
+            visual_blood_core.Component { id: "nav_pane", kind: "TVStack", label: "Navigation" },
+            visual_blood_core.Component { id: "nav_tabs", kind: "TTabControl", label: "Views", text: "Journaal | Bank | Balans", parent: "nav_pane", on_change: "on_tab_change" },
+            visual_blood_core.Component { id: "main_pane", kind: "TVStack", label: "Main" },
+            visual_blood_core.Component { id: "toolbar_row", kind: "THStack", label: "Toolbar", parent: "main_pane" },
+            visual_blood_core.Component { id: "dt_from", kind: "TDatePicker", label: "From", text: "2026-01-01", parent: "toolbar_row", on_change: "on_date_change" },
+            visual_blood_core.Component { id: "year_pick", kind: "TPopUpButton", label: "Year", text: "2025 | 2026", parent: "toolbar_row" },
+            visual_blood_core.Component { id: "seg_mode", kind: "TSegmentedControl", label: "Mode", text: "All | Open | Confirmed", parent: "toolbar_row" },
+            visual_blood_core.Component { id: "grid_journal", kind: "TDataGrid", label: "Journaal", text: "ID | Date | Description | Amount", binding: "ds_journal", parent: "main_pane", on_change: "on_row_select" },
+            visual_blood_core.Component { id: "chart_rev", kind: "TChart", label: "Monthly", text: "Jan:1200 | Feb:1850", parent: "main_pane" },
+        ],
+        non_visuals: [
+            visual_blood_core.NonVisual { id: "db_sks", kind: "TSqliteConnection", target: "/tmp/sks.db" },
+            visual_blood_core.NonVisual { id: "q_journal", kind: "TQuery", target: "db_sks", query: "SELECT id, datum, omschrijving, bedrag FROM journaal" },
+            visual_blood_core.NonVisual { id: "ds_journal", kind: "TDataSource", target: "q_journal" },
+            visual_blood_core.NonVisual { id: "menu_file", kind: "TMainMenu", target: "Boekhouden", query: "Export CSV | Export PDF | Backup" },
+        ],
+    }
+    let p = visual_blood_core.Project {
+        name: "BoekhoudenSKS",
+        main_form: "JournaalForm",
+        active_form: "JournaalForm",
+        forms: [f],
+    }
+    let src = emit_project_main("boekhouden_unit", p, "dark")
+    assert src.contains("pub struct TDataGrid")
+    assert src.contains("pub struct TPicker")
+    assert src.contains("pub struct TChart")
+    assert src.contains("pub struct TService")
+    assert src.contains("blood_swift_kit.hsplit(nodes)")
+    assert src.contains("blood_swift_kit.tab_strip(")
+    assert src.contains("blood_swift_kit.date_picker(")
+    assert src.contains("blood_swift_kit.picker(")
+    assert src.contains("blood_swift_kit.segmented(")
+    assert src.contains("blood_swift_kit.table(form.grid_journal.columns.clone(), form.grid_journal.rows.clone()")
+    assert src.contains("blood_swift_kit.chart(form.chart_rev.caption.clone()")
+    assert src.contains("blood_swift_kit.menu(\"Boekhouden\"")
+    assert src.contains("pub fn confirm_dialog(")
+    assert src.contains("pub fn open_file(")
+    assert src.contains("pub fn save_file(")
+    assert src.contains("pub fn sqlite_query_table(")
+    assert src.contains("pub fn sqlite_exec(")
+    assert src.contains("pub fn refresh_journaalform_ds_journal(mut app: App)")
+    assert src.contains("app.journaalform.grid_journal.rows = rows.clone()")
+    assert !src.contains("card(\"TButton ·")
+    assert visual_blood_core.default_palette().len() >= 45
+}
+
+test "Layout modes (canvas/vstack/hstack/grid), parent nesting, and two-way binding state sync codegen" {
+    let f_canvas = visual_blood_core.Form {
+        id: "CanvasForm",
+        title: "Canvas",
+        layout: "canvas",
+        components: [
+            visual_blood_core.Component { id: "grp_box", kind: "TCard", label: "Details", x: 16, y: 24, w: 320, h: 180 },
+            visual_blood_core.Component { id: "dt_book", kind: "TDatePicker", label: "Booking Date", text: "2026-12-28", parent: "grp_box", on_change: "on_dt" },
+            visual_blood_core.Component { id: "cb_ok", kind: "TCheckBox", label: "Confirmed", text: "true", parent: "grp_box", on_change: "on_cb" },
+            visual_blood_core.Component { id: "sl_pct", kind: "TSlider", label: "Rate", text: "21", parent: "grp_box", on_change: "on_sl" },
+            visual_blood_core.Component { id: "lb_acc", kind: "TListBox", label: "Account", text: "1100 | 1110 | 8000", parent: "grp_box", on_change: "on_lb" },
+            visual_blood_core.Component { id: "grid_lines", kind: "TDataGrid", label: "Lines", text: "Account | Debet | Credit", x: 360, y: 24, w: 480, h: 240, on_change: "on_grid" },
+        ],
+    }
+    let p = visual_blood_core.Project {
+        name: "LayoutSyncTest",
+        main_form: "CanvasForm",
+        active_form: "CanvasForm",
+        forms: [f_canvas],
+    }
+    let src = emit_project_main("layout_sync_unit", p, "dark")
+    // Canvas layout uses blood_swift_kit.placed with coordinates
+    assert src.contains("blood_swift_kit.canvas(")
+    assert src.contains("blood_swift_kit.placed(")
+    // Nested children emitted inside parent container vector ch_grp_box
+    assert src.contains("let ch_grp_box: Vec<blood_swift_kit.Node> = []")
+    assert src.contains("ch_grp_box.push(blood_swift_kit.date_picker(")
+    assert src.contains("ch_grp_box.push(blood_swift_kit.checkbox(")
+    assert src.contains("ch_grp_box.push(blood_swift_kit.slider(")
+    assert src.contains("ch_grp_box.push(blood_swift_kit.list(")
+    // Two-way state sync in event dispatch for every bound control type
+    assert src.contains("app.canvasform.dt_book.text = e.value.clone();")
+    assert src.contains("app.canvasform.cb_ok.checked = e.number != 0;")
+    assert src.contains("app.canvasform.sl_pct.value = e.number;")
+    assert src.contains("app.canvasform.lb_acc.selected_index = e.number; app.canvasform.lb_acc.selected = e.value.clone();")
+    assert src.contains("app.canvasform.grid_lines.selected_row = e.value.clone();")
+    // Default slider init parses numeric text
+    assert src.contains("TSlider { caption: \"Rate\", value: 21, visible: true }")
+    // set_component_prop updates parent cleanly
+    visual_blood_core.set_component_prop(mut p, "grid_lines", "parent", "grp_box")
+    assert p.forms[0].components[5].parent == "grp_box"
+}
+
+test "IDE exposes first-class blood test runner in toolbar, Project menu, Code bar, and Structure pane" {
+    let s = new_state_in_memory()
+    let design_json = std.json.encode(build_window(s))
+    assert design_json.contains("Run Tests (⌘T)")
+    assert design_json.contains("Run Tests (blood test --guard)")
+    assert design_json.contains("run_tests")
+
+    s.mode = .Code
+    s.code_override = "namespace rad_Form1_unit\n\npub fn on_click(mut app: App) {}\n\ntest \"button updates status\" {\n    assert true\n}\n"
+    let code_json = std.json.encode(build_window(s))
+    assert code_json.contains("Run Tests (blood test)")
+    assert code_json.contains("test \\\"button updates status\\\"")
+}
+
+test "TMcpServer defaults to mcp_server and exposes editable transport, port, target, and enabled in Object Inspector" {
+    let s = new_state_in_memory()
+    assert s.project.forms[0].non_visuals[0].id == "mcp_server"
+    assert s.project.forms[0].non_visuals[0].port == 8765
+
+    on_pure(mut s, move Msg.SelectComponent("mcp_server"))
+    let insp_json = std.json.encode(build_window(s))
+    assert insp_json.contains("nv_port")
+    assert insp_json.contains("nv_transport")
+    assert insp_json.contains("nv_target")
+    assert insp_json.contains("nv_enabled")
+
+    on_pure(mut s, move Msg.EditServiceProp("transport", "http"))
+    on_pure(mut s, move Msg.EditServiceProp("port", "9090"))
+    assert s.project.forms[0].non_visuals[0].transport == "http"
+    assert s.project.forms[0].non_visuals[0].port == 9090
+
+    let src = emit_project_main("mcp_port_unit", s.project, "dark")
+    assert src.contains("transport: \"http\", port: 9090")
+}
+
+test "Unified GUI + Headless CLI REST Server, TUserStore, TAuthMiddleware, TRestEndpoint, and TRestClient codegen" {
+    let f = visual_blood_core.Form {
+        id: "ApiForm",
+        title: "Invoices API & Admin",
+        components: [
+            visual_blood_core.Component { id: "grid_users", kind: "TDataGrid", label: "Users", binding: "users_store" },
+            visual_blood_core.Component { id: "grid_invoices", kind: "TDataGrid", label: "Invoices", binding: "ds_invoices" },
+        ],
+        non_visuals: [
+            visual_blood_core.NonVisual { id: "db_main", kind: "TSqliteConnection", target: "/tmp/api.db" },
+            visual_blood_core.NonVisual { id: "users_store", kind: "TUserStore", target: "db_main", query: "admin | user" },
+            visual_blood_core.NonVisual { id: "q_invoices", kind: "TQuery", target: "db_main", query: "SELECT id, title, amount FROM invoices" },
+            visual_blood_core.NonVisual { id: "ds_invoices", kind: "TDataSource", target: "q_invoices" },
+            visual_blood_core.NonVisual { id: "http_api", kind: "THttpServer", target: "127.0.0.1", port: 8080 },
+            visual_blood_core.NonVisual { id: "auth_mw", kind: "TAuthMiddleware", target: "users_store", query: "86400" },
+            visual_blood_core.NonVisual { id: "ep_invoices", kind: "TRestEndpoint", target: "ds_invoices", path: "/api/invoices", methods: "CRUD", auth: "bearer" },
+            visual_blood_core.NonVisual { id: "ep_users", kind: "TRestEndpoint", target: "users_store", path: "/api/users", methods: "GET", auth: "role:admin" },
+            visual_blood_core.NonVisual { id: "client_api", kind: "TRestClient", target: "http://127.0.0.1:8080", path: "/api/invoices", auth: "bearer" },
+        ],
+    }
+    let p = visual_blood_core.Project {
+        name: "InvoicesPlatform",
+        main_form: "ApiForm",
+        active_form: "ApiForm",
+        forms: [f],
+    }
+
+    // 1. GUI build embeds UserStore, REST router, RestClient, and binds TDataGrid to users_store
+    let gui_src = emit_project_main("invoices_gui_unit", p, "dark")
+    assert gui_src.contains("pub fn user_store_init(")
+    assert gui_src.contains("pub fn user_create(")
+    assert gui_src.contains("pub fn user_verify_login(")
+    assert gui_src.contains("pub fn user_verify_token(")
+    assert gui_src.contains("pub fn refresh_apiform_users_store(mut app: App)")
+    assert gui_src.contains("app.apiform.grid_users.rows = rows.clone()")
+    assert gui_src.contains("pub fn rest_login(")
+    assert gui_src.contains("pub fn fetch_apiform_client_api(")
+    assert gui_src.contains("pub fn handle_http_request(")
+    assert gui_src.contains("/openapi.json")
+    assert gui_src.contains("/auth/login")
+    assert gui_src.contains("/api/invoices")
+    assert gui_src.contains("/api/users")
+    assert gui_src.contains("role != \"admin\"")
+
+    // 2. Headless CLI Server build has ZERO blood_swift_kit dependency and full REST + Auth router
+    let cli_src = emit_cli_server_main("invoices_srv_unit", p)
+    assert !cli_src.contains("blood_swift_kit")
+    assert cli_src.contains("pub fn handle_http_request(")
+    assert cli_src.contains("pub fn user_verify_login(")
+    assert cli_src.contains("/api/invoices")
+    assert cli_src.contains("/api/users")
+    assert cli_src.contains("127.0.0.1:8080")
+
+    // 3. IDE Inspector & Menu expose TRestEndpoint path/methods/auth and Build CLI REST Server
+    let s = new_state_in_memory()
+    s.project = p
+    on_pure(mut s, move Msg.SelectComponent("ep_invoices"))
+    let win_json = std.json.encode(build_window(s))
+    assert win_json.contains("Build CLI REST Server")
+    assert win_json.contains("Run CLI REST Server")
+    assert win_json.contains("run_server")
+    assert win_json.contains("nv_path")
+    assert win_json.contains("nv_methods")
+    assert win_json.contains("nv_auth")
+}
+
+test "Observability: ProjectOptions + TLogger (Loki JSONL file) + TOtelExporter (OTLP) + auto-tracing + zero-overhead opt-in" {
+    // 1. Zero-overhead opt-in: default project without TLogger/TOtelExporter emits NO obs_log or ObsContext
+    let base_s = new_state_in_memory()
+    let base_src = emit_project_main("no_obs_unit", base_s.project, "dark")
+    assert !base_src.contains("pub struct ObsContext")
+    assert !base_src.contains("pub fn obs_log(")
+
+    // 2. Project with TLogger + TOtelExporter + THttpServer + TDataGrid bound to TLogger
+    let f = visual_blood_core.Form {
+        id: "ObsForm",
+        title: "Observable App",
+        components: [
+            visual_blood_core.Component { id: "grid_logs", kind: "TDataGrid", label: "Live Logs", binding: "app_logger" },
+        ],
+        non_visuals: [
+            visual_blood_core.NonVisual { id: "app_logger", kind: "TLogger", target: "logs/app.jsonl", level: "info", sink: "file+stdout", query: "format=jsonl" },
+            visual_blood_core.NonVisual { id: "otel_out", kind: "TOtelExporter", target: "http://127.0.0.1:4318", transport: "http/json", port: 4318 },
+            visual_blood_core.NonVisual { id: "http_api", kind: "THttpServer", target: "127.0.0.1", port: 8080 },
+        ],
+    }
+    let p = visual_blood_core.Project {
+        name: "LokiReadyApp",
+        main_form: "ObsForm",
+        active_form: "ObsForm",
+        options: visual_blood_core.ProjectOptions {
+            obs_service_name: "boekhouden-api",
+            obs_environment: "prod",
+            obs_trace_ui: true,
+            obs_trace_http: true,
+            obs_trace_db: true,
+        },
+        forms: [f],
+    }
+
+    let gui_src = emit_project_main("obs_gui_unit", p, "dark")
+    assert gui_src.contains("pub struct ObsContext")
+    assert gui_src.contains("pub service: str = \"boekhouden-api\"")
+    assert gui_src.contains("pub environment: str = \"prod\"")
+    assert gui_src.contains("obs_append_file(app.obsform.app_logger.target.clone()")
+    assert gui_src.contains("/v1/logs")
+    assert gui_src.contains("/v1/metrics")
+    assert gui_src.contains("/v1/traces")
+    assert gui_src.contains("pub fn refresh_obsform_app_logger(mut app: App)")
+    assert gui_src.contains("app.obsform.grid_logs.rows = app.obs.recent_logs.clone()")
+    assert gui_src.contains("metric_inc(mut app, \"ui_events_total\", 1")
+    assert gui_src.contains("if path == \"/metrics\" && method == \"GET\"")
+
+    let cli_src = emit_cli_server_main("obs_cli_unit", p)
+    assert !cli_src.contains("blood_swift_kit")
+    assert cli_src.contains("pub struct ObsContext")
+    assert cli_src.contains("obs_render_prometheus_metrics(app)")
+    assert cli_src.contains("metric_inc(mut app, \"http_requests_total\", 1")
+
+    // 3. Inspector, Project Options sheet, and Code autocomplete expose observability controls
+    let s = new_state_in_memory()
+    s.project = p
+    on_pure(mut s, move Msg.SelectComponent("app_logger"))
+    let logger_json = std.json.encode(build_window(s))
+    assert logger_json.contains("nv_level")
+    assert logger_json.contains("nv_sink")
+
+    s.project_options = options_draft_from_project(s.project)
+    s.active_dialog = .ProjectOptions
+    let po_json = std.json.encode(build_window(s))
+    assert po_json.contains("po_obs_service")
+    assert po_json.contains("po_obs_ui")
+    assert po_json.contains("po_obs_http")
+    assert po_json.contains("po_obs_db")
+
+    let comps_json = std.json.encode(blood_completions_for(s))
+    assert comps_json.contains("log_info")
+    assert comps_json.contains("metric_inc")
+}
+
+test "Database components: PostgreSQL, SQLite 3, MariaDB/MySQL, Redis/Valkey, Embedded KV, and Parquet/Arrow" {
+    let f = visual_blood_core.Form {
+        id: "DataForm",
+        title: "Multi-DB Workbench",
+        components: [
+            visual_blood_core.Component { id: "grid_pg", kind: "TDataGrid", label: "Postgres Orders", binding: "ds_pg" },
+            visual_blood_core.Component { id: "grid_kv", kind: "TDataGrid", label: "KV Entries", binding: "kv_local" },
+            visual_blood_core.Component { id: "grid_pq", kind: "TDataGrid", label: "Parquet Events", binding: "pq_events" },
+        ],
+        non_visuals: [
+            visual_blood_core.NonVisual { id: "pg_main", kind: "TPostgresConnection", target: "postgres://postgres@127.0.0.1:5432/shop", transport: "tls", port: 5432 },
+            visual_blood_core.NonVisual { id: "q_pg", kind: "TQuery", target: "pg_main", query: "SELECT id, total FROM orders;" },
+            visual_blood_core.NonVisual { id: "ds_pg", kind: "TDataSource", target: "q_pg" },
+            visual_blood_core.NonVisual { id: "my_legacy", kind: "TMysqlConnection", target: "mysql://root@127.0.0.1:3306/erp", transport: "plain", port: 3306 },
+            visual_blood_core.NonVisual { id: "rd_cache", kind: "TRedisConnection", target: "redis://127.0.0.1:6379/0", transport: "redis", port: 6379 },
+            visual_blood_core.NonVisual { id: "kv_local", kind: "TKvStore", target: "data/kv" },
+            visual_blood_core.NonVisual { id: "pq_events", kind: "TParquetStore", target: "data/events.parquet" },
+            visual_blood_core.NonVisual { id: "ep_orders", kind: "TRestEndpoint", target: "ds_pg", path: "/api/orders", methods: "GET", auth: "public" },
+        ],
+    }
+    let p = visual_blood_core.Project {
+        name: "MultiDbApp",
+        main_form: "DataForm",
+        active_form: "DataForm",
+        forms: [f],
+    }
+
+    let gui_src = emit_project_main("multidb_gui_unit", p, "dark")
+    assert gui_src.contains("pub fn pg_query_table(")
+    assert gui_src.contains("pub fn mysql_query_table(")
+    assert gui_src.contains("pub fn redis_get(")
+    assert gui_src.contains("pub fn kv_put(")
+    assert gui_src.contains("pub fn kv_list_table(")
+    assert gui_src.contains("pub fn parquet_read_table(")
+    assert gui_src.contains("let (cols, rows) = pg_query_table(db, sql)")
+    assert gui_src.contains("pub fn refresh_dataform_kv_local(mut app: App)")
+    assert gui_src.contains("pub fn refresh_dataform_pq_events(mut app: App)")
+    assert gui_src.contains("let (cols, rows) = pg_query_table(app.dataform.pg_main.target.clone()")
+
+    let cli_src = emit_cli_server_main("multidb_cli_unit", p)
+    assert !cli_src.contains("blood_swift_kit")
+    assert cli_src.contains("pub fn pg_query_table(")
+    assert cli_src.contains("pub fn mysql_query_table(")
+    assert cli_src.contains("pub fn redis_get(")
+    assert cli_src.contains("pub fn kv_put(")
+    assert cli_src.contains("pub fn parquet_read_table(")
+
+    let s = new_state_in_memory()
+    s.project = p
+    on_pure(mut s, move Msg.SelectComponent("pg_main"))
+    let pg_json = std.json.encode(build_window(s))
+    assert pg_json.contains("nv_db_tls")
+    assert pg_json.contains("nv_port")
+
+    let comps_json = std.json.encode(blood_completions_for(s))
+    assert comps_json.contains("pg_query_table")
+    assert comps_json.contains("mysql_query_table")
+    assert comps_json.contains("redis_get")
+    assert comps_json.contains("kv_put")
+    assert comps_json.contains("parquet_read_table")
+}
+
+test "Phase 1 Business & Boekhouden components: zero-overhead opt-in, codegen, grid bindings, Inspector, autocomplete" {
+    // 1. Zero-overhead opt-in: starter project emits NONE of the Phase 1/2 helpers
+    let starter = visual_blood_core.default_starter_project()
+    let bare_src = emit_project_main("bare_unit", starter, "dark")
+    assert !bare_src.contains("pdf_write_html")
+    assert !bare_src.contains("csv_read_table")
+    assert !bare_src.contains("xml_parse_camt053_table")
+    assert !bare_src.contains("dec_parse_cents")
+    assert !bare_src.contains("blooddb_put")
+    assert !bare_src.contains("watch_scan_dir")
+    assert !bare_src.contains("archive_pack")
+
+    // 2. Boekhouden project with all 7 Phase 1 components + bound TDataGrids
+    let f = visual_blood_core.Form {
+        id: "BoekForm",
+        title: "Boekhouden SKS",
+        components: [
+            visual_blood_core.Component { id: "grid_csv", kind: "TDataGrid", label: "CSV Export", binding: "csv_store" },
+            visual_blood_core.Component { id: "grid_bank", kind: "TDataGrid", label: "camt.053 Bank", binding: "xml_bank" },
+            visual_blood_core.Component { id: "grid_bdb", kind: "TDataGrid", label: "BloodDB Ledger", binding: "bdb_main" },
+        ],
+        non_visuals: [
+            visual_blood_core.NonVisual { id: "pdf_balans", kind: "TPdfDocument", target: "export/balans.pdf" },
+            visual_blood_core.NonVisual { id: "csv_store", kind: "TCsvStore", target: "data/journaal.csv", transport: "semicolon" },
+            visual_blood_core.NonVisual { id: "xml_bank", kind: "TXmlParser", target: "imports/camt053.xml" },
+            visual_blood_core.NonVisual { id: "dec_eur", kind: "TDecimal", target: "EUR", transport: "nl-NL" },
+            visual_blood_core.NonVisual { id: "bdb_main", kind: "TBloodDB", target: "data/ledger.bdb", transport: "main" },
+            visual_blood_core.NonVisual { id: "watch_in", kind: "TFileWatcher", target: "inbox/" },
+            visual_blood_core.NonVisual { id: "arch_bak", kind: "TArchive", target: "backups/sks.zip", transport: "zip" },
+        ],
+    }
+    let p = visual_blood_core.Project { name: "BoekhoudenApp", main_form: "BoekForm", active_form: "BoekForm", forms: [f] }
+
+    let gui_src = emit_project_main("boek_gui_unit", p, "dark")
+    assert gui_src.contains("pub fn pdf_write_html(")
+    assert gui_src.contains("pub fn pdf_write_table_report(")
+    assert gui_src.contains("pub fn csv_read_table(")
+    assert gui_src.contains("pub fn csv_write_table(")
+    assert gui_src.contains("pub fn xml_parse_camt053_table(")
+    assert gui_src.contains("pub fn dec_parse_cents(")
+    assert gui_src.contains("pub fn dec_format_eur(")
+    assert gui_src.contains("pub fn blooddb_snapshot(")
+    assert gui_src.contains("pub fn watch_scan_dir(")
+    assert gui_src.contains("pub fn archive_pack(")
+    assert gui_src.contains("pub fn refresh_boekform_csv_store(mut app: App)")
+    assert gui_src.contains("pub fn refresh_boekform_xml_bank(mut app: App)")
+    assert gui_src.contains("pub fn refresh_boekform_bdb_main(mut app: App)")
+
+    let cli_src = emit_cli_server_main("boek_cli_unit", p)
+    assert !cli_src.contains("blood_swift_kit")
+    assert cli_src.contains("pub fn pdf_write_html(")
+    assert cli_src.contains("pub fn xml_parse_camt053_table(")
+    assert cli_src.contains("pub fn dec_format_eur(")
+
+    let s = new_state_in_memory()
+    s.project = p
+    on_pure(mut s, move Msg.SelectComponent("csv_store"))
+    let win_json = std.json.encode(build_window(s))
+    assert win_json.contains("nv_csv_delim")
+    assert win_json.contains("Business")
+
+    let comps_json = std.json.encode(blood_completions_for(s))
+    assert comps_json.contains("pdf_write_table_report")
+    assert comps_json.contains("csv_read_table")
+    assert comps_json.contains("xml_parse_camt053_table")
+    assert comps_json.contains("dec_format_eur")
+    assert comps_json.contains("blooddb_snapshot")
+    assert comps_json.contains("watch_diff_entries")
+    assert comps_json.contains("archive_pack")
+}
+
+test "Phase 2 Enterprise, Cloud & AI components: codegen, Inspector, autocomplete, CLI server parity" {
+    let f = visual_blood_core.Form {
+        id: "EntForm",
+        title: "Enterprise AI Hub",
+        components: [
+            visual_blood_core.Component { id: "grid_df", kind: "TDataGrid", label: "Analytics", binding: "df_sales" },
+            visual_blood_core.Component { id: "chart_df", kind: "TChart", label: "Revenue", binding: "df_sales" },
+            visual_blood_core.Component { id: "grid_voice", kind: "TDataGrid", label: "Transcripts", binding: "voice_rec" },
+        ],
+        non_visuals: [
+            visual_blood_core.NonVisual { id: "df_sales", kind: "TDataFrame", target: "data/sales.csv" },
+            visual_blood_core.NonVisual { id: "mailer_1", kind: "TMailer", target: "smtp://127.0.0.1:587", transport: "resend", port: 587 },
+            visual_blood_core.NonVisual { id: "auth_p", kind: "TAuthProvider", target: "auth.db" },
+            visual_blood_core.NonVisual { id: "aws_s3", kind: "TAwsService", target: "s3://acme-bucket/data", transport: "s3" },
+            visual_blood_core.NonVisual { id: "llm_1", kind: "TLlmClient", target: "https://api.openai.com/v1/responses", transport: "openai" },
+            visual_blood_core.NonVisual { id: "scraper_1", kind: "TWebScraper", target: "https://example.com" },
+            visual_blood_core.NonVisual { id: "bot_1", kind: "TBrowserBot", target: "http://127.0.0.1:9222", port: 9222 },
+            visual_blood_core.NonVisual { id: "voice_rec", kind: "TVoiceRecorder", target: "recordings/" },
+            visual_blood_core.NonVisual { id: "grpc_1", kind: "TGrpcClient", target: "127.0.0.1:50051", path: "/app.v1.Svc/Ping", transport: "tls", port: 50051 },
+            visual_blood_core.NonVisual { id: "sched_1", kind: "TScheduler", target: "*/15 * * * *", transport: "cron" },
+        ],
+    }
+    let p = visual_blood_core.Project { name: "EnterpriseApp", main_form: "EntForm", active_form: "EntForm", forms: [f] }
+
+    let gui_src = emit_project_main("ent_gui_unit", p, "dark")
+    assert gui_src.contains("pub fn df_group_sum(")
+    assert gui_src.contains("pub fn mailer_send(")
+    assert gui_src.contains("pub fn auth_verify_totp(")
+    assert gui_src.contains("pub fn aws_bedrock_invoke(")
+    assert gui_src.contains("pub fn llm_complete(")
+    assert gui_src.contains("pub fn llm_local_gguf(")
+    assert gui_src.contains("pub fn scrape_extract_links(")
+    assert gui_src.contains("pub fn browser_screenshot(")
+    assert gui_src.contains("pub fn voice_search_transcripts(")
+    assert gui_src.contains("pub fn grpc_call_unary(")
+    assert gui_src.contains("pub fn schedule_is_due(")
+    assert gui_src.contains("pub fn refresh_entform_df_sales(mut app: App)")
+    assert gui_src.contains("pub fn refresh_entform_voice_rec(mut app: App)")
+
+    let cli_src = emit_cli_server_main("ent_cli_unit", p)
+    assert !cli_src.contains("blood_swift_kit")
+    assert cli_src.contains("pub fn df_group_sum(")
+    assert cli_src.contains("pub fn llm_complete(")
+    assert cli_src.contains("pub fn grpc_call_unary(")
+    assert cli_src.contains("pub fn schedule_is_due(")
+
+    let s = new_state_in_memory()
+    s.project = p
+    on_pure(mut s, move Msg.SelectComponent("llm_1"))
+    let llm_json = std.json.encode(build_window(s))
+    assert llm_json.contains("nv_llm_provider")
+
+    on_pure(mut s, move Msg.SelectComponent("grpc_1"))
+    let grpc_json = std.json.encode(build_window(s))
+    assert grpc_json.contains("nv_grpc_tls")
+    assert grpc_json.contains("nv_port")
+
+    let comps_json = std.json.encode(blood_completions_for(s))
+    assert comps_json.contains("df_group_sum")
+    assert comps_json.contains("mailer_send")
+    assert comps_json.contains("auth_verify_totp")
+    assert comps_json.contains("aws_s3_put")
+    assert comps_json.contains("llm_local_gguf")
+    assert comps_json.contains("scrape_html_to_text")
+    assert comps_json.contains("browser_cdp_targets")
+    assert comps_json.contains("voice_transcribe_file")
+    assert comps_json.contains("grpc_health_check")
+    assert comps_json.contains("schedule_is_due")
+}
+
+test "TPrinter and TFormBuilder: printable form builder, CUPS printer codegen, Inspector, autocomplete" {
+    let f = visual_blood_core.Form {
+        id: "PrintForm",
+        title: "Invoice Printer",
+        components: [
+            visual_blood_core.Component {
+                id: "fb_invoice",
+                kind: "TFormBuilder",
+                label: "Factuur 2026-001",
+                text: "Factuurnr:INV-2026-001 | Klant:SKS BV | Bedrag:€ 1.250,00",
+                binding: "prt_office",
+            },
+        ],
+        non_visuals: [
+            visual_blood_core.NonVisual { id: "prt_office", kind: "TPrinter", target: "default", transport: "A4" },
+        ],
+    }
+    let p = visual_blood_core.Project { name: "PrintApp", main_form: "PrintForm", active_form: "PrintForm", forms: [f] }
+
+    let gui_src = emit_project_main("print_gui_unit", p, "dark")
+    assert gui_src.contains("pub struct TFormBuilder")
+    assert gui_src.contains("pub fn form_builder_new(")
+    assert gui_src.contains("pub fn form_builder_render_text(")
+    assert gui_src.contains("pub fn form_builder_render_html(")
+    assert gui_src.contains("pub fn printer_list(")
+    assert gui_src.contains("pub fn printer_print_text(")
+    assert gui_src.contains("pub fn printer_print_form(")
+    assert gui_src.contains("pub fn print_printform_prt_office(mut app: App)")
+
+    let s = new_state_in_memory()
+    s.project = p
+    on_pure(mut s, move Msg.SelectComponent("prt_office"))
+    let win_json = std.json.encode(build_window(s))
+    assert win_json.contains("nv_print_media")
+
+    let comps_json = std.json.encode(blood_completions_for(s))
+    assert comps_json.contains("printer_print_form")
+    assert comps_json.contains("printer_print_text")
+    assert comps_json.contains("form_builder_render_text")
+    assert comps_json.contains("form_builder_render_html")
+}
+
+test "blood-aws full suite + blood-mongo TMongoConnection: codegen, grid bindings, AWS palette, autocomplete" {
+    let f = visual_blood_core.Form {
+        id: "CloudForm",
+        title: "AWS & Mongo Workbench",
+        components: [
+            visual_blood_core.Component { id: "grid_s3", kind: "TDataGrid", label: "S3 Objects", binding: "aws_s3" },
+            visual_blood_core.Component { id: "grid_ddb", kind: "TDataGrid", label: "DynamoDB Items", binding: "aws_ddb" },
+            visual_blood_core.Component { id: "grid_mongo", kind: "TDataGrid", label: "Mongo Docs", binding: "mongo_main" },
+        ],
+        non_visuals: [
+            visual_blood_core.NonVisual { id: "mongo_main", kind: "TMongoConnection", target: "mongodb://127.0.0.1:27017/appdb", port: 27017 },
+            visual_blood_core.NonVisual { id: "aws_s3", kind: "TAwsS3", target: "s3://my-bucket/" },
+            visual_blood_core.NonVisual { id: "aws_ddb", kind: "TAwsDynamoDB", target: "orders" },
+            visual_blood_core.NonVisual { id: "aws_sqs", kind: "TAwsSqs", target: "https://sqs.eu-central-1.amazonaws.com/123/q" },
+            visual_blood_core.NonVisual { id: "aws_sns", kind: "TAwsSns", target: "arn:aws:sns:eu-central-1:123:alerts" },
+            visual_blood_core.NonVisual { id: "aws_lam", kind: "TAwsLambda", target: "process-order" },
+            visual_blood_core.NonVisual { id: "aws_eb", kind: "TAwsEventBridge", target: "default" },
+            visual_blood_core.NonVisual { id: "aws_br", kind: "TAwsBedrock", target: "anthropic.claude-3-5-sonnet-20241022-v2:0" },
+            visual_blood_core.NonVisual { id: "aws_sts", kind: "TAwsIamSts", target: "default" },
+        ],
+    }
+    let p = visual_blood_core.Project { name: "CloudApp", main_form: "CloudForm", active_form: "CloudForm", forms: [f] }
+
+    let gui_src = emit_project_main("cloud_gui_unit", p, "dark")
+    assert gui_src.contains("pub fn mongo_find_table(")
+    assert gui_src.contains("pub fn aws_s3_list_table(")
+    assert gui_src.contains("pub fn aws_dynamodb_scan_table(")
+    assert gui_src.contains("pub fn aws_sqs_send(")
+    assert gui_src.contains("pub fn aws_sns_publish(")
+    assert gui_src.contains("pub fn aws_lambda_invoke(")
+    assert gui_src.contains("pub fn aws_eventbridge_put(")
+    assert gui_src.contains("pub fn aws_bedrock_invoke(")
+    assert gui_src.contains("pub fn aws_sts_identity(")
+    assert gui_src.contains("pub fn refresh_cloudform_aws_s3(mut app: App)")
+    assert gui_src.contains("pub fn refresh_cloudform_aws_ddb(mut app: App)")
+    assert gui_src.contains("pub fn refresh_cloudform_mongo_main(mut app: App)")
+
+    let s = new_state_in_memory()
+    s.project = p
+    let win_json = std.json.encode(build_window(s))
+    assert win_json.contains("AWS")
+
+    let comps_json = std.json.encode(blood_completions_for(s))
+    assert comps_json.contains("mongo_find_table")
+    assert comps_json.contains("aws_s3_list_table")
+    assert comps_json.contains("aws_dynamodb_scan_table")
+    assert comps_json.contains("aws_sns_publish")
+    assert comps_json.contains("aws_lambda_invoke")
+    assert comps_json.contains("aws_eventbridge_put")
+    assert comps_json.contains("aws_sts_identity")
+}
+
+test "TRestConnection + TRestQuery + TDataSource scripted variables and 3-level master-detail cascade" {
+    let p = visual_blood_core.Project {
+        name: "RestMasterDetailDemo",
+        main_form: "Form1",
+        active_form: "Form1",
+        forms: [visual_blood_core.Form {
+            id: "Form1",
+            title: "JSONPlaceholder Explorer",
+            width: 1200,
+            height: 820,
+            components: [
+                visual_blood_core.Component { id: "txt_search", kind: "TTextField", label: "Filter", x: 16, y: 16, w: 280, h: 32 },
+                visual_blood_core.Component { id: "grid_users", kind: "TDataGrid", label: "Users", binding: "ds_users", text: "id | name | email | company.name", x: 16, y: 60, w: 1160, h: 220 },
+                visual_blood_core.Component { id: "grid_posts", kind: "TDataGrid", label: "Posts", binding: "ds_posts", text: "id | title", x: 16, y: 300, w: 560, h: 240 },
+                visual_blood_core.Component { id: "grid_comments", kind: "TDataGrid", label: "Comments", binding: "ds_comments", text: "id | name | email", x: 590, y: 300, w: 580, h: 240 },
+            ],
+            non_visuals: [
+                visual_blood_core.NonVisual { id: "rest_api", kind: "TRestConnection", target: "https://jsonplaceholder.typicode.com", auth: "public", query: "timeout_ms=15000;header.Accept=application/json" },
+                visual_blood_core.NonVisual { id: "rq_users", kind: "TRestQuery", target: "rest_api", path: "/users", methods: "GET", query: "root=;fields=id,name,username,email,company.name,address.city;auto_open=true" },
+                visual_blood_core.NonVisual { id: "ds_users", kind: "TDataSource", target: "rq_users" },
+                visual_blood_core.NonVisual { id: "rq_posts", kind: "TRestQuery", target: "rest_api", path: "/users/:user_id/posts", methods: "GET", query: "root=;fields=id,title,body;master=ds_users;master_fields=user_id:id" },
+                visual_blood_core.NonVisual { id: "ds_posts", kind: "TDataSource", target: "rq_posts" },
+                visual_blood_core.NonVisual { id: "rq_comments", kind: "TRestQuery", target: "rest_api", path: "/posts/:post_id/comments", methods: "GET", query: "root=;fields=id,name,email,body;master=ds_posts;master_fields=post_id:id" },
+                visual_blood_core.NonVisual { id: "ds_comments", kind: "TDataSource", target: "rq_comments" },
+            ],
+        }],
+    }
+
+    let gui_src = emit_project_main("rest_demo", p, "dark")
+    // Runtime JSON dataset & variable engine
+    assert gui_src.contains("pub fn rest_json_to_table(")
+    assert gui_src.contains("pub fn rest_expand_template(")
+    assert gui_src.contains("pub fn rest_query_table(")
+    assert gui_src.contains("pub fn grid_selected_cell(")
+    assert gui_src.contains("pub fn rest_set_var(")
+    // 3-level refresh functions + live UI vars + master-detail cascades
+    assert gui_src.contains("pub fn refresh_form1_ds_users(mut app: App)")
+    assert gui_src.contains("pub fn refresh_form1_ds_posts(mut app: App)")
+    assert gui_src.contains("pub fn refresh_form1_ds_comments(mut app: App)")
+    assert gui_src.contains("extra_vars.push([\"txt_search.text\"")
+    assert gui_src.contains("grid_selected_cell(app.form1.grid_users, \"id\")")
+    assert gui_src.contains("grid_selected_cell(app.form1.grid_posts, \"id\")")
+    assert gui_src.contains("rest_set_var(mut app.form1.rq_posts, \"user_id\"")
+    assert gui_src.contains("rest_set_var(mut app.form1.rq_comments, \"post_id\"")
+    // Row click auto-cascade in event dispatch + auto_open on startup
+    assert gui_src.contains("\"evt:Form1:grid_users\" => { app.form1.grid_users.selected_row = e.value.clone(); refresh_form1_ds_posts(mut app);")
+    assert gui_src.contains("\"evt:Form1:grid_posts\" => { app.form1.grid_posts.selected_row = e.value.clone(); refresh_form1_ds_comments(mut app);")
+    assert gui_src.contains("        refresh_form1_ds_users(mut app)\n        blood_swift_kit.render(render_app(app))")
+
+    // Registry & Inspector check
+    match visual_blood_core.registry_find("TRestQuery") {
+        .Some(pkg) => {
+            assert pkg.kind == "TRestQuery"
+            assert pkg.category == "Data"
+        },
+        .None => assert false,
+    }
+    let s = new_state_in_memory()
+    s.project = p
+    on_pure(mut s, move Msg.SelectComponent("rq_posts"))
+    let win_json = std.json.encode(build_window(s))
+    assert win_json.contains("nv_rest_method")
+    assert win_json.contains("nv_path")
+}
+
+test "Phase 3 components + blood-aws 1.5.0 + blood-smtp: codegen, bindings, inspector, autocomplete" {
+    let f = visual_blood_core.Form {
+        id: "Phase3Form",
+        title: "Phase 3 Ecosystem Suite",
+        components: [
+            visual_blood_core.Component { id: "grid_jobs", kind: "TDataGrid", label: "Jobs", binding: "jq_1" },
+            visual_blood_core.Component { id: "grid_olap", kind: "TDataGrid", label: "OLAP", binding: "olap_1" },
+            visual_blood_core.Component { id: "chart_olap", kind: "TChart", label: "Metrics", binding: "olap_1" },
+            visual_blood_core.Component { id: "grid_office", kind: "TDataGrid", label: "Sheet", binding: "doc_1" },
+            visual_blood_core.Component { id: "grid_rss", kind: "TDataGrid", label: "Feed", binding: "rss_1" },
+            visual_blood_core.Component { id: "grid_scent", kind: "TDataGrid", label: "Secret Findings", binding: "scent_1" },
+        ],
+        non_visuals: [
+            visual_blood_core.NonVisual { id: "jq_1", kind: "TJobQueue", target: "http://127.0.0.1:8090", port: 8090 },
+            visual_blood_core.NonVisual { id: "wf_1", kind: "TWorkflowGraph", target: "data/wf.db", transport: "sqlite" },
+            visual_blood_core.NonVisual { id: "ag_1", kind: "TAgentRunner", target: "data/agent.db", transport: "approval" },
+            visual_blood_core.NonVisual { id: "smtp_1", kind: "TSmtpMailer", target: "smtp.gmail.com", transport: "smtps", port: 465 },
+            visual_blood_core.NonVisual { id: "nats_1", kind: "TNatsBroker", target: "nats://127.0.0.1:4222", port: 4222 },
+            visual_blood_core.NonVisual { id: "mqtt_1", kind: "TMqttClient", target: "mqtt://127.0.0.1:1883", port: 1883 },
+            visual_blood_core.NonVisual { id: "amqp_1", kind: "TRabbitMqClient", target: "amqp://127.0.0.1:5672/", port: 5672 },
+            visual_blood_core.NonVisual { id: "gql_1", kind: "TGraphQlServer", target: "http://127.0.0.1:8080/graphql", path: "/graphql", port: 8080 },
+            visual_blood_core.NonVisual { id: "sr_1", kind: "TSignalRHub", target: "http://127.0.0.1:8080/hubs/app", path: "/hubs/app", port: 8080 },
+            visual_blood_core.NonVisual { id: "vec_1", kind: "TVectorIndex", target: "data/vec.hnsw", transport: "cosine" },
+            visual_blood_core.NonVisual { id: "sic_1", kind: "TSearchEngine", target: "http://127.0.0.1:7700", transport: "hybrid", port: 7700 },
+            visual_blood_core.NonVisual { id: "ch_1", kind: "TClickHouseConnection", target: "http://127.0.0.1:8123", port: 8123 },
+            visual_blood_core.NonVisual { id: "olap_1", kind: "TOlapEngine", target: "data/wh.parquet", transport: "parquet" },
+            visual_blood_core.NonVisual { id: "geo_1", kind: "TGeoSpatial", target: "data/places.geojson", transport: "geojson" },
+            visual_blood_core.NonVisual { id: "doc_1", kind: "TOfficeDocument", target: "docs/report.xlsx", transport: "xlsx" },
+            visual_blood_core.NonVisual { id: "tmpl_1", kind: "TTemplateEngine", target: "templates/inv.html", transport: "html" },
+            visual_blood_core.NonVisual { id: "sb_1", kind: "TScriptSandbox", target: "x * 2", transport: "expr" },
+            visual_blood_core.NonVisual { id: "rss_1", kind: "TRssFeed", target: "https://hnrss.org/frontpage", transport: "rss" },
+            visual_blood_core.NonVisual { id: "cf_1", kind: "TAwsCloudFront", target: "https://d111111abcdef8.cloudfront.net/a.pdf", transport: "signed_url" },
+            visual_blood_core.NonVisual { id: "ec_1", kind: "TAwsElastiCache", target: "cluster.cache.amazonaws.com", transport: "elasticache", port: 6379 },
+            visual_blood_core.NonVisual { id: "scent_1", kind: "TSecretScanner", target: "src/config.env", transport: "strict" },
+        ],
+    }
+    let p = visual_blood_core.Project { name: "Phase3App", main_form: "Phase3Form", active_form: "Phase3Form", forms: [f] }
+
+    let gui_src = emit_project_main("p3_unit", p, "dark")
+    assert gui_src.contains("pub fn job_enqueue(")
+    assert gui_src.contains("pub fn workflow_save_checkpoint(")
+    assert gui_src.contains("pub fn agent_request_approval(")
+    assert gui_src.contains("pub fn smtp_tls_send(")
+    assert gui_src.contains("pub fn smtp_is_address(")
+    assert gui_src.contains("pub fn nats_publish(")
+    assert gui_src.contains("pub fn mqtt_publish(")
+    assert gui_src.contains("pub fn amqp_publish(")
+    assert gui_src.contains("pub fn graphql_query_http(")
+    assert gui_src.contains("pub fn signalr_broadcast(")
+    assert gui_src.contains("pub fn vector_cosine_sim(")
+    assert gui_src.contains("pub fn search_query_table(")
+    assert gui_src.contains("pub fn clickhouse_query_table(")
+    assert gui_src.contains("pub fn olap_query_table(")
+    assert gui_src.contains("pub fn geo_haversine_km(")
+    assert gui_src.contains("pub fn office_read_sheet_table(")
+    assert gui_src.contains("pub fn tmpl_render(")
+    assert gui_src.contains("pub fn sandbox_eval_expr(")
+    assert gui_src.contains("pub fn rss_parse_xml_table(")
+    assert gui_src.contains("pub fn aws_lambda_extension_next(")
+    assert gui_src.contains("pub fn aws_lambda_otel_init(")
+    assert gui_src.contains("pub fn aws_cloudfront_sign_url(")
+    assert gui_src.contains("pub fn aws_elasticache_iam_token(")
+    assert gui_src.contains("pub fn refresh_phase3form_jq_1(mut app: App)")
+    assert gui_src.contains("pub fn refresh_phase3form_olap_1(mut app: App)")
+    assert gui_src.contains("pub fn refresh_phase3form_doc_1(mut app: App)")
+    assert gui_src.contains("pub fn refresh_phase3form_rss_1(mut app: App)")
+    assert gui_src.contains("pub fn secret_scan_text(")
+    assert gui_src.contains("pub fn secret_is_clean(")
+    assert gui_src.contains("pub fn refresh_phase3form_scent_1(mut app: App)")
+
+    let s = new_state_in_memory()
+    s.project = p
+    on_pure(mut s, move Msg.SelectComponent("smtp_1"))
+    let smtp_json = std.json.encode(build_window(s))
+    assert smtp_json.contains("nv_smtp_tls_mode")
+    assert smtp_json.contains("nv_port")
+
+    on_pure(mut s, move Msg.SelectComponent("cf_1"))
+    let cf_json = std.json.encode(build_window(s))
+    assert cf_json.contains("nv_cf_mode")
+
+    on_pure(mut s, move Msg.SelectComponent("scent_1"))
+    let scent_json = std.json.encode(build_window(s))
+    assert scent_json.contains("nv_scent_mode")
+
+    let comps_json = std.json.encode(blood_completions_for(s))
+    assert comps_json.contains("smtp_tls_send")
+    assert comps_json.contains("aws_cloudfront_sign_url")
+    assert comps_json.contains("aws_elasticache_iam_token")
+    assert comps_json.contains("office_read_sheet_table")
+    assert comps_json.contains("secret_scan_text")
 }

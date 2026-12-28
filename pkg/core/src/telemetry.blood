@@ -1,0 +1,106 @@
+namespace visual_blood_core
+
+pub const BSK_APPS_DIR: str = "/tmp/bsk-apps"
+
+@derive(std.Json, Eq)
+pub struct AppOutputSnapshot {
+    pub app_slug: str = "visual-blood"
+    pub project_name: str = ""
+    pub project_path: str = ""
+    pub active_form: str = ""
+    pub unit_name: str = ""
+    pub app_path: str = ""
+    pub binary_path: str = ""
+    pub source_path: str = ""
+    pub debug_state: str = "idle"
+    pub status: str = ""
+    pub active_debug_line: i64 = 0
+    pub breakpoints: Vec<i64> = []
+    pub build_ok: bool = true
+    pub build_log: str = ""
+    pub console_log: str = ""
+    pub editor_code: str = ""
+    pub editor_line: i64 = 1
+    pub diagnostics: Vec<CodeDiagnostic> = []
+    pub updated_seq: i64 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct IdeCommandRequest {
+    pub command: str = ""
+    pub value: str = ""
+    pub line: i64 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct IdeCommandResponse {
+    pub ok: bool = true
+    pub command: str = ""
+    pub status: str = ""
+    pub debug_state: str = "idle"
+    pub app_path: str = ""
+    pub binary_path: str = ""
+    pub source_path: str = ""
+    pub active_debug_line: i64 = 0
+    pub build_ok: bool = true
+    pub output: str = ""
+    pub error: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct FilteredLog {
+    pub text: str = ""
+    pub total_lines: i64 = 0
+    pub returned_lines: i64 = 0
+    pub truncated: bool = false
+}
+
+fn line_matches_stream(line: str, stream: str) -> bool {
+    if stream.is_empty() || stream == "all" {
+        return true
+    }
+    if stream == "build" {
+        return line.contains("[build]") || line.contains("[check]") || line.contains("error:") || line.contains("warning:") || line.contains("ok:")
+    }
+    if stream == "debug" {
+        return line.contains("[lldb-dap]") || line.contains("[process]") || line.contains("Paused") || line.contains("Breakpoint")
+    }
+    if stream == "run" {
+        if line.contains("[build]") || line.contains("[lldb-dap]") || line.contains("[open]") || line.contains("[save]") || line.contains("[form]") {
+            return false
+        }
+        return true
+    }
+    true
+}
+
+/// Filter a multi-line build/debug log by stream (`all`, `build`, `run`, `debug`)
+/// and cap to the last `max_lines` lines (`0` = unlimited) for context-budget-safe MCP output.
+pub fn filter_and_tail_log(log: str, stream: str, max_lines: i64) -> FilteredLog {
+    let matched: Vec<str> = []
+    for raw_line in log.lines() {
+        if line_matches_stream(raw_line, stream) {
+            matched.push(raw_line.clone())
+        }
+    }
+    let total = matched.len().to_i64()
+    let cap = if max_lines < 0 { 120 } else { max_lines }
+    let start_idx: u64 = if cap > 0 && total > cap { (total - cap).to_u64() } else { 0u64 }
+    let truncated = start_idx > 0u64
+    let out = ""
+    let i = start_idx
+    while i < matched.len() {
+        if i > start_idx {
+            out = "${out}\n"
+        }
+        out = "${out}${matched[i]}"
+        i = i + 1
+    }
+    let returned = (matched.len() - start_idx).to_i64()
+    FilteredLog {
+        text: out,
+        total_lines: total,
+        returned_lines: returned,
+        truncated: truncated,
+    }
+}

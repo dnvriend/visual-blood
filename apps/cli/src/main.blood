@@ -1,7 +1,15 @@
 namespace visual_blood_cli
 
-const DEFAULT_SKS_DB: str = "projects/visual-boekhouden-sks/sks-copy.db"
-const DEFAULT_VBF: str = "projects/visual-boekhouden-sks/app.vbf.json"
+const DEFAULT_VBF: str = "app.vbf.json"
+
+fn parse_cli_i64(raw: str, fallback: i64) -> i64 {
+    try {
+        std.text.parse_i64(raw.trim())?
+    } catch {
+        std.Malformed { .. } => fallback,
+        std.Overflow { .. } => fallback,
+    }
+}
 
 pub fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Clock } {
     if args.len() == 0 {
@@ -12,14 +20,85 @@ pub fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Clock } {
         return visual_blood_core.version_line()
     }
     if cmd == "--help" || cmd == "-h" || cmd == "help" {
-        return "Usage: visual-blood [init-boekhouden [path] | inspect <vbf> | codegen <vbf> | journaal [db] [filter] | mcp <vbf>]"
+        return "Usage: visual-blood [init [path] | new-project <name> <parent_dir> [--cli|--gui] | inspect <vbf> | codegen <vbf> | apps | screenshot [app] [out.png] | build-output [app] [tail] | debug-output [app] [stream] [tail] | build-app [build|run|debug] [app] | test-app [app] | debug-cmd <cmd> [line] [app] | mcp <vbf>]"
+    }
+    if cmd == "apps" {
+        return list_running_apps_json()
+    }
+    if cmd == "screenshot" {
+        let app = if args.len() > 1 { args[1].clone() } else { "" }
+        let out = if args.len() > 2 { args[2].clone() } else { "" }
+        return capture_running_app_screenshot(app, out)
+    }
+    if cmd == "diagnostics" {
+        let app = if args.len() > 1 { args[1].clone() } else { "" }
+        return get_app_diagnostics_json(app)
+    }
+    if cmd == "check-code" {
+        let app = if args.len() > 1 { args[1].clone() } else { "" }
+        return send_ide_command_json(app, "check_code", 0, 30000000000u64)
+    }
+    if cmd == "test-app" {
+        let app = if args.len() > 1 { args[1].clone() } else { "" }
+        return send_ide_command_json(app, "run_tests", 0, 60000000000u64)
+    }
+    if cmd == "get-code" {
+        let app = if args.len() > 1 { args[1].clone() } else { "" }
+        return get_app_code_json(app)
+    }
+    if cmd == "wire-event" {
+        if args.len() < 2 {
+            return "{\"ok\":false,\"error\":\"Usage: visual-blood wire-event <component_id> [app]\"}"
+        }
+        let app = if args.len() > 2 { args[2].clone() } else { "" }
+        return send_ide_command_with_value_json(app, "wire_event", args[1].clone(), 0, 10000000000u64)
+    }
+    if cmd == "build-output" {
+        let app = if args.len() > 1 { args[1].clone() } else { "" }
+        let tail = if args.len() > 2 { parse_cli_i64(args[2], 120) } else { 120 }
+        return get_app_build_output_json(app, tail)
+    }
+    if cmd == "debug-output" {
+        let app = if args.len() > 1 { args[1].clone() } else { "" }
+        let stream = if args.len() > 2 { args[2].clone() } else { "all" }
+        let tail = if args.len() > 3 { parse_cli_i64(args[3], 120) } else { 120 }
+        return get_app_debug_output_json(app, stream, tail)
+    }
+    if cmd == "build-app" {
+        let mode = if args.len() > 1 { args[1].clone() } else { "build" }
+        let app = if args.len() > 2 { args[2].clone() } else { "" }
+        let norm = if mode == "run" || mode == "debug" { mode } else if mode == "server" { "build_server" } else { "build" }
+        return send_ide_command_json(app, norm, 0, 60000000000u64)
+    }
+    if cmd == "debug-cmd" {
+        if args.len() < 2 {
+            return "{\"ok\":false,\"error\":\"Usage: visual-blood debug-cmd <stop|pause|continue|step_over|step_into|toggle_breakpoint|clear_output> [line] [app]\"}"
+        }
+        let sub = args[1].clone()
+        let line = if args.len() > 2 { parse_cli_i64(args[2], 0) } else { 0 }
+        let app = if args.len() > 3 { args[3].clone() } else { "" }
+        return send_ide_command_json(app, sub, line, 10000000000u64)
     }
     if cmd == "status" {
         return visual_blood_core.status_line(visual_blood_core.AppState {})
     }
-    if cmd == "init-boekhouden" {
+    if cmd == "new-project" {
+        if args.len() < 3 {
+            return "{\"ok\":false,\"error\":\"Usage: visual-blood new-project <name> <parent_dir> [--cli|--gui]\"}"
+        }
+        let kind = if args.len() > 3 && args[3] == "--cli" { "cli" } else { "gui" }
+        let res = visual_blood_core.scaffold_project(visual_blood_core.NewProjectSpec {
+            name: args[1].clone(),
+            parent_dir: args[2].clone(),
+            kind: kind,
+            include_mcp: true,
+            init_git: false,
+        })
+        return std.json.encode(res)
+    }
+    if cmd == "init" {
         let target = if args.len() > 1 { args[1].clone() } else { DEFAULT_VBF.clone() }
-        let p = visual_blood_core.default_boekhouden_project(DEFAULT_SKS_DB)
+        let p = visual_blood_core.default_starter_project()
         let json = visual_blood_core.project_to_json(p)
         try {
             std.sys.write_text(target, json)?
@@ -41,25 +120,7 @@ pub fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Clock } {
         let fi = visual_blood_core.active_form_index(p)
         return visual_blood_core.emit_blood_unit(p.forms[fi])
     }
-    if cmd == "journaal" {
-        let db = if args.len() > 1 { args[1].clone() } else { DEFAULT_SKS_DB.clone() }
-        let flt = if args.len() > 2 { args[2].clone() } else { "" }
-        let rows = try {
-            visual_blood_data.query_journaal(db, flt, 20)?
-        } catch {
-            err => return "SQLite error reading ${db}: ${std.text.show(err)}",
-        }
-        let out = "Journaal (${rows.len()} rows from ${db}):\n"
-        let i: u64 = 0
-        while i < rows.len() {
-            let r = rows[i].clone()
-            let amt = visual_blood_core.format_euro_cents(r.totaal_centen)
-            out.push("#${r.id} | ${r.datum} | ${r.status} | ${amt} | ${r.omschrijving}\n")
-            i = i + 1
-        }
-        return out
-    }
-    "Unknown command: ${cmd}\nUsage: visual-blood [init-boekhouden | inspect | codegen | journaal | mcp]"
+    "Unknown command: ${cmd}\nUsage: visual-blood [init | inspect | codegen | apps | screenshot | build-output | debug-output | build-app | debug-cmd | mcp]"
 }
 
 pub fn main() -> u8 {

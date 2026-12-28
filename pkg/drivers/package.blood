@@ -1,0 +1,21 @@
+Package {
+    name: "visual_blood_drivers"
+    version: "0.1.0"
+    src: "src"
+    caps: [.Fs, .Clock]
+    test_caps: [.Fs, .Clock]
+    ffi: Ffi { symbols: ["vb_drivers_count", "vb_drivers_registry_count"] }
+    deps: [
+        Dep { name: "visual_blood_core", caps: [] }
+        Dep { name: "pdf", source: .Blood, caps: [] }
+        Dep { name: "csv", source: .Blood, caps: [] }
+        Dep { name: "xml", source: .Blood, caps: [] }
+        Dep { name: "decimal", source: .Blood, caps: [] }
+        Dep { name: "zip", source: .Blood, caps: [] }
+        Dep { name: "tar", source: .Blood, caps: [] }
+        Dep { name: "kv", source: .Blood, caps: [.Fs] }
+        Dep { name: "cache", source: .Blood, caps: [] }
+        Dep { name: "parquet", source: .Blood, caps: [] }
+        Dep { name: "schedule", source: .Blood, caps: [.Clock] }
+    ]
+}

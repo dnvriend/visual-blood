@@ -19,6 +19,19 @@ sign_bin() {
 echo ">>> Packaging CLI: dist/${CLI_BIN}"
 sign_bin "dist/${CLI_BIN}"
 
+echo ">>> Building fat static driver archive: dist/libvisual_blood_fat.a"
+FAT_INPUTS=()
+if [[ -f "dist/libvisual_blood_drivers.a" ]]; then
+    FAT_INPUTS+=("dist/libvisual_blood_drivers.a")
+fi
+BSK_LIB="/Users/dennisvriend/projects/blood-swift-kit/pkg/blood_swift_kit/lib/libBloodSwiftKit.a"
+if [[ -f "$BSK_LIB" ]]; then
+    FAT_INPUTS+=("$BSK_LIB")
+fi
+if (( ${#FAT_INPUTS[@]} > 0 )); then
+    /usr/bin/libtool -static -o "dist/libvisual_blood_fat.a" "${FAT_INPUTS[@]}"
+fi
+
 if [[ "$INCLUDE_GUI" == "yes" ]]; then
     echo ">>> Packaging macOS GUI bundle: dist/${APP_NAME}.app"
     APP_STAGE="dist/.${APP_NAME}.app.staging"
@@ -33,6 +46,9 @@ if [[ "$INCLUDE_GUI" == "yes" ]]; then
 
     if [[ -f "macos/AppIcon.icns" ]]; then
         cp "macos/AppIcon.icns" "$APP_STAGE/Contents/Resources/AppIcon.icns"
+    fi
+    if [[ -f "dist/libvisual_blood_fat.a" ]]; then
+        cp "dist/libvisual_blood_fat.a" "$APP_STAGE/Contents/Resources/libvisual_blood_fat.a"
     fi
 
     codesign --force --sign - "$APP_STAGE/Contents/MacOS/${CLI_BIN}"

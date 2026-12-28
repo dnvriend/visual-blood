@@ -1,0 +1,61 @@
+namespace rest_auth_server
+
+test "REST auth lifecycle: 401 guard, register, login, role-based /api/users, CRUD /api/items, /metrics, and JSONL logs" {
+    provide { std.sys.Host } {
+        let db = "/tmp/vb-rest-auth-unit-test.db"
+        let log = "/tmp/vb-rest-auth-unit-test.jsonl"
+        try { std.sys.Fs.remove(db)? } catch { _ => () }
+        try { std.sys.Fs.remove(log)? } catch { _ => () }
+
+        let app = new_app(db, log)
+
+        // 1. Health & OpenAPI are public
+        let (c_h, b_h) = handle_http_request(mut app, "GET", "/health", "", "")
+        assert c_h == 200 && b_h.contains("\"ok\":true")
+        let (c_o, b_o) = handle_http_request(mut app, "GET", "/openapi.json", "", "")
+        assert c_o == 200 && b_o.contains("/api/items")
+
+        // 2. Unauthenticated request to /api/items is rejected with 401
+        let (c_unauth, _) = handle_http_request(mut app, "GET", "/api/items", "", "")
+        assert c_unauth == 401
+
+        // 3. Register regular user + admin user
+        let (c_reg1, _) = handle_http_request(mut app, "POST", "/auth/register", "", "{\"email\":\"user@sks.nl\",\"password\":\"pass123\",\"role\":\"user\"}")
+        assert c_reg1 == 201
+        let (c_reg2, _) = handle_http_request(mut app, "POST", "/auth/register", "", "{\"email\":\"admin@sks.nl\",\"password\":\"admin123\",\"role\":\"admin\"}")
+        assert c_reg2 == 201
+
+        // 4. Login as regular user -> Bearer token works on /api/items, forbidden (403) on /api/users
+        let (c_l1, b_l1) = handle_http_request(mut app, "POST", "/auth/login", "", "{\"email\":\"user@sks.nl\",\"password\":\"pass123\"}")
+        assert c_l1 == 200
+        let user_tok = rest_extract_json_str(b_l1, "token")
+        assert !user_tok.is_empty()
+
+        let (c_forb, _) = handle_http_request(mut app, "GET", "/api/users", "Bearer ${user_tok}", "")
+        assert c_forb == 403
+
+        // 5. Create & list items with Bearer token
+        let (c_post, b_post) = handle_http_request(mut app, "POST", "/api/items", "Bearer ${user_tok}", "{\"title\":\"Factuur 2026-001\",\"status\":\"booked\"}")
+        assert c_post == 201 && b_post.contains("Factuur 2026-001")
+        let (c_list, b_list) = handle_http_request(mut app, "GET", "/api/items", "Bearer ${user_tok}", "")
+        assert c_list == 200 && b_list.contains("Factuur 2026-001")
+
+        // 6. Login as admin -> /api/users returns 200 with both users
+        let (c_l2, b_l2) = handle_http_request(mut app, "POST", "/auth/login", "", "{\"email\":\"admin@sks.nl\",\"password\":\"admin123\"}")
+        assert c_l2 == 200
+        let admin_tok = rest_extract_json_str(b_l2, "token")
+        let (c_users, b_users) = handle_http_request(mut app, "GET", "/api/users", "Bearer ${admin_tok}", "")
+        assert c_users == 200 && b_users.contains("admin@sks.nl") && b_users.contains("user@sks.nl")
+
+        // 7. Prometheus /metrics & Loki JSONL log file written automatically
+        let (c_m, b_m) = handle_http_request(mut app, "GET", "/metrics", "", "")
+        assert c_m == 200 && b_m.contains("http_requests_total") && b_m.contains("auth_logins_total")
+        let log_txt = try { std.sys.Fs.read_text(log)? } catch { _ => "" }
+        assert log_txt.contains("\"service\":\"rest-auth-server\"")
+        assert log_txt.contains("\"path\":\"/api/items\"")
+        assert log_txt.contains("\"trace_id\":\"tr-")
+
+        try { std.sys.Fs.remove(db)? } catch { _ => () }
+        try { std.sys.Fs.remove(log)? } catch { _ => () }
+    }
+}

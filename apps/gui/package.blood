@@ -3,12 +3,19 @@ Package {
     version: "0.1.0"
     src: "src"
     entry: "visual_blood_gui.main"
-    caps: [.Fs, .Clock, .Stdio, .Env]
+    caps: [.Fs, .Clock, .Stdio, .Env, .Process]
     test_caps: [.Fs, .Clock]
     deps: [
         Dep { name: "visual_blood_core", caps: [] }
-        Dep { name: "visual_blood_data", caps: [.Fs, .Clock, .Stdio] }
-        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
-        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep {
+            name: "blood_swift_kit"
+            source: .Git {
+                url: "file:///Users/dennisvriend/projects/blood-swift-kit"
+                tag: "v0.9.14"
+                path: "pkg/blood_swift_kit"
+            }
+            caps: []
+            allow_ffi: true
+        }
     ]
 }

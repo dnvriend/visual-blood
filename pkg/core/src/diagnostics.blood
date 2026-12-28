@@ -1,0 +1,196 @@
+namespace visual_blood_core
+
+// Pure-Blood instant syntax checker & compiler diagnostic parser.
+// Works with zero external tools for instant squigglies, and parses `blood check --format=compact`
+// for full type/ownership diagnostics.
+
+@derive(std.Json, Eq)
+pub struct CodeDiagnostic {
+    pub line: i64 = 1
+    pub col: i64 = 1
+    pub end_col: i64 = 1
+    pub severity: str = "error"
+    pub message: str = ""
+    pub source: str = "syntax"
+}
+
+fn parse_diag_i64(raw: str, fallback: i64) -> i64 {
+    try {
+        std.text.parse_i64(raw.trim())?
+    } catch {
+        std.Malformed { .. } => fallback,
+        std.Overflow { .. } => fallback,
+    }
+}
+
+/// Instant pure-Blood lexical & delimiter syntax checker (unterminated strings, unmatched `{`/`}`, `(`/`)`, `[`/`]`).
+pub fn check_blood_syntax(code: str) -> Vec<CodeDiagnostic> {
+    let diags: Vec<CodeDiagnostic> = []
+    let brace_lines: Vec<i64> = []
+    let brace_cols: Vec<i64> = []
+    let paren_lines: Vec<i64> = []
+    let paren_cols: Vec<i64> = []
+    let bracket_lines: Vec<i64> = []
+    let bracket_cols: Vec<i64> = []
+
+    let line_num: i64 = 1
+    for raw_line in code.lines() {
+        let bs = std.bytes.of_str(raw_line)
+        let i: u64 = 0
+        let in_str = false
+        let str_start_col: i64 = 1
+        while i < bs.len() {
+            let b = bs[i]
+            let col = i.to_i64() + 1
+            if in_str {
+                if b == 92u8 && i + 1 < bs.len() {
+                    i = i + 2
+                    continue
+                }
+                if b == 34u8 {
+                    in_str = false
+                }
+                i = i + 1
+                continue
+            }
+            if b == 47u8 && i + 1 < bs.len() && bs[i + 1] == 47u8 {
+                break
+            }
+            if b == 34u8 {
+                in_str = true
+                str_start_col = col
+                i = i + 1
+                continue
+            }
+            if b == 123u8 {
+                brace_lines.push(line_num)
+                brace_cols.push(col)
+            } else if b == 125u8 {
+                if brace_lines.is_empty() {
+                    diags.push(CodeDiagnostic { line: line_num, col: col, end_col: col + 1, severity: "error", message: "Unexpected closing brace '}'", source: "syntax" })
+                } else {
+                    let _ = try { brace_lines.pop()? } catch { _ => 0 }
+                    let _ = try { brace_cols.pop()? } catch { _ => 0 }
+                }
+            } else if b == 40u8 {
+                paren_lines.push(line_num)
+                paren_cols.push(col)
+            } else if b == 41u8 {
+                if paren_lines.is_empty() {
+                    diags.push(CodeDiagnostic { line: line_num, col: col, end_col: col + 1, severity: "error", message: "Unexpected closing parenthesis ')'", source: "syntax" })
+                } else {
+                    let _ = try { paren_lines.pop()? } catch { _ => 0 }
+                    let _ = try { paren_cols.pop()? } catch { _ => 0 }
+                }
+            } else if b == 91u8 {
+                bracket_lines.push(line_num)
+                bracket_cols.push(col)
+            } else if b == 93u8 {
+                if bracket_lines.is_empty() {
+                    diags.push(CodeDiagnostic { line: line_num, col: col, end_col: col + 1, severity: "error", message: "Unexpected closing bracket ']'", source: "syntax" })
+                } else {
+                    let _ = try { bracket_lines.pop()? } catch { _ => 0 }
+                    let _ = try { bracket_cols.pop()? } catch { _ => 0 }
+                }
+            }
+            i = i + 1
+        }
+        if in_str {
+            diags.push(CodeDiagnostic {
+                line: line_num,
+                col: str_start_col,
+                end_col: bs.len().to_i64() + 1,
+                severity: "error",
+                message: "Unterminated string literal",
+                source: "syntax",
+            })
+        }
+        line_num = line_num + 1
+    }
+
+    let bi: u64 = 0
+    while bi < brace_lines.len() {
+        diags.push(CodeDiagnostic { line: brace_lines[bi], col: brace_cols[bi], end_col: brace_cols[bi] + 1, severity: "error", message: "Unclosed opening brace '{'", source: "syntax" })
+        bi = bi + 1
+    }
+    let pi: u64 = 0
+    while pi < paren_lines.len() {
+        diags.push(CodeDiagnostic { line: paren_lines[pi], col: paren_cols[pi], end_col: paren_cols[pi] + 1, severity: "error", message: "Unclosed opening parenthesis '('", source: "syntax" })
+        pi = pi + 1
+    }
+    let ki: u64 = 0
+    while ki < bracket_lines.len() {
+        diags.push(CodeDiagnostic { line: bracket_lines[ki], col: bracket_cols[ki], end_col: bracket_cols[ki] + 1, severity: "error", message: "Unclosed opening bracket '['", source: "syntax" })
+        ki = ki + 1
+    }
+    diags
+}
+
+/// Parse `blood check --all-errors --format=compact` output for `handlers.blood` into `CodeDiagnostic` spans.
+pub fn parse_blood_check_output(output: str, target_file: str) -> Vec<CodeDiagnostic> {
+    let diags: Vec<CodeDiagnostic> = []
+    let needle = if target_file.is_empty() { "handlers.blood:" } else { "${target_file}:" }
+    for raw_line in output.lines() {
+        let line = raw_line.trim()
+        if !line.contains(needle) {
+            continue
+        }
+        if line.starts_with("-->") {
+            continue
+        }
+        let pos = try { line.find(needle)? } catch { _ => continue }
+        let after = line[pos + needle.len()..line.len()].clone()
+        let parts = after.split(":")
+        if parts.len() >= 2 {
+            let ln = parse_diag_i64(parts[0], 1)
+            let col_raw = parts[1].split(" ")[0]
+            let col = parse_diag_i64(col_raw, 1)
+            let sev = if line.contains("warning") { "warning" } else { "error" }
+            let msg = line[0..pos].trim()
+            let clean_msg = if msg.ends_with(" at") && msg.len() > 3 { msg[0..msg.len() - 3].trim() } else { msg }
+            diags.push(CodeDiagnostic {
+                line: if ln > 0 { ln } else { 1 },
+                col: if col > 0 { col } else { 1 },
+                end_col: if col > 0 { col + 8 } else { 8 },
+                severity: sev,
+                message: if clean_msg.is_empty() { line.clone() } else { clean_msg },
+                source: "blood_check",
+            })
+        }
+    }
+    diags
+}
+
+/// Default Blood event key for a component kind (`on_change` for inputs, `on_click` for actions/lists).
+pub fn default_event_for_kind(kind: str) -> str {
+    match kind {
+        "TTextField" => "on_change",
+        "TSecureField" => "on_change",
+        "TFilterBar" => "on_change",
+        "TSwitch" => "on_change",
+        "TCheckBox" => "on_change",
+        "TMemo" => "on_change",
+        "TSlider" => "on_change",
+        "TStepper" => "on_change",
+        "TPopUpButton" => "on_change",
+        "TSegmentedControl" => "on_change",
+        "TRadioGroup" => "on_change",
+        "TDatePicker" => "on_change",
+        "TTimePicker" => "on_change",
+        "TColorPicker" => "on_change",
+        _ => "on_click",
+    }
+}
+
+/// Find the 1-based line number of `pub fn <fn_name>(` (or the body line right after it) in a Blood unit.
+pub fn find_handler_line(code: str, fn_name: str) -> i64 {
+    let sig = "pub fn ${fn_name}("
+    let ln: i64 = 1
+    for line in code.lines() {
+        if line.contains(sig) {
+            return ln + 1
+        }
+        ln = ln + 1
+    }
+    1
+}

@@ -11,6 +11,7 @@ pub struct Component {
     pub h: i64 = 36
     pub text: str = ""
     pub binding: str = ""
+    pub parent: str = ""
     pub on_click: str = ""
     pub on_change: str = ""
 }
@@ -21,6 +22,13 @@ pub struct NonVisual {
     pub kind: str
     pub target: str = ""
     pub query: str = ""
+    pub path: str = ""
+    pub methods: str = "GET"
+    pub auth: str = "public"
+    pub transport: str = "stdio"
+    pub port: i64 = 0
+    pub level: str = "info"
+    pub sink: str = "file"
     pub enabled: bool = true
 }
 
@@ -31,16 +39,72 @@ pub struct Form {
     pub width: i64 = 1120
     pub height: i64 = 720
     pub grid_size: i64 = 8
+    pub layout: str = "vstack"
     pub components: Vec<Component> = []
     pub non_visuals: Vec<NonVisual> = []
+    pub code: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct ProjectOptions {
+    pub app_name: str = ""
+    pub bundle_id: str = ""
+    pub short_version: str = "0.1.0"
+    pub build_number: str = "1"
+    pub min_macos: str = "15.0"
+    pub output_dir: str = "dist"
+    pub build_config: str = "debug"
+    pub icon_path: str = ""
+    pub codesign_identity: str = "-"
+    pub obs_service_name: str = ""
+    pub obs_environment: str = "dev"
+    pub obs_trace_ui: bool = true
+    pub obs_trace_http: bool = true
+    pub obs_trace_db: bool = true
 }
 
 @derive(Eq, std.Json)
 pub struct Project {
     pub name: str
     pub version: str = "0.1.0"
-    pub active_form: str = "frmJournaal"
+    pub main_form: str = "Form1"
+    pub active_form: str = "Form1"
+    pub options: ProjectOptions = ProjectOptions {}
     pub forms: Vec<Form> = []
+}
+
+pub fn main_form_id(p: Project) -> str {
+    if !p.main_form.is_empty() {
+        for f in p.forms {
+            if f.id == p.main_form {
+                return f.id.clone()
+            }
+        }
+    }
+    if !p.forms.is_empty() {
+        return p.forms[0].id.clone()
+    }
+    "Form1"
+}
+
+pub fn set_main_form(mut p: Project, form_id: str) {
+    for f in p.forms {
+        if f.id == form_id {
+            p.main_form = form_id.clone()
+            return
+        }
+    }
+}
+
+pub fn set_form_code(mut p: Project, form_id: str, code: str) {
+    let i: u64 = 0
+    while i < p.forms.len() {
+        if p.forms[i].id == form_id {
+            p.forms[i].code = code.clone()
+            return
+        }
+        i = i + 1
+    }
 }
 
 pub fn snap(v: i64, grid: i64) -> i64 {
@@ -94,7 +158,7 @@ pub fn add_component(mut p: Project, kind: str, id: str, label: str, x: i64, y: 
         y: snap(y, grid),
         w: spec.default_w,
         h: spec.default_h,
-        text: label.clone(),
+        text: if spec.text_title == "Text" && spec.default_text.is_empty() { label.clone() } else { spec.default_text.clone() },
         binding: "",
         on_click: "",
         on_change: "",
@@ -107,11 +171,42 @@ pub fn add_non_visual(mut p: Project, kind: str, id: str, target: str, query: st
         return
     }
     let fi = active_form_index(p)
+    let eff_target = if !target.is_empty() && target != "configured" { target.clone() } else { "" }
+    let eff_query = query.clone()
+    let eff_path = ""
+    let eff_methods = "GET"
+    let eff_auth = "public"
+    let eff_transport = "stdio"
+    let eff_port: i64 = 0
+    let eff_sink = "file"
+
+    match registry_find(kind.clone()) {
+        .Some(pkg) => {
+            if eff_target.is_empty() { eff_target = pkg.default_target.clone() }
+            if eff_query.is_empty() { eff_query = pkg.default_query.clone() }
+            eff_path = pkg.default_path.clone()
+            eff_methods = pkg.default_methods.clone()
+            eff_auth = pkg.default_auth.clone()
+            eff_transport = pkg.default_transport.clone()
+            eff_port = pkg.default_port
+            eff_sink = pkg.default_sink.clone()
+        },
+        .None => {
+            if eff_target.is_empty() { eff_target = target.clone() }
+        },
+    }
     let nv = NonVisual {
         id: id.clone(),
         kind: kind.clone(),
-        target: target.clone(),
-        query: query.clone(),
+        target: eff_target,
+        query: eff_query,
+        path: eff_path,
+        methods: eff_methods,
+        auth: eff_auth,
+        transport: eff_transport,
+        port: eff_port,
+        level: "info",
+        sink: eff_sink,
         enabled: true,
     }
     p.forms[fi].non_visuals.push(move nv)
@@ -169,6 +264,8 @@ pub fn set_component_prop(mut p: Project, id: str, prop: str, val: str) {
                 p.forms[fi].components[i].text = val.clone()
             } else if prop == "binding" {
                 p.forms[fi].components[i].binding = val.clone()
+            } else if prop == "parent" {
+                p.forms[fi].components[i].parent = val.clone()
             } else if prop == "on_click" {
                 p.forms[fi].components[i].on_click = val.clone()
             } else if prop == "on_change" {
@@ -177,6 +274,66 @@ pub fn set_component_prop(mut p: Project, id: str, prop: str, val: str) {
             return
         }
         i = i + 1
+    }
+}
+
+pub fn set_non_visual_prop(mut p: Project, id: str, prop: str, val: str) {
+    if p.forms.len() == 0 {
+        return
+    }
+    let fi = active_form_index(p)
+    let i: u64 = 0
+    while i < p.forms[fi].non_visuals.len() {
+        if p.forms[fi].non_visuals[i].id == id {
+            if prop == "target" {
+                p.forms[fi].non_visuals[i].target = val.clone()
+            } else if prop == "query" {
+                p.forms[fi].non_visuals[i].query = val.clone()
+            } else if prop == "path" {
+                p.forms[fi].non_visuals[i].path = val.clone()
+            } else if prop == "methods" {
+                p.forms[fi].non_visuals[i].methods = val.clone()
+            } else if prop == "auth" {
+                p.forms[fi].non_visuals[i].auth = val.clone()
+            } else if prop == "transport" {
+                p.forms[fi].non_visuals[i].transport = val.clone()
+            } else if prop == "level" {
+                p.forms[fi].non_visuals[i].level = val.clone()
+            } else if prop == "sink" {
+                p.forms[fi].non_visuals[i].sink = val.clone()
+            } else if prop == "port" {
+                let parsed = try { std.text.parse_i64(val.trim())? } catch { _ => p.forms[fi].non_visuals[i].port }
+                if parsed >= 0 && parsed <= 65535 {
+                    p.forms[fi].non_visuals[i].port = parsed
+                }
+            } else if prop == "enabled" {
+                let t = val.trim()
+                p.forms[fi].non_visuals[i].enabled = t == "true" || t == "1" || t == "on"
+            }
+            return
+        }
+        i = i + 1
+    }
+}
+
+pub fn set_form_prop(mut p: Project, prop: str, val: str) {
+    if p.forms.len() == 0 {
+        return
+    }
+    let fi = active_form_index(p)
+    if prop == "title" {
+        p.forms[fi].title = val.clone()
+    } else if prop == "layout" {
+        p.forms[fi].layout = val.clone()
+    } else if prop == "width" {
+        let n = try { std.text.parse_i64(val.trim())? } catch { _ => p.forms[fi].width }
+        if n >= 320 { p.forms[fi].width = n }
+    } else if prop == "height" {
+        let n = try { std.text.parse_i64(val.trim())? } catch { _ => p.forms[fi].height }
+        if n >= 240 { p.forms[fi].height = n }
+    } else if prop == "grid_size" {
+        let n = try { std.text.parse_i64(val.trim())? } catch { _ => p.forms[fi].grid_size }
+        if n >= 1 && n <= 64 { p.forms[fi].grid_size = n }
     }
 }
 
@@ -194,6 +351,56 @@ pub fn delete_component(mut p: Project, id: str) {
         i = i + 1
     }
     p.forms[fi].components = kept
+}
+
+pub fn delete_non_visual(mut p: Project, id: str) {
+    if p.forms.len() == 0 {
+        return
+    }
+    let fi = active_form_index(p)
+    let kept: Vec<NonVisual> = []
+    let i: u64 = 0
+    while i < p.forms[fi].non_visuals.len() {
+        if p.forms[fi].non_visuals[i].id != id {
+            kept.push(p.forms[fi].non_visuals[i].clone())
+        }
+        i = i + 1
+    }
+    p.forms[fi].non_visuals = kept
+}
+
+pub fn add_form(mut p: Project, id: str, title: str) {
+    let fid = if id.trim().is_empty() { "Form${p.forms.len() + 1}" } else { id.trim().clone() }
+    for f in p.forms {
+        if f.id == fid {
+            p.active_form = fid
+            return
+        }
+    }
+    let ftitle = if title.trim().is_empty() { fid.clone() } else { title.trim().clone() }
+    p.forms.push(Form {
+        id: fid.clone(),
+        title: ftitle,
+        width: 960,
+        height: 640,
+        grid_size: 8,
+    })
+    p.active_form = fid
+}
+
+pub fn set_project_option(mut p: Project, prop: str, val: str) {
+    if prop == "app_name" { p.options.app_name = val.clone() }
+    else if prop == "bundle_id" { p.options.bundle_id = val.clone() }
+    else if prop == "short_version" { p.options.short_version = val.clone() }
+    else if prop == "build_number" { p.options.build_number = val.clone() }
+    else if prop == "min_macos" { p.options.min_macos = val.clone() }
+    else if prop == "output_dir" { p.options.output_dir = val.clone() }
+    else if prop == "build_config" { p.options.build_config = val.clone() }
+    else if prop == "obs_service_name" { p.options.obs_service_name = val.clone() }
+    else if prop == "obs_environment" { p.options.obs_environment = val.clone() }
+    else if prop == "obs_trace_ui" { p.options.obs_trace_ui = val.trim() == "true" || val.trim() == "1" }
+    else if prop == "obs_trace_http" { p.options.obs_trace_http = val.trim() == "true" || val.trim() == "1" }
+    else if prop == "obs_trace_db" { p.options.obs_trace_db = val.trim() == "true" || val.trim() == "1" }
 }
 
 pub fn emit_blood_unit(f: Form) -> str {
@@ -224,132 +431,87 @@ pub fn emit_blood_unit(f: Form) -> str {
     out
 }
 
-pub fn default_boekhouden_project(db_path: str) -> Project {
+pub fn default_starter_project() -> Project {
     let comps: Vec<Component> = []
     comps.push(Component {
         id: "lbl_title",
         kind: "TLabel",
-        label: "Boekhouden SKS — Journaal",
+        label: "Project1 — Form1",
         x: 16,
         y: 16,
-        w: 360,
+        w: 320,
         h: 32,
-        text: "Stichting Kleurrijk Segbroek (ANBI)",
+        text: "Visual Blood Native macOS Form",
         binding: "",
         on_click: "",
         on_change: "",
     })
     comps.push(Component {
-        id: "flt_journaal",
-        kind: "TFilterBar",
-        label: "Filter Journaal",
+        id: "txt_input",
+        kind: "TTextField",
+        label: "Input",
         x: 16,
         y: 56,
-        w: 440,
-        h: 36,
+        w: 360,
+        h: 32,
         text: "",
-        binding: "ds_journaal.filter",
-        on_click: "",
-        on_change: "on_filter_change",
-    })
-    comps.push(Component {
-        id: "btn_refresh",
-        kind: "TButton",
-        label: "Ververs",
-        x: 472,
-        y: 56,
-        w: 112,
-        h: 36,
-        text: "Ververs",
         binding: "",
-        on_click: "on_refresh_click",
-        on_change: "",
+        on_click: "",
+        on_change: "on_input_change",
     })
     comps.push(Component {
-        id: "bdg_count",
-        kind: "TBadge",
-        label: "Posten",
-        x: 600,
+        id: "btn_action",
+        kind: "TButton",
+        label: "Run Action",
+        x: 392,
         y: 56,
         w: 120,
         h: 32,
-        text: "ds_journaal.count",
-        binding: "ds_journaal.count",
-        on_click: "",
+        text: "Run Action",
+        binding: "",
+        on_click: "on_action_click",
         on_change: "",
     })
     comps.push(Component {
-        id: "grd_journaal",
-        kind: "TDataGrid",
-        label: "Journaal Grid",
-        x: 16,
-        y: 104,
-        w: 720,
-        h: 360,
-        text: "Datum | Status | Bron | Omschrijving | Bedrag",
-        binding: "ds_journaal.rows",
-        on_click: "on_post_select",
-        on_change: "",
-    })
-    comps.push(Component {
-        id: "crd_detail",
-        kind: "TCard",
-        label: "Post Regels (Debet / Credit)",
-        x: 16,
-        y: 480,
-        w: 720,
-        h: 184,
-        text: "Selecteer een journaalpost om de regels te bekijken",
-        binding: "ds_regels.rows",
+        id: "bdg_status",
+        kind: "TBadge",
+        label: "Ready",
+        x: 528,
+        y: 56,
+        w: 104,
+        h: 28,
+        text: "Ready",
+        binding: "",
         on_click: "",
         on_change: "",
     })
 
     let nvs: Vec<NonVisual> = []
     nvs.push(NonVisual {
-        id: "sqlite_sks",
-        kind: "TSqliteConnection",
-        target: db_path.clone(),
-        query: "",
-        enabled: true,
-    })
-    nvs.push(NonVisual {
-        id: "qry_journaal",
-        kind: "TQuery",
-        target: "sqlite_sks",
-        query: "SELECT jp.id, jp.datum, jp.status, jp.bron, jp.omschrijving, COALESCE(SUM(jr.debet), 0) AS totaal_centen FROM journaalpost jp LEFT JOIN journaalregel jr ON jr.journaalpost_id = jp.id GROUP BY jp.id ORDER BY jp.datum DESC, jp.id DESC",
-        enabled: true,
-    })
-    nvs.push(NonVisual {
-        id: "ds_journaal",
-        kind: "TDataSource",
-        target: "qry_journaal",
-        query: "live_refresh=true",
-        enabled: true,
-    })
-    nvs.push(NonVisual {
-        id: "mcp_door",
+        id: "mcp_server",
         kind: "TMcpServer",
-        target: "stdio://visual-blood-mcp",
+        target: "http://127.0.0.1:8765/mcp",
         query: "realtime_ide_sync=true",
+        transport: "stdio",
+        port: 8765,
         enabled: true,
     })
 
     let forms: Vec<Form> = []
     forms.push(Form {
-        id: "frmJournaal",
-        title: "Visual Boekhouden SKS — Journaal",
-        width: 1120,
-        height: 720,
+        id: "Form1",
+        title: "Form1",
+        width: 800,
+        height: 520,
         grid_size: 8,
         components: comps,
         non_visuals: nvs,
     })
 
     Project {
-        name: "visual-boekhouden-sks",
+        name: "Project1",
         version: "0.1.0",
-        active_form: "frmJournaal",
+        active_form: "Form1",
         forms,
     }
 }

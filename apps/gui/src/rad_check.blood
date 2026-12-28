@@ -1,0 +1,289 @@
+namespace visual_blood_gui
+
+// Blood RAD Double-Click Event Wiring, Live Blood Syntax/Type Checking, and Context Completions.
+
+pub fn active_unit_code(s: IdeState) -> str {
+    let form = active_form(s)
+    let unit_ns = project_unit_ns(s.project)
+    let main_id = visual_blood_core.main_form_id(s.project)
+    if !s.code_override.is_empty() {
+        s.code_override.clone()
+    } else if !form.code.is_empty() {
+        form.code.clone()
+    } else {
+        emit_handler_unit_for(unit_ns, form, form.id == main_id)
+    }
+}
+
+/// Blood RAD event wiring: bind default (or explicit) event on `component_id`,
+/// ensure a handler stub exists in `s.code_override`, switch to Code view, and jump cursor inside it.
+pub fn wire_component_event(mut s: IdeState, component_id: str, event_key_opt: str) -> (str, i64) {
+    let form = active_form(s)
+    let target_comp = Option<visual_blood_core.Component>.None
+    for c in form.components {
+        if c.id == component_id {
+            target_comp = .Some(c.clone())
+        }
+    }
+    let c = match target_comp {
+        .Some(found) => found,
+        .None => return ("", 1),
+    }
+
+    s.selected_id = c.id.clone()
+    let ev = if event_key_opt.is_empty() {
+        visual_blood_core.default_event_for_kind(c.kind)
+    } else {
+        event_key_opt.clone()
+    }
+    let existing = if ev == "on_change" { c.on_change.clone() } else { c.on_click.clone() }
+    let handler_name = if existing.is_empty() {
+        safe_ident("${c.id}_${ev}")
+    } else {
+        safe_ident(existing)
+    }
+    if existing.is_empty() {
+        push_undo(mut s)
+        visual_blood_core.set_component_prop(mut s.project, c.id, ev.clone(), handler_name.clone())
+    }
+
+    let updated_form = active_form(s)
+    let unit_ns = project_unit_ns(s.project)
+    let main_id = visual_blood_core.main_form_id(s.project)
+    let fname = form_field_name(updated_form.id)
+    let code = if !s.code_override.is_empty() {
+        s.code_override.clone()
+    } else if !updated_form.code.is_empty() {
+        updated_form.code.clone()
+    } else {
+        emit_handler_unit_for(unit_ns, updated_form, updated_form.id == main_id)
+    }
+    let sig = "pub fn ${handler_name}("
+    if !code.contains(sig) {
+        let stub = if ev == "on_change" {
+            "\npub fn ${handler_name}(mut app: App, val: str) {\n    app.${fname}.status = \"Changed ${escape_blood_str(c.id)} -> $${val}\"\n}\n"
+        } else {
+            "\npub fn ${handler_name}(mut app: App) {\n    app.${fname}.status = \"Clicked ${escape_blood_str(c.id)} (${escape_blood_str(c.label)})\"\n}\n"
+        }
+        code = "${code}${stub}"
+    }
+    s.code_override = code.clone()
+    visual_blood_core.set_form_code(mut s.project, updated_form.id, code.clone())
+    let target_line = visual_blood_core.find_handler_line(code.clone(), handler_name.clone())
+    s.cursor_line = target_line
+    s.mode = .Code
+    s.dock_tree = dock_activate_pane(s.dock_tree.clone(), "form:${updated_form.id}")
+    s.diagnostics = visual_blood_core.check_blood_syntax(code)
+    s.status = "Wired ${c.id}.${ev} -> ${handler_name}() (line ${target_line})"
+    s.console_log = "${s.console_log}[event] ${c.id}.${ev} -> ${handler_name}() @ line ${target_line}\n"
+    (handler_name, target_line)
+}
+
+/// Build context-aware 3-level Blood auto-completion suggestions across ALL forms in the project:
+/// `app` -> `app.<form>` -> `app.<form>.<control>` -> `app.<form>.<control>.<prop>`, plus lifecycle helpers.
+pub fn blood_completions_for(s: IdeState) -> Vec<str> {
+    let main_id = visual_blood_core.main_form_id(s.project)
+    let items: Vec<str> = [
+        "app",
+        "app.running",
+        "app.active_modal",
+        "close_app",
+        "ModalResult.None",
+        "ModalResult.Ok",
+        "ModalResult.Cancel",
+    ]
+    if project_needs_obs_runtime(s.project) {
+        items.push("app.obs")
+        items.push("log_debug")
+        items.push("log_info")
+        items.push("log_warn")
+        items.push("log_error")
+        items.push("metric_inc")
+        items.push("obs_start_span")
+    }
+    // Registry-driven autocomplete: every non-visual component placed on a form exposes its helpers automatically.
+    for pkg in visual_blood_core.project_used_packages(s.project) {
+        for h in pkg.helpers {
+            let dup = false
+            for ex in items { if ex == h { dup = true } }
+            if !dup { items.push(h.clone()) }
+        }
+    }
+    let has_fb = project_has_nv_kind(s.project, "TPrinter")
+    for f in s.project.forms {
+        for c in f.components { if c.kind == "TFormBuilder" { has_fb = true } }
+    }
+    if has_fb {
+        for h in ["form_builder_new", "form_builder_add_section", "form_builder_add_field", "form_builder_set_field", "form_builder_get_field", "form_builder_render_text", "form_builder_render_html"] {
+            items.push(h.clone())
+        }
+    }
+    for f in s.project.forms {
+        let fname = form_field_name(f.id)
+        let is_main = f.id == main_id
+        items.push("app.${fname}")
+        items.push("app.${fname}.title")
+        items.push("app.${fname}.status")
+        items.push("app.${fname}.visible")
+        items.push("app.${fname}.modal")
+        items.push("app.${fname}.modal_result")
+        items.push("show_${fname}")
+        items.push("close_${fname}")
+        if !is_main {
+            items.push("show_modal_${fname}")
+            items.push("close_modal_${fname}")
+            items.push("on_${fname}_closed")
+        }
+        for c in f.components {
+            let cid = safe_ident(c.id)
+            items.push("app.${fname}.${cid}")
+            for prop in control_props_for_kind(c.kind) {
+                items.push("app.${fname}.${cid}.${prop}")
+            }
+        }
+    }
+    for f in s.project.forms {
+        items.push(form_struct_name(f.id))
+        for c in f.components {
+            if !c.on_click.is_empty() { items.push(safe_ident(c.on_click)) }
+            if !c.on_change.is_empty() { items.push(safe_ident(c.on_change)) }
+        }
+    }
+    items.push("on_form_event")
+    let extras: Vec<str> = [
+        "App", "ModalResult", "TLabel", "TButton", "TTextField", "TSwitch", "TSlider", "TCard",
+        "namespace", "pub fn", "let", "mut", "struct", "enum", "match",
+        "if", "else", "for", "while", "loop", "return", "try", "catch",
+        "needs", "fails", "provide", "assert",
+        "str", "i64", "u64", "f64", "bool", "Vec", "Option", "Result",
+        "std.text.show", "std.text.parse_i64", "std.json.encode", "std.json.decode",
+        "std.sys.Fs.read_text", "std.sys.write_text", "std.sys.Clock.now",
+        "blood_swift_kit.Window", "blood_swift_kit.vstack", "blood_swift_kit.hstack",
+        "blood_swift_kit.heading", "blood_swift_kit.text", "blood_swift_kit.badge",
+        "blood_swift_kit.primary_button", "blood_swift_kit.button", "blood_swift_kit.text_field",
+        "blood_swift_kit.card", "blood_swift_kit.table", "blood_swift_kit.divider",
+    ]
+    for x in extras {
+        items.push(x.clone())
+    }
+    items
+}
+
+/// Convert core diagnostics to BloodSwiftKit `Diagnostic` spans for wavy squigglies & hover tooltips.
+pub fn to_bsk_diagnostics(diags: Vec<visual_blood_core.CodeDiagnostic>) -> Vec<blood_swift_kit.Diagnostic> {
+    let out: Vec<blood_swift_kit.Diagnostic> = []
+    for d in diags {
+        out.push(blood_swift_kit.Diagnostic {
+            line: d.line,
+            col: d.col,
+            end_col: d.end_col,
+            severity: d.severity.clone(),
+            message: d.message.clone(),
+        })
+    }
+    out
+}
+
+/// Run instant pure-Blood syntax check + real `blood check --all-errors --format=compact` on the active unit.
+pub fn run_blood_check_on_unit(mut s: IdeState) -> Vec<visual_blood_core.CodeDiagnostic> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let code = active_unit_code(s)
+    let syntax_diags = visual_blood_core.check_blood_syntax(code.clone())
+    if !syntax_diags.is_empty() {
+        s.diagnostics = syntax_diags.clone()
+        s.status = "Syntax check: ${syntax_diags.len()} error(s)"
+        return syntax_diags
+    }
+
+    let form = active_form(s)
+    if form.id.is_empty() {
+        s.diagnostics = []
+        return []
+    }
+    let unit_ns = project_unit_ns(s.project)
+    let active_fname = form_field_name(form.id)
+    let root = "/tmp/visual-blood-builds/${unit_ns}"
+    let src_dir = "${root}/src"
+    let unit_file = "${active_fname}_unit.blood"
+
+    try { std.sys.Fs.make_dir_all(src_dir)? } catch { _ => return [] }
+    let eff_caps = visual_blood_core.emit_package_blood_caps(s.project, [".Fs", ".Clock", ".Stdio", ".Env", ".Process"])
+    let extra_deps = visual_blood_core.emit_package_blood_deps(s.project)
+    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    test_caps: ${eff_caps}\n    deps: [\n${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.9.14\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+    try {
+        std.sys.write_text("${root}/package.blood", pkg_manifest)?
+    } catch {
+        _ => return [],
+    }
+    if !stage_project_sources(s, unit_ns, src_dir) {
+        return []
+    }
+
+    let blood_bin = find_blood_bin()
+    let _ = ensure_staged_pkg_ready(blood_bin, root)
+
+    let (ok, out) = run_step(blood_bin, ["check", "--all-errors", "--format=compact"], root)
+    if ok {
+        s.diagnostics = []
+        s.status = "blood check: ok (0 errors)"
+        s.console_log = "${s.console_log}[check] ${unit_ns}: ok (0 errors)\n"
+        return []
+    }
+    let parsed = visual_blood_core.parse_blood_check_output(out.clone(), unit_file)
+    let final_diags = if parsed.is_empty() {
+        [visual_blood_core.CodeDiagnostic { line: 1, col: 1, end_col: 12, severity: "error", message: out.trim().clone(), source: "blood_check" }]
+    } else {
+        parsed
+    }
+    s.diagnostics = final_diags.clone()
+    s.status = "blood check: ${final_diags.len()} error(s)"
+    s.console_log = "${s.console_log}[check] ${out}"
+    final_diags
+}
+
+/// Run `blood test --guard` for the open project (either directly in its Blood workspace root
+/// when `workspace.blood` exists, or against the staged multi-form generated package).
+pub fn run_blood_tests_on_project(mut s: IdeState) -> (bool, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    s.show_console = true
+    let blood_bin = find_blood_bin()
+    let proj_dir = dir_of_path(s.project_path)
+    if !proj_dir.is_empty() && file_exists("${proj_dir}/workspace.blood") {
+        let (ok, out) = run_step(blood_bin, ["test", "--guard"], proj_dir.clone())
+        s.last_build_ok = ok
+        s.last_build_log = "[test] blood test --guard (${proj_dir})\n${out}"
+        s.console_log = "${s.console_log}[test] blood test --guard (${proj_dir})\n${out}"
+        s.status = if ok { "Tests passed (workspace)" } else { "Tests failed — see Output" }
+        return (ok, out)
+    }
+
+    let form = active_form(s)
+    if form.id.is_empty() {
+        s.status = "No active form to test"
+        return (false, "No active form")
+    }
+    let unit_ns = project_unit_ns(s.project)
+    let root = "/tmp/visual-blood-builds/${unit_ns}"
+    let src_dir = "${root}/src"
+    try { std.sys.Fs.make_dir_all(src_dir)? } catch { _ => return (false, "Failed to create staging dir") }
+    let eff_caps = visual_blood_core.emit_package_blood_caps(s.project, [".Fs", ".Clock", ".Stdio", ".Env", ".Process"])
+    let extra_deps = visual_blood_core.emit_package_blood_deps(s.project)
+    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    test_caps: ${eff_caps}\n    deps: [\n${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.9.14\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+    try { std.sys.write_text("${root}/package.blood", pkg_manifest)? } catch { _ => return (false, "Failed to write package.blood") }
+    if !stage_project_sources(s, unit_ns, src_dir) {
+        return (false, "Failed to stage project sources")
+    }
+    let _ = ensure_staged_pkg_ready(blood_bin, root)
+    let (ok, out) = run_step(blood_bin, ["test", "--guard"], root)
+    s.last_build_ok = ok
+    s.last_build_log = "[test] blood test --guard (${unit_ns})\n${out}"
+    s.console_log = "${s.console_log}[test] blood test --guard (${unit_ns})\n${out}"
+    if ok {
+        s.diagnostics = []
+        s.status = "Tests passed (${unit_ns})"
+    } else {
+        let active_fname = form_field_name(form.id)
+        let parsed = visual_blood_core.parse_blood_check_output(out.clone(), "${active_fname}_unit.blood")
+        if !parsed.is_empty() { s.diagnostics = parsed }
+        s.status = "Tests failed — see Output"
+    }
+    (ok, out)
+}

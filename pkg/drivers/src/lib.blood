@@ -1,0 +1,68 @@
+namespace visual_blood_drivers
+
+// Visual Blood Fat Static Driver Bundle (libvisual_blood_drivers.a -> libvisual_blood_fat.a).
+// Links all pure-Blood Phase 1 & Phase 2 driver packages + visual_blood_core into a single
+// self-contained static archive packaged alongside BloodSwiftKit inside VisualBlood.app.
+
+pub fn bundled_driver_names() -> Vec<str> {
+    [
+        "visual_blood_core",
+        "blood_swift_kit",
+        "pdf",
+        "csv",
+        "xml",
+        "decimal",
+        "zip",
+        "tar",
+        "kv",
+        "cache",
+        "parquet",
+        "schedule",
+        "bsqlite",
+        "pg",
+        "blood_mysql",
+        "blood_mongo",
+        "redis",
+        "blooddb",
+        "platelet",
+        "blood_aws",
+        "blood_mail",
+        "blood_oath",
+        "blood_open_responses",
+        "firecrawl_blood",
+        "thirtyfour_blood",
+        "vein",
+        "grpc",
+        "http",
+        "otel",
+        "cups_printer",
+    ]
+}
+
+pub fn driver_count() -> i64 {
+    bundled_driver_names().len().to_i64()
+}
+
+pub fn registry_count() -> i64 {
+    visual_blood_core.component_registry().len().to_i64()
+}
+
+@export("vb_drivers_count")
+pub fn vb_drivers_count() -> i64 {
+    driver_count()
+}
+
+@export("vb_drivers_registry_count")
+pub fn vb_drivers_registry_count() -> i64 {
+    registry_count()
+}
+
+pub fn driver_bundle_version() -> str {
+    "visual-blood-drivers 0.1.0 (${driver_count()} drivers, ${registry_count()} registered components)"
+}
+
+test "fat static driver bundle exposes all registered Phase 1 & 2 drivers" {
+    let names = bundled_driver_names()
+    assert names.len() >= 25
+    assert driver_bundle_version().contains("visual-blood-drivers 0.1.0")
+}

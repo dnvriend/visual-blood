@@ -1,0 +1,658 @@
+namespace visual_blood_gui
+
+fn parse_triple(spec: str) -> Option<(str, i64, i64)> {
+    let parts = spec.split(":")
+    if parts.len() < 3 {
+        return .None
+    }
+    let a = parse_int_or(parts[1], 0)
+    let b = parse_int_or(parts[2], 0)
+    .Some((parts[0].clone(), a, b))
+}
+
+fn parse_mode_name(name: str) -> Mode {
+    match name {
+        "Welcome" => Mode.Welcome,
+        "Code" => Mode.Code,
+        "History" => Mode.History,
+        _ => Mode.Design,
+    }
+}
+
+fn message(e: blood_swift_kit.EventEnvelope) -> Option<Msg> {
+    if e.action.starts_with("widget:") {
+        let val = if e.value.is_empty() { "${e.number}" } else { e.value.clone() }
+        return .Some(Msg.WidgetAction(e.action.clone(), val))
+    }
+    if e.action == "canvas_move" {
+        return match parse_triple(e.value) {
+            .Some((id, x, y)) => .Some(Msg.CanvasMove(id, x, y)),
+            .None => .None,
+        }
+    }
+    if e.action == "canvas_resize" {
+        return match parse_triple(e.value) {
+            .Some((id, w, h)) => .Some(Msg.CanvasResize(id, w, h)),
+            .None => .None,
+        }
+    }
+    if e.action == "window_resize" {
+        let parts = e.value.split(":")
+        if parts.len() >= 2 {
+            return .Some(Msg.SetWindowSize(parse_int_or(parts[0], 1460), parse_int_or(parts[1], 920)))
+        }
+        return .None
+    }
+    if e.action == "dock_resize" {
+        return .Some(Msg.DockResize(e.value.clone(), e.number))
+    }
+    if e.action == "dock_select" {
+        let parts = e.value.split(":")
+        if parts.len() >= 2 {
+            let leaf_id = parts[0].clone()
+            let pane_id = e.value[leaf_id.len() + 1..e.value.len()].clone()
+            return .Some(Msg.DockSelect(leaf_id, pane_id))
+        }
+        return .None
+    }
+    if e.action == "dock_move" {
+        // Format: <pane_id>:<target_leaf_id>:<zone> (note pane_id may contain ':' e.g. form:Form1)
+        let parts = e.value.split(":")
+        if parts.len() >= 3 {
+            let zone = parts[parts.len() - 1].clone()
+            let target_leaf = parts[parts.len() - 2].clone()
+            let suffix_len = target_leaf.len() + zone.len() + 2
+            if e.value.len() > suffix_len {
+                let pane_id = e.value[0..e.value.len() - suffix_len].clone()
+                return .Some(Msg.DockMove(pane_id, target_leaf, zone))
+            }
+        }
+        return .None
+    }
+    if e.action == "dock_close" {
+        return .Some(Msg.DockClose(e.value.clone()))
+    }
+    match e.action {
+        "project" => .Some(Msg.ProjectEdit(e.value.clone())),
+        "open" => .Some(Msg.OpenProject(e.value.clone())),
+        "close_project" => .Some(Msg.CloseProject),
+        "clear_recent" => .Some(Msg.ClearRecent),
+        "dock_restore_structure" => .Some(Msg.DockRestore("structure")),
+        "dock_restore_inspector" => .Some(Msg.DockRestore("inspector")),
+        "dock_restore_project" => .Some(Msg.DockRestore("project")),
+        "dock_restore_palette" => .Some(Msg.DockRestore("palette")),
+        "reset_dock_layout" => .Some(Msg.ResetDockLayout),
+        "new_form" => .Some(Msg.NewForm),
+        "set_main_form" => .Some(Msg.SetMainForm(e.value.clone())),
+        "select_form" => .Some(Msg.SelectForm(e.value.clone())),
+        "mode" => .Some(Msg.SetMode(parse_mode_name(e.value))),
+        "mode_idx" => .Some(Msg.SetMode(match e.number {
+            0 => Mode.Design,
+            1 => Mode.Code,
+            2 => Mode.History,
+            _ => Mode.Welcome,
+        })),
+        "appearance_idx" => .Some(Msg.SetAppearance(match e.number {
+            1 => "light",
+            2 => "system",
+            _ => "dark",
+        })),
+        "layout" => .Some(Msg.SetLayout(if e.number == 1 { "Debug Layout" } else { "Default Layout" })),
+        "inspector_tab" => .Some(Msg.SetInspectorTab(if e.value == "Events" { InspectorTab.Events } else { InspectorTab.Properties })),
+        "inspector_filter" => .Some(Msg.SetInspectorFilter(e.value.clone())),
+        "palette_filter" => .Some(Msg.SetPaletteFilter(e.value.clone())),
+        "manager_tab" => .Some(Msg.SetManagerTab(match e.value {
+            "Model" => ManagerTab.Model,
+            "Data Explorer" => ManagerTab.DataExplorer,
+            _ => ManagerTab.Project,
+        })),
+        "toggle_dock" => .Some(Msg.ToggleDock(e.value.clone())),
+        "float_dock" => .Some(Msg.ToggleFloatDock(e.value.clone())),
+        "save" => .Some(Msg.SaveProject),
+        "reload" => .Some(Msg.ReloadProject),
+        "add" => .Some(Msg.AddFromPalette(e.value.clone())),
+        "select" => .Some(Msg.SelectComponent(e.value.clone())),
+        "left" => .Some(Msg.NudgeSelected(-8, 0)),
+        "right" => .Some(Msg.NudgeSelected(8, 0)),
+        "up" => .Some(Msg.NudgeSelected(0, -8)),
+        "down" => .Some(Msg.NudgeSelected(0, 8)),
+        "width" => .Some(Msg.ResizeSelected(16, 0)),
+        "height" => .Some(Msg.ResizeSelected(0, 16)),
+        "delete" => .Some(Msg.DeleteSelected),
+        "label" => .Some(Msg.EditLabel(e.value.clone())),
+        "text" => .Some(Msg.EditText(e.value.clone())),
+        "binding" => .Some(Msg.EditBinding(e.value.clone())),
+        "parent" => .Some(Msg.EditParent(e.value.clone())),
+        "nv_enabled" => .Some(Msg.EditServiceProp("enabled", if e.number != 0 { "true" } else { "false" })),
+        "nv_transport" => .Some(Msg.EditServiceProp("transport", if e.number == 1 { "http" } else { "stdio" })),
+        "nv_port" => .Some(Msg.EditServiceProp("port", e.value.clone())),
+        "nv_path" => .Some(Msg.EditServiceProp("path", e.value.clone())),
+        "nv_methods" => .Some(Msg.EditServiceProp("methods", e.value.clone())),
+        "nv_auth" => .Some(Msg.EditServiceProp("auth", match e.number {
+            1 => "bearer",
+            2 => "role:admin",
+            _ => "public",
+        })),
+        "nv_rest_auth" => .Some(Msg.EditServiceProp("auth", match e.number {
+            1 => "bearer",
+            2 => "basic",
+            3 => "api_key",
+            _ => "public",
+        })),
+        "nv_rest_method" => .Some(Msg.EditServiceProp("methods", match e.number {
+            1 => "POST",
+            2 => "PUT",
+            3 => "PATCH",
+            4 => "DELETE",
+            _ => "GET",
+        })),
+        "nv_level" => .Some(Msg.EditServiceProp("level", match e.number {
+            0 => "debug",
+            2 => "warn",
+            3 => "error",
+            _ => "info",
+        })),
+        "nv_sink" => .Some(Msg.EditServiceProp("sink", match e.number {
+            1 => "stdout",
+            2 => "stderr",
+            3 => "file+stdout",
+            4 => "otlp",
+            _ => "file",
+        })),
+        "nv_otel_proto" => .Some(Msg.EditServiceProp("transport", match e.number {
+            1 => "grpc",
+            2 => "file",
+            _ => "http/json",
+        })),
+        "nv_db_tls" => .Some(Msg.EditServiceProp("transport", if e.number == 1 { "tls" } else { "plain" })),
+        "nv_redis_tls" => .Some(Msg.EditServiceProp("transport", if e.number == 1 { "rediss" } else { "redis" })),
+        "nv_csv_delim" => .Some(Msg.EditServiceProp("transport", if e.number == 1 { "semicolon" } else { "comma" })),
+        "nv_dec_locale" => .Some(Msg.EditServiceProp("transport", if e.number == 1 { "en-US" } else { "nl-NL" })),
+        "nv_archive_fmt" => .Some(Msg.EditServiceProp("transport", if e.number == 1 { "tar.gz" } else { "zip" })),
+        "nv_print_media" => .Some(Msg.EditServiceProp("transport", match e.number {
+            1 => "Letter",
+            2 => "Receipt80mm",
+            _ => "A4",
+        })),
+        "nv_branch" => .Some(Msg.EditServiceProp("transport", e.value.clone())),
+        "nv_mailer_mode" => .Some(Msg.EditServiceProp("transport", match e.number {
+            1 => "resend",
+            2 => "ses",
+            3 => "postmark",
+            _ => "smtp",
+        })),
+        "nv_aws_svc" => .Some(Msg.EditServiceProp("transport", match e.number {
+            1 => "dynamodb",
+            2 => "sqs",
+            3 => "sns",
+            4 => "lambda",
+            5 => "bedrock",
+            6 => "eventbridge",
+            7 => "scheduler",
+            8 => "ec2",
+            9 => "iam",
+            10 => "sts",
+            11 => "cloudfront",
+            _ => "s3",
+        })),
+        "nv_llm_provider" => .Some(Msg.EditServiceProp("transport", match e.number {
+            1 => "anthropic",
+            2 => "bedrock",
+            3 => "gemini",
+            4 => "local-gguf",
+            _ => "openai",
+        })),
+        "nv_grpc_tls" => .Some(Msg.EditServiceProp("transport", if e.number == 1 { "plaintext" } else { "tls" })),
+        "nv_sched_mode" => .Some(Msg.EditServiceProp("transport", if e.number == 1 { "interval" } else { "cron" })),
+        "nv_wf_store" => .Some(Msg.EditServiceProp("transport", if e.number == 1 { "memory" } else { "sqlite" })),
+        "nv_agent_mode" => .Some(Msg.EditServiceProp("transport", if e.number == 1 { "autonomous" } else { "approval" })),
+        "nv_smtp_tls_mode" => .Some(Msg.EditServiceProp("transport", if e.number == 1 { "console" } else { "smtps" })),
+        "nv_gql_mode" => .Some(Msg.EditServiceProp("transport", if e.number == 1 { "server" } else { "http" })),
+        "nv_signalr_mode" => .Some(Msg.EditServiceProp("transport", if e.number == 1 { "sse" } else { "websocket" })),
+        "nv_vec_metric" => .Some(Msg.EditServiceProp("transport", match e.number { 1 => "dot", 2 => "l2", _ => "cosine" })),
+        "nv_search_mode" => .Some(Msg.EditServiceProp("transport", match e.number { 1 => "fulltext", 2 => "vector", _ => "hybrid" })),
+        "nv_ch_proto" => .Some(Msg.EditServiceProp("transport", if e.number == 1 { "native" } else { "http" })),
+        "nv_olap_fmt" => .Some(Msg.EditServiceProp("transport", match e.number { 1 => "iceberg", 2 => "csv", _ => "parquet" })),
+        "nv_geo_fmt" => .Some(Msg.EditServiceProp("transport", match e.number { 1 => "wkt", 2 => "h3", _ => "geojson" })),
+        "nv_office_fmt" => .Some(Msg.EditServiceProp("transport", match e.number { 1 => "docx", 2 => "pptx", _ => "xlsx" })),
+        "nv_tmpl_fmt" => .Some(Msg.EditServiceProp("transport", match e.number { 1 => "text", 2 => "markdown", _ => "html" })),
+        "nv_sandbox_mode" => .Some(Msg.EditServiceProp("transport", if e.number == 1 { "rule" } else { "expr" })),
+        "nv_rss_fmt" => .Some(Msg.EditServiceProp("transport", match e.number { 1 => "atom", 2 => "html", _ => "rss" })),
+        "nv_cf_mode" => .Some(Msg.EditServiceProp("transport", match e.number { 1 => "signed_cookie", 2 => "invalidate", _ => "signed_url" })),
+        "nv_ec_engine" => .Some(Msg.EditServiceProp("transport", if e.number == 1 { "memorydb" } else { "elasticache" })),
+        "nv_scent_mode" => .Some(Msg.EditServiceProp("transport", if e.number == 1 { "no_heuristics" } else { "strict" })),
+        "nv_target" => .Some(Msg.EditServiceProp("target", e.value.clone())),
+        "nv_query" => .Some(Msg.EditServiceProp("query", e.value.clone())),
+        "form_title" => .Some(Msg.EditFormProp("title", e.value.clone())),
+        "form_layout" => .Some(Msg.EditFormProp("layout", match e.number {
+            1 => "hstack",
+            2 => "hsplit",
+            3 => "grid",
+            4 => "canvas",
+            _ => "vstack",
+        })),
+        "form_width" => .Some(Msg.EditFormProp("width", e.value.clone())),
+        "form_height" => .Some(Msg.EditFormProp("height", e.value.clone())),
+        "form_grid" => .Some(Msg.EditFormProp("grid_size", e.value.clone())),
+        "on_click" => .Some(Msg.EditOnClick(e.value.clone())),
+        "on_change" => .Some(Msg.EditOnChange(e.value.clone())),
+        "coord_x" => .Some(Msg.EditCoord("x", e.value.clone())),
+        "coord_y" => .Some(Msg.EditCoord("y", e.value.clone())),
+        "coord_w" => .Some(Msg.EditCoord("w", e.value.clone())),
+        "coord_h" => .Some(Msg.EditCoord("h", e.value.clone())),
+        "jump_handler" => .Some(Msg.JumpHandler(e.value.clone())),
+        "undo" => .Some(Msg.Undo),
+        "redo" => .Some(Msg.Redo),
+        "restore_rev" => .Some(Msg.RestoreRevision(parse_int_or(e.value, -1))),
+        "toggle_grid" => .Some(Msg.ToggleGrid),
+        "toggle_console" => .Some(Msg.ToggleConsole),
+        "toggle_bp" => .Some(Msg.ToggleBreakpoint(if e.number > 0 { e.number } else { 1 })),
+        "code_edit" => .Some(Msg.EditCode(e.value.clone())),
+        "code_edit_bp" => .Some(Msg.ToggleBreakpoint(e.number)),
+        "build_unit" => .Some(Msg.BuildUnit),
+        "debug_run" => .Some(Msg.DebugRun),
+        "debug_start" => .Some(Msg.DebugStart),
+        "debug_pause" => .Some(Msg.DebugPause),
+        "debug_stop" => .Some(Msg.DebugStop),
+        "debug_step_over" => .Some(Msg.DebugStepOver),
+        "debug_step_into" => .Some(Msg.DebugStepInto),
+        "debug_continue" => .Some(Msg.DebugContinue),
+        "poll" => .Some(Msg.PollMcp),
+        _ => .None,
+    }
+}
+
+fn handle_select_idx(mut s: IdeState, idx: i64) {
+    let form = active_form(s)
+    if idx == 0 {
+        on_pure(mut s, move Msg.SelectComponent(form.id))
+        return
+    }
+    let ci = (idx - 1).to_u64()
+    if ci < form.components.len() {
+        on_pure(mut s, move Msg.SelectComponent(form.components[ci].id.clone()))
+        return
+    }
+    let ni = ci - form.components.len()
+    if ni < form.non_visuals.len() {
+        on_pure(mut s, move Msg.SelectComponent(form.non_visuals[ni].id.clone()))
+    }
+}
+
+fn handle_doc_tab(mut s: IdeState, title: str) {
+    if title == "Welcome Page" {
+        on_pure(mut s, move Msg.SetMode(Mode.Welcome))
+        return
+    }
+    for f in s.project.forms {
+        if title.starts_with("${f.id}_unit") {
+            if f.id != s.project.active_form {
+                on_pure(mut s, move Msg.SelectForm(f.id.clone()))
+            }
+            if s.mode == .Welcome {
+                on_pure(mut s, move Msg.SetMode(Mode.Design))
+            }
+            return
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, blood_swift_kit.Bridge } {
+        blood_swift_kit.prepare("Visual Blood", ".")
+        let s = load_state_from_disk("")
+        let sess = RuntimeSession {}
+        publish_app_output(mut s, sess)
+        blood_swift_kit.render(build_window(s))
+        loop {
+            match blood_swift_kit.next_event() {
+                .None => {
+                    session_close(move sess, mut s)
+                    return 0
+                },
+                .Some(e) => {
+                    if e.action == "show" {
+                        blood_swift_kit.show_window()
+                        continue
+                    }
+                    if e.action == "hide" {
+                        blood_swift_kit.hide_window()
+                        continue
+                    }
+                    if e.action == "canvas_dblclick" {
+                        let _ = wire_component_event(mut s, e.value, "")
+                        publish_app_output(mut s, sess)
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "check_code" {
+                        let _ = run_blood_check_on_unit(mut s)
+                        publish_app_output(mut s, sess)
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "run_tests" {
+                        let _ = run_blood_tests_on_project(mut s)
+                        publish_app_output(mut s, sess)
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "run_server" {
+                        session_launch_server(mut sess, mut s)
+                        publish_app_output(mut s, sess)
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "build_server" {
+                        s.show_console = true
+                        let res = build_cli_server_bundle(s, false)
+                        s.last_build_ok = res.ok
+                        s.last_build_log = res.log.clone()
+                        s.console_log = "${s.console_log}${res.log}"
+                        sess.last_binary_path = res.binary_path.clone()
+                        s.status = if res.ok { "Built CLI server: ${res.binary_path}" } else { "CLI server build failed — see Output" }
+                        publish_app_output(mut s, sess)
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "build_unit" || e.action == "build_clean" || e.action == "build_release" {
+                        s.show_console = true
+                        let res = build_project_bundle(s, false, e.action == "build_release", e.action == "build_clean")
+                        s.last_build_ok = res.ok
+                        s.last_build_log = res.log.clone()
+                        s.console_log = "${s.console_log}${res.log}"
+                        sess.last_app_path = res.app_path.clone()
+                        sess.last_binary_path = res.binary_path.clone()
+                        sess.source_path = res.source_path.clone()
+                        sess.unit_name = res.unit_name.clone()
+                        s.status = if res.ok { "Built ${res.app_path}" } else { "Build failed — see Output" }
+                        publish_app_output(mut s, sess)
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "reveal_app" {
+                        let target = if sess.last_app_path.is_empty() { resolve_app_output_path(s, project_unit_ns(s.project)) } else { sess.last_app_path.clone() }
+                        let ok = reveal_app_in_finder(target.clone())
+                        s.status = if ok { "Revealed ${target} in Finder" } else { "Build the .app first (Project > Compile)" }
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "install_app_bundle" {
+                        s.show_console = true
+                        let target = sess.last_app_path.clone()
+                        if target.is_empty() {
+                            let res = build_project_bundle(s, false, true, false)
+                            s.last_build_ok = res.ok
+                            s.last_build_log = res.log.clone()
+                            s.console_log = "${s.console_log}${res.log}"
+                            if !res.ok {
+                                s.status = "Build failed — see Output"
+                                publish_app_output(mut s, sess)
+                                blood_swift_kit.render(build_window(s))
+                                continue
+                            }
+                            sess.last_app_path = res.app_path.clone()
+                            target = res.app_path.clone()
+                        }
+                        let (inst_ok, inst_msg) = install_app_to_applications(target)
+                        s.console_log = "${s.console_log}[install] ${inst_msg}\n"
+                        s.status = inst_msg
+                        publish_app_output(mut s, sess)
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "debug_run" {
+                        session_launch_run(mut sess, mut s)
+                        publish_app_output(mut s, sess)
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "debug_start" {
+                        session_launch_debug(mut sess, mut s)
+                        publish_app_output(mut s, sess)
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "debug_pause" {
+                        session_debug_command(mut sess, mut s, "pause")
+                        publish_app_output(mut s, sess)
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "debug_stop" {
+                        session_stop(mut sess, mut s)
+                        publish_app_output(mut s, sess)
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "debug_step_over" {
+                        session_debug_command(mut sess, mut s, "next")
+                        publish_app_output(mut s, sess)
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "debug_step_into" {
+                        session_debug_command(mut sess, mut s, "stepIn")
+                        publish_app_output(mut s, sess)
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "debug_continue" {
+                        session_debug_command(mut sess, mut s, "continue")
+                        publish_app_output(mut s, sess)
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "select_idx" {
+                        handle_select_idx(mut s, e.number)
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "doc_tab" {
+                        handle_doc_tab(mut s, e.value)
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "select_form_code" {
+                        on_pure(mut s, move Msg.SelectForm(e.value))
+                        on_pure(mut s, move Msg.SetMode(Mode.Code))
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "zoom_in" {
+                        on_live(mut s, move Msg.SetZoom(s.zoom_pct + 10))
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "zoom_out" {
+                        on_live(mut s, move Msg.SetZoom(s.zoom_pct - 10))
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "zoom_reset" {
+                        on_live(mut s, move Msg.SetZoom(100))
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "copy_code" {
+                        let form = active_form(s)
+                        let unit_ns = safe_ident("${form.id}_unit")
+                        let code = if s.code_override.is_empty() { emit_handler_unit(unit_ns, form) } else { s.code_override.clone() }
+                        blood_swift_kit.clipboard_set(code)
+                        s.status = "Copied handler .blood unit to macOS clipboard"
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "open_new_project" {
+                        s.active_dialog = .NewProject
+                        s.new_project.error = ""
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "open_about" {
+                        s.active_dialog = .About
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "open_project_options" {
+                        s.project_options = options_draft_from_project(s.project)
+                        s.active_dialog = .ProjectOptions
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "po_app_name" { s.project_options.app_name = e.value.clone(); blood_swift_kit.render(build_window(s)); continue }
+                    if e.action == "po_bundle_id" { s.project_options.bundle_id = e.value.clone(); blood_swift_kit.render(build_window(s)); continue }
+                    if e.action == "po_version" { s.project_options.short_version = e.value.clone(); blood_swift_kit.render(build_window(s)); continue }
+                    if e.action == "po_build_num" { s.project_options.build_number = e.value.clone(); blood_swift_kit.render(build_window(s)); continue }
+                    if e.action == "po_min_macos" { s.project_options.min_macos = e.value.clone(); blood_swift_kit.render(build_window(s)); continue }
+                    if e.action == "po_output_dir" { s.project_options.output_dir = e.value.clone(); blood_swift_kit.render(build_window(s)); continue }
+                    if e.action == "po_codesign" { s.project_options.codesign_identity = e.value.clone(); blood_swift_kit.render(build_window(s)); continue }
+                    if e.action == "po_icon_path" { s.project_options.icon_path = e.value.clone(); blood_swift_kit.render(build_window(s)); continue }
+                    if e.action == "po_obs_service" { s.project_options.obs_service_name = e.value.clone(); blood_swift_kit.render(build_window(s)); continue }
+                    if e.action == "po_obs_env" {
+                        s.project_options.obs_environment = if e.number == 2 { "prod" } else if e.number == 1 { "staging" } else { "dev" }
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "po_obs_ui" { s.project_options.obs_trace_ui = e.number != 0; blood_swift_kit.render(build_window(s)); continue }
+                    if e.action == "po_obs_http" { s.project_options.obs_trace_http = e.number != 0; blood_swift_kit.render(build_window(s)); continue }
+                    if e.action == "po_obs_db" { s.project_options.obs_trace_db = e.number != 0; blood_swift_kit.render(build_window(s)); continue }
+                    if e.action == "po_config" {
+                        s.project_options.build_config = if e.number == 1 { "release" } else { "debug" }
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "po_main_form" {
+                        let idx = e.number
+                        if idx >= 0 && idx.to_u64() < s.project.forms.len() {
+                            s.project_options.main_form = s.project.forms[idx.to_u64()].id.clone()
+                        } else if !e.value.is_empty() {
+                            s.project_options.main_form = e.value.clone()
+                        }
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "po_browse_icon" {
+                        match blood_swift_kit.open_file_dialog("Choose macOS App Icon (.icns)", "icns") {
+                            .Some(path) => {
+                                s.project_options.icon_path = path
+                                blood_swift_kit.render(build_window(s))
+                            },
+                            .None => (),
+                        }
+                        continue
+                    }
+                    if e.action == "po_save" {
+                        push_undo(mut s)
+                        apply_options_draft(mut s.project, s.project_options)
+                        s.active_dialog = .None
+                        s.status = "Saved Project Options (Main Form: ${visual_blood_core.main_form_id(s.project)}, ${s.project.options.build_config})"
+                        s.console_log = "${s.console_log}[project] Options updated -> ${resolve_app_output_path(s, project_unit_ns(s.project))}\n"
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "sheet_dismiss" {
+                        s.active_dialog = .None
+                        s.new_project.error = ""
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "np_kind" {
+                        s.new_project.kind = if e.number == 1 { "cli" } else { "gui" }
+                        s.new_project.error = ""
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "np_name" {
+                        s.new_project.name = e.value.clone()
+                        s.new_project.error = ""
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "np_dir" {
+                        s.new_project.parent_dir = e.value.clone()
+                        s.new_project.error = ""
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "np_mcp" {
+                        s.new_project.include_mcp = e.number != 0
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "np_git" {
+                        s.new_project.init_git = e.number != 0
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "np_browse_dir" {
+                        match blood_swift_kit.open_folder_dialog("Choose Parent Folder for New Project") {
+                            .Some(dir) => {
+                                s.new_project.parent_dir = dir
+                                s.new_project.error = ""
+                                blood_swift_kit.render(build_window(s))
+                            },
+                            .None => (),
+                        }
+                        continue
+                    }
+                    if e.action == "np_create" {
+                        let spec = draft_to_spec(s.new_project)
+                        let res = visual_blood_core.scaffold_project(spec)
+                        if !res.ok {
+                            s.new_project.error = res.error.clone()
+                            blood_swift_kit.render(build_window(s))
+                            continue
+                        }
+                        let _ = finalize_scaffold_on_disk(res.clone(), s.new_project.init_git)
+                        s.active_dialog = .None
+                        s.new_project.error = ""
+                        on_live(mut s, move Msg.OpenProject(res.vbf_path.clone()))
+                        s.status = "Created ${res.kind} project in ${res.project_dir} (${res.files_written} files)"
+                        s.console_log = "${s.console_log}[scaffold] Created ${res.project_dir} (${res.files_written} files)\n"
+                        publish_app_output(mut s, sess)
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    if e.action == "open_dialog" {
+                        match blood_swift_kit.open_file_dialog("Open Visual Blood Project (.vbf.json)", "json") {
+                            .Some(path) => {
+                                on_live(mut s, move Msg.OpenProject(path))
+                                blood_swift_kit.render(build_window(s))
+                            },
+                            .None => (),
+                        }
+                        continue
+                    }
+                    if e.action == "code_edit_bp" || e.action == "toggle_bp" {
+                        let line = if e.number > 0 { e.number } else { 1 }
+                        on_pure(mut s, move Msg.ToggleBreakpoint(line))
+                        dap_sync_breakpoints(mut sess, s)
+                        publish_app_output(mut s, sess)
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
+                    let sync = s.mcp_sync_count
+                    let proc_changed = if e.action == "poll" { session_poll(mut sess, mut s) } else { false }
+                    let cmd_changed = if e.action == "poll" { poll_ide_command(mut sess, mut s) } else { false }
+                    if proc_changed {
+                        publish_app_output(mut s, sess)
+                    }
+                    match message(e) {
+                        .Some(msg) => on_live(mut s, move msg),
+                        .None => {
+                            session_close(move sess, mut s)
+                            return 1
+                        },
+                    }
+                    if e.action == "code_edit" {
+                        publish_app_output(mut s, sess)
+                    }
+                    if e.action != "poll" || sync != s.mcp_sync_count || proc_changed || cmd_changed {
+                        blood_swift_kit.render(build_window(s))
+                    }
+                },
+            }
+        }
+    }
+}

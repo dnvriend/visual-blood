@@ -1,0 +1,412 @@
+namespace visual_blood_gui
+
+// Pure-Blood Standalone Process Launcher & LLDB Debug Adapter Protocol (xcrun lldb-dap) controller.
+// Launches compiled Form .apps in their own macOS process/window and drives real breakpoints & stepping.
+
+pub struct RuntimeSession {
+    pub run_children: Vec<std.sys.IoChild> = []
+    pub dap_children: Vec<std.sys.IoChild> = []
+    pub dap_seq: i64 = 0
+    pub dap_thread: i64 = 0
+    pub dap_top_frame: i64 = 0
+    pub dap_vars_ref: i64 = 0
+    pub dap_last_stack: str = ""
+    pub dap_last_vars: str = ""
+    pub dap_last_eval: str = ""
+    pub dap_buf: str = ""
+    pub source_path: str = ""
+    pub unit_name: str = ""
+    pub last_app_path: str = ""
+    pub last_binary_path: str = ""
+}
+
+fn spawn_opts(pipe_in: bool) -> std.sys.SpawnOptions {
+    std.sys.SpawnOptions {
+        stdin: if pipe_in { std.sys.StdinMode.Pipe } else { std.sys.StdinMode.Null },
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.MergeStdout,
+        own_group: true,
+        reset_sigpipe: true,
+    }
+}
+
+pub fn session_stop(mut sess: RuntimeSession, mut s: IdeState) needs { std.sys.Process } {
+    while !sess.dap_children.is_empty() {
+        try {
+            let c = sess.dap_children.pop()?
+            let seq = sess.dap_seq + 1
+            sess.dap_seq = seq
+            let payload = "{\"seq\":${seq},\"type\":\"request\",\"command\":\"disconnect\",\"arguments\":{\"terminateDebuggee\":true}}"
+            let frame = "Content-Length: ${payload.len()}\r\n\r\n${payload}"
+            try { std.sys.IoChild.write_all(mut c, std.bytes.of_str(frame))? } catch { _ => () }
+            std.sys.IoChild.abort(move c)
+        } catch {
+            std.NotFound { .. } => (),
+        }
+    }
+    while !sess.run_children.is_empty() {
+        try {
+            let child = sess.run_children.pop()?
+            std.sys.IoChild.abort(move child)
+        } catch {
+            std.NotFound { .. } => (),
+        }
+    }
+    sess.dap_thread = 0
+    sess.dap_buf = ""
+    s.debug_job = .Idle
+    s.active_debug_line = 0
+    s.status = "Stopped"
+    s.console_log = "${s.console_log}[process] Session terminated\n"
+}
+
+pub fn session_close(move sess: RuntimeSession, mut s: IdeState) needs { std.sys.Process } {
+    session_stop(mut sess, mut s)
+    for c in move sess.run_children {
+        std.sys.IoChild.abort(move c)
+    }
+    for c in move sess.dap_children {
+        std.sys.IoChild.abort(move c)
+    }
+}
+
+fn dap_send(mut sess: RuntimeSession, command: str, args_json: str) -> bool {
+    try {
+        let c = sess.dap_children.pop()?
+        sess.dap_seq = sess.dap_seq + 1
+        let payload = "{\"seq\":${sess.dap_seq},\"type\":\"request\",\"command\":\"${command}\",\"arguments\":${args_json}}"
+        let frame = "Content-Length: ${payload.len()}\r\n\r\n${payload}"
+        let ok = try {
+            std.sys.IoChild.write_all(mut c, std.bytes.of_str(frame))?
+            true
+        } catch {
+            _ => false,
+        }
+        sess.dap_children.push(move c)
+        ok
+    } catch {
+        std.NotFound { .. } => false,
+    }
+}
+
+pub fn dap_sync_breakpoints(mut sess: RuntimeSession, s: IdeState) {
+    if sess.dap_children.is_empty() || sess.source_path.is_empty() {
+        return
+    }
+    let bp_json = "["
+    let first = true
+    for line in s.breakpoints {
+        if !first { bp_json = "${bp_json}," }
+        bp_json = "${bp_json}{\"line\":${line}}"
+        first = false
+    }
+    bp_json = "${bp_json}]"
+    let args = "{\"source\":{\"path\":\"${sess.source_path}\"},\"breakpoints\":${bp_json}}"
+    let _ = dap_send(mut sess, "setBreakpoints", args)
+}
+
+pub fn session_launch_run(mut sess: RuntimeSession, mut s: IdeState) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    session_stop(mut sess, mut s)
+    s.show_console = true
+    let res = build_standalone_app(s, false)
+    s.last_build_ok = res.ok
+    s.last_build_log = res.log.clone()
+    s.console_log = "${s.console_log}${res.log}"
+    sess.last_app_path = res.app_path.clone()
+    sess.last_binary_path = res.binary_path.clone()
+    sess.source_path = res.source_path.clone()
+    sess.unit_name = res.unit_name.clone()
+    if !res.ok {
+        s.status = "Build failed — see Output console"
+        return
+    }
+
+    let cmd = std.sys.Command {
+        program: res.binary_path.clone(),
+        args: [],
+        cwd: "",
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.MergeStdout,
+        timeout_ns: 0u64,
+    }
+    try {
+        let child = std.sys.spawn_io(cmd, spawn_opts(false))?
+        let pid = std.sys.IoChild.pid(child)
+        sess.run_children.push(move child)
+        s.debug_job = .Running
+        s.status = "Running ${res.app_path} (pid ${pid})"
+        s.console_log = "${s.console_log}[run] Launched standalone process pid=${pid} (${res.app_path})\n"
+    } catch {
+        err => {
+            s.status = "Launch failed: ${std.text.show(err)}"
+            s.console_log = "${s.console_log}[run] ERROR: ${std.text.show(err)}\n"
+        },
+    }
+}
+
+fn project_http_port(p: visual_blood_core.Project) -> i64 {
+    for f in p.forms {
+        for nv in f.non_visuals {
+            if nv.kind == "THttpServer" && nv.port > 0 {
+                return nv.port
+            }
+        }
+    }
+    8080
+}
+
+pub fn session_launch_server(mut sess: RuntimeSession, mut s: IdeState) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    session_stop(mut sess, mut s)
+    s.show_console = true
+    let res = build_cli_server_bundle(s, false)
+    s.last_build_ok = res.ok
+    s.last_build_log = res.log.clone()
+    s.console_log = "${s.console_log}${res.log}"
+    sess.last_app_path = res.app_path.clone()
+    sess.last_binary_path = res.binary_path.clone()
+    sess.source_path = res.source_path.clone()
+    sess.unit_name = res.unit_name.clone()
+    if !res.ok {
+        s.status = "CLI server build failed — see Output console"
+        return
+    }
+
+    let port = project_http_port(s.project)
+    let cmd = std.sys.Command {
+        program: res.binary_path.clone(),
+        args: ["--serve", "${port}"],
+        cwd: "",
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.MergeStdout,
+        timeout_ns: 0u64,
+    }
+    try {
+        let child = std.sys.spawn_io(cmd, spawn_opts(false))?
+        let pid = std.sys.IoChild.pid(child)
+        sess.run_children.push(move child)
+        s.debug_job = .Running
+        s.status = "REST Server running on http://127.0.0.1:${port} (pid ${pid})"
+        s.console_log = "${s.console_log}[server] Listening on http://127.0.0.1:${port} (pid=${pid}, binary=${res.binary_path})\n"
+    } catch {
+        err => {
+            s.status = "Server launch failed: ${std.text.show(err)}"
+            s.console_log = "${s.console_log}[server] ERROR: ${std.text.show(err)}\n"
+        },
+    }
+}
+
+pub fn session_launch_debug(mut sess: RuntimeSession, mut s: IdeState) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    session_stop(mut sess, mut s)
+    s.show_console = true
+    let res = build_standalone_app(s, true)
+    s.last_build_ok = res.ok
+    s.last_build_log = res.log.clone()
+    s.console_log = "${s.console_log}${res.log}"
+    sess.last_app_path = res.app_path.clone()
+    sess.last_binary_path = res.binary_path.clone()
+    sess.source_path = res.source_path.clone()
+    sess.unit_name = res.unit_name.clone()
+    if !res.ok {
+        s.status = "Debug build failed — see Output console"
+        return
+    }
+    sess.dap_seq = 0
+    sess.dap_thread = 0
+    sess.dap_buf = ""
+
+    let cmd = std.sys.Command {
+        program: "/usr/bin/xcrun",
+        args: ["lldb-dap"],
+        cwd: "",
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.MergeStdout,
+        timeout_ns: 0u64,
+    }
+    try {
+        let child = std.sys.spawn_io(cmd, spawn_opts(true))?
+        let pid = std.sys.IoChild.pid(child)
+        sess.dap_children.push(move child)
+        s.debug_job = .Debugging
+        s.status = "Debugging ${res.unit_name} under lldb-dap (pid ${pid})"
+        s.console_log = "${s.console_log}[lldb-dap] Started pid=${pid}; launching ${res.binary_path}\n"
+        let _ = dap_send(mut sess, "initialize", "{\"adapterID\":\"lldb\",\"linesStartAt1\":true,\"columnsStartAt1\":true,\"pathFormat\":\"path\"}")
+        let _ = dap_send(mut sess, "launch", "{\"program\":\"${res.binary_path}\",\"stopOnEntry\":false}")
+    } catch {
+        err => {
+            s.status = "Failed to start lldb-dap: ${std.text.show(err)}"
+            s.console_log = "${s.console_log}[lldb-dap] ERROR: ${std.text.show(err)}\n"
+        },
+    }
+}
+
+pub fn session_debug_command(mut sess: RuntimeSession, mut s: IdeState, cmd_name: str) {
+    if sess.dap_children.is_empty() {
+        return
+    }
+    let tid = if sess.dap_thread > 0 { sess.dap_thread } else { 1 }
+    let ok = dap_send(mut sess, cmd_name, "{\"threadId\":${tid}}")
+    if ok {
+        s.console_log = "${s.console_log}[lldb-dap] -> ${cmd_name} (thread ${tid})\n"
+    }
+}
+
+fn find_json_int(json: str, key: str) -> i64 {
+    let needle = "\"${key}\":"
+    let pos = try { json.find(needle)? } catch { _ => return 0 }
+    let start = pos + needle.len()
+    let bs = std.bytes.of_str(json)
+    let i = start
+    while i < bs.len() && (bs[i] == 32u8 || bs[i] == 9u8) { i = i + 1 }
+    let num_start = i
+    while i < bs.len() && bs[i] >= 48u8 && bs[i] <= 57u8 { i = i + 1 }
+    if i == num_start { return 0 }
+    parse_int_or(json[num_start..i], 0)
+}
+
+fn handle_dap_message(mut sess: RuntimeSession, mut s: IdeState, msg: str) {
+    if msg.contains("\"event\":\"initialized\"") {
+        dap_sync_breakpoints(mut sess, s)
+        let _ = dap_send(mut sess, "configurationDone", "{}")
+        s.console_log = "${s.console_log}[lldb-dap] Initialized — breakpoints synced (${s.breakpoints.len()})\n"
+        return
+    }
+    if msg.contains("\"event\":\"stopped\"") {
+        let tid = find_json_int(msg, "threadId")
+        if tid > 0 { sess.dap_thread = tid }
+        s.debug_job = .Paused
+        s.mode = .Code
+        s.status = "Paused in debugger (thread ${sess.dap_thread})"
+        s.console_log = "${s.console_log}[lldb-dap] Stopped (thread ${sess.dap_thread})\n"
+        let _ = dap_send(mut sess, "stackTrace", "{\"threadId\":${sess.dap_thread},\"levels\":8}")
+        return
+    }
+    if msg.contains("\"event\":\"continued\"") {
+        s.debug_job = .Debugging
+        s.active_debug_line = 0
+        s.status = "Debugging ${sess.unit_name}"
+        return
+    }
+    if msg.contains("\"command\":\"stackTrace\"") && msg.contains("\"success\":true") {
+        sess.dap_last_stack = msg.clone()
+        let fid = find_json_int(msg, "id")
+        if fid > 0 {
+            sess.dap_top_frame = fid
+            let _ = dap_send(mut sess, "scopes", "{\"frameId\":${fid}}")
+        }
+        let line = find_json_int(msg, "line")
+        if line > 0 {
+            s.active_debug_line = line
+            s.status = "Paused at line ${line}"
+            s.console_log = "${s.console_log}[lldb-dap] Frame at line ${line}\n"
+        }
+        return
+    }
+    if msg.contains("\"command\":\"scopes\"") && msg.contains("\"success\":true") {
+        let vref = find_json_int(msg, "variablesReference")
+        if vref > 0 {
+            sess.dap_vars_ref = vref
+            let _ = dap_send(mut sess, "variables", "{\"variablesReference\":${vref}}")
+        }
+        return
+    }
+    if msg.contains("\"command\":\"variables\"") && msg.contains("\"success\":true") {
+        sess.dap_last_vars = msg.clone()
+        return
+    }
+    if msg.contains("\"command\":\"evaluate\"") {
+        sess.dap_last_eval = msg.clone()
+        return
+    }
+    if msg.contains("\"event\":\"terminated\"") || msg.contains("\"event\":\"exited\"") {
+        s.debug_job = .Idle
+        s.active_debug_line = 0
+        s.status = "Debugged process exited"
+        s.console_log = "${s.console_log}[lldb-dap] Target process exited\n"
+    }
+}
+
+fn drain_dap_frames(mut sess: RuntimeSession, mut s: IdeState) -> bool {
+    let changed = false
+    loop {
+        let sep = try { sess.dap_buf.find("\r\n\r\n")? } catch { _ => return changed }
+        let header = sess.dap_buf[0..sep]
+        let len_val = try {
+            let p = header.find("Content-Length:")?
+            parse_int_or(header[p + 15..header.len()].trim(), 0)
+        } catch {
+            _ => 0,
+        }
+        let body_start = sep + 4
+        if len_val <= 0 || body_start + len_val.to_u64() > sess.dap_buf.len() {
+            return changed
+        }
+        let body_end = body_start + len_val.to_u64()
+        let body = sess.dap_buf[body_start..body_end].clone()
+        let rest = sess.dap_buf[body_end..sess.dap_buf.len()].clone()
+        sess.dap_buf = rest
+        handle_dap_message(mut sess, mut s, body)
+        changed = true
+    }
+}
+
+/// Poll active standalone run or lldb-dap child processes without blocking the IDE UI.
+pub fn session_poll(mut sess: RuntimeSession, mut s: IdeState) -> bool needs { std.sys.Process } {
+    let changed = false
+    if !sess.run_children.is_empty() {
+        try {
+            let c = sess.run_children.pop()?
+            let buf = std.bytes.Bytes.with_capacity(4096)
+            let n = try { std.sys.IoChild.read_stdout_within(mut c, mut buf, 2000000u64)? } catch { _ => 0u64 }
+            if n > 0 {
+                let chunk = try { buf.to_str()? } catch { _ => "" }
+                if !chunk.is_empty() {
+                    s.console_log = "${s.console_log}${chunk}"
+                    changed = true
+                }
+            }
+            let exited = try { std.sys.IoChild.try_wait(mut c)? } catch { _ => .None }
+            match exited {
+                .Some(exit_status) => {
+                    std.sys.IoChild.abort(move c)
+                    s.debug_job = .Idle
+                    s.status = "Standalone app exited (${std.text.show(exit_status)})"
+                    s.console_log = "${s.console_log}[run] Process exited (${std.text.show(exit_status)})\n"
+                    changed = true
+                },
+                .None => sess.run_children.push(move c),
+            }
+        } catch {
+            std.NotFound { .. } => (),
+        }
+    }
+    if !sess.dap_children.is_empty() {
+        try {
+            let c = sess.dap_children.pop()?
+            let buf = std.bytes.Bytes.with_capacity(8192)
+            let n = try { std.sys.IoChild.read_stdout_within(mut c, mut buf, 4000000u64)? } catch { _ => 0u64 }
+            if n > 0 {
+                let chunk = try { buf.to_str()? } catch { _ => "" }
+                if !chunk.is_empty() {
+                    sess.dap_buf = "${sess.dap_buf}${chunk}"
+                    if drain_dap_frames(mut sess, mut s) {
+                        changed = true
+                    }
+                }
+            }
+            let exited = try { std.sys.IoChild.try_wait(mut c)? } catch { _ => .None }
+            match exited {
+                .Some(_) => {
+                    std.sys.IoChild.abort(move c)
+                    s.debug_job = .Idle
+                    s.active_debug_line = 0
+                    s.status = "Debugger disconnected"
+                    changed = true
+                },
+                .None => sess.dap_children.push(move c),
+            }
+        } catch {
+            std.NotFound { .. } => (),
+        }
+    }
+    changed
+}

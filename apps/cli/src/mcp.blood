@@ -17,10 +17,30 @@ struct RpcParams {
 @derive(std.Json)
 struct ToolArgs {
     pub id: str = ""
+    pub name: str = ""
+    pub parent_dir: str = ""
     pub kind: str = ""
+    pub include_mcp: bool = true
     pub label: str = ""
     pub prop: str = ""
     pub value: str = ""
+    pub target: str = ""
+    pub query: str = ""
+    pub title: str = ""
+    pub url: str = ""
+    pub filter: str = ""
+    pub expression: str = ""
+    pub code: str = ""
+    pub component_id: str = ""
+    pub path: str = ""
+    pub form_id: str = ""
+    pub app: str = ""
+    pub out_path: str = ""
+    pub stream: str = "all"
+    pub mode: str = "build"
+    pub command: str = ""
+    pub tail_lines: i64 = 120
+    pub line: i64 = 0
     pub x: i64 = 16
     pub y: i64 = 16
     pub dx: i64 = 0
@@ -45,15 +65,54 @@ struct RpcResponseText {
     pub result: ToolCallResult
 }
 
+@derive(std.Json)
+struct BuildOutputResponse {
+    pub ok: bool = true
+    pub app_slug: str = ""
+    pub project_name: str = ""
+    pub active_form: str = ""
+    pub unit_name: str = ""
+    pub build_ok: bool = true
+    pub status: str = ""
+    pub app_path: str = ""
+    pub binary_path: str = ""
+    pub source_path: str = ""
+    pub total_lines: i64 = 0
+    pub returned_lines: i64 = 0
+    pub truncated: bool = false
+    pub log: str = ""
+}
+
+@derive(std.Json)
+struct DebugOutputResponse {
+    pub ok: bool = true
+    pub app_slug: str = ""
+    pub project_name: str = ""
+    pub active_form: str = ""
+    pub unit_name: str = ""
+    pub debug_state: str = "idle"
+    pub status: str = ""
+    pub active_debug_line: i64 = 0
+    pub breakpoints: Vec<i64> = []
+    pub app_path: str = ""
+    pub binary_path: str = ""
+    pub source_path: str = ""
+    pub stream: str = "all"
+    pub total_lines: i64 = 0
+    pub returned_lines: i64 = 0
+    pub truncated: bool = false
+    pub output: str = ""
+}
+
 fn load_or_default(path: str) -> visual_blood_core.Project needs { std.sys.Fs } {
     let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
     if text.is_empty() {
-        return visual_blood_core.default_boekhouden_project("/Users/dennisvriend/.config/boekhouden-sks-app/app.db")
+        return visual_blood_core.default_starter_project()
     }
     try {
         visual_blood_core.project_from_json(text)?
     } catch {
-        std.json.Bad { .. } => visual_blood_core.default_boekhouden_project("/Users/dennisvriend/.config/boekhouden-sks-app/app.db"),
+        std.json.Bad { .. } => visual_blood_core.default_starter_project(),
     }
 }
 
@@ -66,7 +125,323 @@ fn save_project(path: str, p: visual_blood_core.Project) needs { std.sys.Fs } {
     }
 }
 
-pub fn handle_mcp_line(project_path: str, line: str) -> str needs { std.sys.Fs } {
+const BSK_APPS_DIR: str = "/tmp/bsk-apps"
+
+fn is_app_meta_file(name: str) -> bool {
+    name.ends_with(".json") && !name.ends_with(".output.json")
+}
+
+pub fn list_running_apps_json() -> str needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(BSK_APPS_DIR)? } catch { _ => return "[]" }
+    let out = "["
+    let first = true
+    for ent in entries {
+        if is_app_meta_file(ent.name) {
+            let full = "${BSK_APPS_DIR}/${ent.name}"
+            let body = try { std.sys.Fs.read_text(full)? } catch { _ => "" }
+            let trimmed = body.trim()
+            if !trimmed.is_empty() {
+                if !first { out = "${out}," }
+                out = "${out}${trimmed}"
+                first = false
+            }
+        }
+    }
+    "${out}]"
+}
+
+fn pick_app_slug(requested: str) -> str needs { std.sys.Fs } {
+    if !requested.is_empty() {
+        return requested.clone()
+    }
+    let def_meta = "${BSK_APPS_DIR}/visual-blood.json"
+    let has_def = try { std.sys.Fs.exists(def_meta)? } catch { _ => false }
+    if has_def {
+        return "visual-blood"
+    }
+    let entries = try { std.sys.Fs.list(BSK_APPS_DIR)? } catch { _ => return "visual-blood" }
+    for ent in entries {
+        if is_app_meta_file(ent.name) && ent.name.len() > 5 {
+            return ent.name[0..ent.name.len() - 5].clone()
+        }
+    }
+    "visual-blood"
+}
+
+fn read_output_snapshot(app_slug: str) -> Option<visual_blood_core.AppOutputSnapshot> needs { std.sys.Fs } {
+    let slug = pick_app_slug(app_slug)
+    let path = "${BSK_APPS_DIR}/${slug}.output.json"
+    let raw = try { std.sys.Fs.read_text(path)? } catch { _ => "" }
+    if raw.trim().is_empty() {
+        return .None
+    }
+    try {
+        .Some(std.json.decode<visual_blood_core.AppOutputSnapshot>(raw.trim())?)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+}
+
+pub fn get_app_build_output_json(app_slug: str, tail_lines: i64) -> str needs { std.sys.Fs } {
+    let slug = pick_app_slug(app_slug)
+    match read_output_snapshot(slug.clone()) {
+        .None => "{\"ok\":false,\"app_slug\":\"${slug}\",\"error\":\"No build output snapshot found at ${BSK_APPS_DIR}/${slug}.output.json. Launch VisualBlood.app or trigger vb_build_app first.\"}",
+        .Some(snap) => {
+            let source_log = if !snap.build_log.is_empty() { snap.build_log.clone() } else { snap.console_log.clone() }
+            let stream = if !snap.build_log.is_empty() { "all" } else { "build" }
+            let filtered = visual_blood_core.filter_and_tail_log(source_log, stream, tail_lines)
+            std.json.encode(BuildOutputResponse {
+                ok: true,
+                app_slug: snap.app_slug,
+                project_name: snap.project_name,
+                active_form: snap.active_form,
+                unit_name: snap.unit_name,
+                build_ok: snap.build_ok,
+                status: snap.status,
+                app_path: snap.app_path,
+                binary_path: snap.binary_path,
+                source_path: snap.source_path,
+                total_lines: filtered.total_lines,
+                returned_lines: filtered.returned_lines,
+                truncated: filtered.truncated,
+                log: filtered.text,
+            })
+        },
+    }
+}
+
+pub fn get_app_debug_output_json(app_slug: str, stream: str, tail_lines: i64) -> str needs { std.sys.Fs } {
+    let slug = pick_app_slug(app_slug)
+    let norm_stream = if stream.is_empty() { "all" } else { stream.clone() }
+    match read_output_snapshot(slug.clone()) {
+        .None => "{\"ok\":false,\"app_slug\":\"${slug}\",\"error\":\"No debug output snapshot found at ${BSK_APPS_DIR}/${slug}.output.json. Launch VisualBlood.app first.\"}",
+        .Some(snap) => {
+            let filtered = visual_blood_core.filter_and_tail_log(snap.console_log, norm_stream.clone(), tail_lines)
+            std.json.encode(DebugOutputResponse {
+                ok: true,
+                app_slug: snap.app_slug,
+                project_name: snap.project_name,
+                active_form: snap.active_form,
+                unit_name: snap.unit_name,
+                debug_state: snap.debug_state,
+                status: snap.status,
+                active_debug_line: snap.active_debug_line,
+                breakpoints: snap.breakpoints,
+                app_path: snap.app_path,
+                binary_path: snap.binary_path,
+                source_path: snap.source_path,
+                stream: norm_stream,
+                total_lines: filtered.total_lines,
+                returned_lines: filtered.returned_lines,
+                truncated: filtered.truncated,
+                output: filtered.text,
+            })
+        },
+    }
+}
+
+pub fn send_ide_command_with_value_json(app_slug: str, command: str, value: str, line: i64, timeout_ns: u64) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let slug = pick_app_slug(app_slug)
+    let meta_path = "${BSK_APPS_DIR}/${slug}.json"
+    let running = try { std.sys.Fs.exists(meta_path)? } catch { _ => false }
+    if !running {
+        return "{\"ok\":false,\"slug\":\"${slug}\",\"error\":\"App '${slug}' is not registered in ${BSK_APPS_DIR}. Launch VisualBlood.app first.\"}"
+    }
+    let req_path = "${BSK_APPS_DIR}/${slug}.cmd.req"
+    let done_path = "${BSK_APPS_DIR}/${slug}.cmd.done"
+    try { std.sys.Fs.remove(done_path)? } catch { _ => () }
+
+    let req = visual_blood_core.IdeCommandRequest {
+        command: command.clone(),
+        value: value.clone(),
+        line: line,
+    }
+    try {
+        std.sys.write_text(req_path, std.json.encode(req))?
+    } catch {
+        err => return "{\"ok\":false,\"slug\":\"${slug}\",\"error\":\"Failed writing command request: ${std.text.show(err)}\"}",
+    }
+
+    let start = std.sys.Clock.now()
+    while std.sys.Clock.now() - start < timeout_ns {
+        let ready = try { std.sys.Fs.exists(done_path)? } catch { _ => false }
+        if ready {
+            let result = try { std.sys.Fs.read_text(done_path)? } catch { _ => "" }
+            if !result.trim().is_empty() {
+                return result.trim().clone()
+            }
+        }
+    }
+    "{\"ok\":false,\"slug\":\"${slug}\",\"command\":\"${command}\",\"error\":\"Timed out waiting for '${slug}' to complete command '${command}'\"}"
+}
+
+pub fn send_ide_command_json(app_slug: str, command: str, line: i64, timeout_ns: u64) -> str needs { std.sys.Fs, std.sys.Clock } {
+    send_ide_command_with_value_json(app_slug, command, "", line, timeout_ns)
+}
+
+@derive(std.Json)
+struct DiagnosticsResponse {
+    pub ok: bool = true
+    pub app_slug: str = ""
+    pub active_form: str = ""
+    pub editor_line: i64 = 1
+    pub count: i64 = 0
+    pub diagnostics: Vec<visual_blood_core.CodeDiagnostic> = []
+}
+
+@derive(std.Json)
+struct EditorCodeResponse {
+    pub ok: bool = true
+    pub app_slug: str = ""
+    pub active_form: str = ""
+    pub editor_line: i64 = 1
+    pub code: str = ""
+    pub diagnostics: Vec<visual_blood_core.CodeDiagnostic> = []
+}
+
+pub fn get_app_diagnostics_json(app_slug: str) -> str needs { std.sys.Fs } {
+    let slug = pick_app_slug(app_slug)
+    match read_output_snapshot(slug.clone()) {
+        .None => "{\"ok\":false,\"app_slug\":\"${slug}\",\"error\":\"No snapshot found at ${BSK_APPS_DIR}/${slug}.output.json\"}",
+        .Some(snap) => std.json.encode(DiagnosticsResponse {
+            ok: true,
+            app_slug: snap.app_slug,
+            active_form: snap.active_form,
+            editor_line: snap.editor_line,
+            count: snap.diagnostics.len().to_i64(),
+            diagnostics: snap.diagnostics,
+        }),
+    }
+}
+
+pub fn get_app_code_json(app_slug: str) -> str needs { std.sys.Fs } {
+    let slug = pick_app_slug(app_slug)
+    match read_output_snapshot(slug.clone()) {
+        .None => "{\"ok\":false,\"app_slug\":\"${slug}\",\"error\":\"No snapshot found at ${BSK_APPS_DIR}/${slug}.output.json\"}",
+        .Some(snap) => std.json.encode(EditorCodeResponse {
+            ok: true,
+            app_slug: snap.app_slug,
+            active_form: snap.active_form,
+            editor_line: snap.editor_line,
+            code: snap.editor_code,
+            diagnostics: snap.diagnostics,
+        }),
+    }
+}
+
+pub fn capture_running_app_screenshot(app_slug: str, out_path: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let slug = pick_app_slug(app_slug)
+    let meta_path = "${BSK_APPS_DIR}/${slug}.json"
+    let running = try { std.sys.Fs.exists(meta_path)? } catch { _ => false }
+    if !running {
+        return "{\"ok\":false,\"error\":\"App '${slug}' is not registered in ${BSK_APPS_DIR}. Launch the app first.\"}"
+    }
+    let target_png = if out_path.is_empty() { "${BSK_APPS_DIR}/${slug}.png" } else { out_path.clone() }
+    let req_path = "${BSK_APPS_DIR}/${slug}.screenshot.req"
+    let done_path = "${BSK_APPS_DIR}/${slug}.screenshot.done"
+    try { std.sys.Fs.remove(done_path)? } catch { _ => () }
+    try {
+        std.sys.write_text(req_path, target_png)?
+    } catch {
+        err => return "{\"ok\":false,\"error\":\"Failed writing screenshot request: ${std.text.show(err)}\"}",
+    }
+    let start = std.sys.Clock.now()
+    let timeout_ns: u64 = 4000000000u64
+    while std.sys.Clock.now() - start < timeout_ns {
+        let ready = try { std.sys.Fs.exists(done_path)? } catch { _ => false }
+        if ready {
+            let result = try { std.sys.Fs.read_text(done_path)? } catch { _ => "" }
+            if !result.trim().is_empty() {
+                return result.trim().clone()
+            }
+        }
+    }
+    "{\"ok\":false,\"slug\":\"${slug}\",\"error\":\"Timed out waiting for '${slug}' to capture screenshot\"}"
+}
+
+fn tools_list_json(id: i64) -> str {
+    let t1 = "{\"name\":\"vb_list_palette\",\"description\":\"List all Visual-Blood palette components (visual and non-visual)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"
+    let t2 = "{\"name\":\"vb_get_project\",\"description\":\"Read current .vbf.json project IR\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"
+    let t3 = "{\"name\":\"vb_open_project\",\"description\":\"Load any external .vbf.json project (e.g. Component Portfolio) into the live Visual Blood IDE\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}"
+    let t4 = "{\"name\":\"vb_select_form\",\"description\":\"Switch the active form in the current .vbf.json project\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"form_id\":{\"type\":\"string\"}},\"required\":[\"form_id\"]}}"
+    let t5 = "{\"name\":\"vb_add_component\",\"description\":\"Add a component snapped to grid and live-update IDE\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"kind\":{\"type\":\"string\"},\"label\":{\"type\":\"string\"},\"x\":{\"type\":\"integer\"},\"y\":{\"type\":\"integer\"}},\"required\":[\"id\",\"kind\",\"label\"]}}"
+    let t6 = "{\"name\":\"vb_move_component\",\"description\":\"Move component by dx/dy snapped to grid and live-update IDE\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"dx\":{\"type\":\"integer\"},\"dy\":{\"type\":\"integer\"}},\"required\":[\"id\",\"dx\",\"dy\"]}}"
+    let t7 = "{\"name\":\"vb_set_property\",\"description\":\"Set label/text/binding/on_click/on_change property on a component and live-update IDE\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"prop\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"}},\"required\":[\"id\",\"prop\",\"value\"]}}"
+    let t8 = "{\"name\":\"vb_delete_component\",\"description\":\"Remove component by id and live-update IDE\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"]}}"
+    let t9 = "{\"name\":\"vb_list_running_apps\",\"description\":\"List all running Visual Blood / BloodSwiftKit macOS apps available for live screenshot and output inspection\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"
+    let t10 = "{\"name\":\"vb_screenshot\",\"description\":\"Capture a live native PNG screenshot of a running Visual Blood or generated BloodSwiftKit app window (no Screen Recording permission required)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"app\":{\"type\":\"string\",\"description\":\"App slug (default: visual-blood)\"},\"out_path\":{\"type\":\"string\",\"description\":\"Optional PNG output path\"}}}}"
+    let t11 = "{\"name\":\"vb_get_build_output\",\"description\":\"Read the structured build output, status, artifact paths (app_path, binary_path, source_path), and compiler log for a Visual Blood IDE or generated app\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"app\":{\"type\":\"string\",\"description\":\"App or unit slug (default: visual-blood)\"},\"tail_lines\":{\"type\":\"integer\",\"description\":\"Max trailing log lines to return (default: 120, 0 for all)\"}}}}"
+    let t12 = "{\"name\":\"vb_get_debug_output\",\"description\":\"Read live debug/runtime console output (standalone app stdout/stderr and lldb-dap debugger events), debugger state, active paused line, and breakpoints\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"app\":{\"type\":\"string\",\"description\":\"App or unit slug (default: visual-blood)\"},\"stream\":{\"type\":\"string\",\"description\":\"Filter stream: all, build, run, or debug (default: all)\"},\"tail_lines\":{\"type\":\"integer\",\"description\":\"Max trailing log lines to return (default: 120, 0 for all)\"}}}}"
+    let t13 = "{\"name\":\"vb_build_app\",\"description\":\"Trigger a build, standalone run, headless CLI server build/run, or lldb-dap debug launch of the active project in the running Visual Blood IDE\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"app\":{\"type\":\"string\",\"description\":\"IDE slug (default: visual-blood)\"},\"mode\":{\"type\":\"string\",\"description\":\"build, run, debug, server, or run_server (default: build)\"}}}}"
+    let t14 = "{\"name\":\"vb_debug_command\",\"description\":\"Control the live Visual Blood runtime or lldb-dap debugger session (stop, pause, continue, step_over, step_into, toggle_breakpoint, clear_output)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"app\":{\"type\":\"string\",\"description\":\"IDE slug (default: visual-blood)\"},\"command\":{\"type\":\"string\",\"description\":\"stop, pause, continue, step_over, step_into, toggle_breakpoint, or clear_output\"},\"line\":{\"type\":\"integer\",\"description\":\"1-based line number for toggle_breakpoint\"}},\"required\":[\"command\"]}}"
+    let t15 = "{\"name\":\"vb_new_project\",\"description\":\"Scaffold a complete Blood 0.0.25 GUI+CLI or CLI-only project directory with Makefile pipeline, workspace.blood, app.vbf.json, and scripts\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"description\":\"Project name (e.g. PulseMonitor)\"},\"parent_dir\":{\"type\":\"string\",\"description\":\"Parent directory path\"},\"kind\":{\"type\":\"string\",\"description\":\"gui or cli (default: gui)\"},\"include_mcp\":{\"type\":\"boolean\",\"description\":\"Include MCP server module (default: true)\"}},\"required\":[\"name\",\"parent_dir\"]}}"
+    let t16 = "{\"name\":\"vb_get_diagnostics\",\"description\":\"Read live syntax and blood-check compiler diagnostics (line, col, severity, message) from the active IDE code editor\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"app\":{\"type\":\"string\",\"description\":\"IDE slug (default: visual-blood)\"}}}}"
+    let t17 = "{\"name\":\"vb_get_code\",\"description\":\"Read the active form unit Blood source code, cursor line, and diagnostics from the live IDE editor\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"app\":{\"type\":\"string\",\"description\":\"IDE slug (default: visual-blood)\"}}}}"
+    let t18 = "{\"name\":\"vb_set_code\",\"description\":\"Update the active form unit Blood source code live in the IDE editor and immediately run syntax + blood check diagnostics (updating squigglies)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"app\":{\"type\":\"string\"},\"code\":{\"type\":\"string\",\"description\":\"Full Blood source code for the active unit\"}},\"required\":[\"code\"]}}"
+    let t19 = "{\"name\":\"vb_check_code\",\"description\":\"Run blood check on the active form unit inside the live IDE and return structured diagnostics\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"app\":{\"type\":\"string\"}}}}"
+    let t20 = "{\"name\":\"vb_wire_event\",\"description\":\"Blood RAD double-click on a form component: bind default event (on_click/on_change), generate handler stub, switch to Code Editor, and jump cursor inside handler\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"app\":{\"type\":\"string\"},\"component_id\":{\"type\":\"string\",\"description\":\"Component ID on the active form (e.g. btn_action)\"}},\"required\":[\"component_id\"]}}"
+    let t21 = "{\"name\":\"vb_run_tests\",\"description\":\"Run blood test --guard on the active project or staged multi-form app inside the live IDE and return pass/fail output\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"app\":{\"type\":\"string\"}}}}"
+    let t22 = "{\"name\":\"vb_list_registry\",\"description\":\"List the full ComponentPackage registry (Blood deps, required caps, defaults, and helper functions for all Phase 1 & 2 non-visual services)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"
+    let t23 = "{\"name\":\"vb_add_service\",\"description\":\"Add a non-visual service (TPostgresConnection, TMysqlConnection, TRedisConnection, TMongoConnection, TAwsS3, TRestEndpoint, TUserStore, TPrinter, etc.) with registry defaults and live-update IDE\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"kind\":{\"type\":\"string\"},\"target\":{\"type\":\"string\"},\"query\":{\"type\":\"string\"}},\"required\":[\"id\",\"kind\"]}}"
+    let t24 = "{\"name\":\"vb_set_service_property\",\"description\":\"Set target/query/path/methods/auth/transport/port/level/sink/enabled on a non-visual service and live-update IDE\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"prop\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"}},\"required\":[\"id\",\"prop\",\"value\"]}}"
+    let t25 = "{\"name\":\"vb_delete_service\",\"description\":\"Delete a non-visual service by id and live-update IDE\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"]}}"
+    let t26 = "{\"name\":\"vb_add_form\",\"description\":\"Add a new form/subform to the project, activate it, and live-update IDE\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"form_id\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"}},\"required\":[\"form_id\"]}}"
+    let t27 = "{\"name\":\"vb_set_project_options\",\"description\":\"Set project options (app_name, bundle_id, build_config, obs_service_name, obs_environment, obs_trace_ui/http/db) and live-update IDE\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"prop\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"}},\"required\":[\"prop\",\"value\"]}}"
+    let t28 = "{\"name\":\"vb_list_projects\",\"description\":\"List saved Visual Blood .vbf.json projects under projects/ (or a custom directory)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Optional directory (default: projects)\"}}}}"
+    let t29 = "{\"name\":\"vb_get_generated_code\",\"description\":\"Return the generated Blood source for the active project (gui main.blood, server main.blood, or package.blood)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"app\":{\"type\":\"string\"},\"target\":{\"type\":\"string\",\"description\":\"gui, server, or package (default: gui)\"}}}}"
+    let t30 = "{\"name\":\"vb_get_metrics\",\"description\":\"Scrape live Prometheus /metrics (CPU %, RSS/VSZ memory, load average, request durations, counters) from a running Visual Blood server\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\",\"description\":\"Metrics URL (default: http://127.0.0.1:8090/metrics)\"}}}}"
+    let t31 = "{\"name\":\"vb_get_logs\",\"description\":\"Tail structured Loki JSONL logs and OTel spans from a log file with optional substring filter\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Log file path (default: /tmp/polyglot-data-server.jsonl)\"},\"filter\":{\"type\":\"string\"},\"tail_lines\":{\"type\":\"integer\"}}}}"
+    let t32 = "{\"name\":\"vb_debug_stack\",\"description\":\"Query live lldb-dap stack frames from the paused Visual Blood debug session\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"app\":{\"type\":\"string\"}}}}"
+    let t33 = "{\"name\":\"vb_debug_vars\",\"description\":\"Query live lldb-dap local variables in the paused Visual Blood debug frame\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"app\":{\"type\":\"string\"}}}}"
+    let t34 = "{\"name\":\"vb_debug_eval\",\"description\":\"Evaluate a Blood/LLDB expression in the paused Visual Blood debug frame\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"app\":{\"type\":\"string\"},\"expression\":{\"type\":\"string\"}},\"required\":[\"expression\"]}}"
+    "{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"tools\":[${t1},${t2},${t3},${t4},${t5},${t6},${t7},${t8},${t9},${t10},${t11},${t12},${t13},${t14},${t15},${t16},${t17},${t18},${t19},${t20},${t21},${t22},${t23},${t24},${t25},${t26},${t27},${t28},${t29},${t30},${t31},${t32},${t33},${t34}]}}"
+}
+
+fn fetch_metrics_http(url: str) -> str needs { std.sys.Process } {
+    let target = if url.trim().is_empty() { "http://127.0.0.1:8090/metrics" } else { url.trim().clone() }
+    let cmd = std.sys.Command {
+        program: "/usr/bin/curl",
+        args: ["-sS", "-m", "5", target.clone()],
+        cwd: ".",
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.MergeStdout,
+        timeout_ns: 6000000000u64,
+    }
+    try { std.sys.Process.run_status(cmd)?.stdout } catch { _ => "ERROR: failed fetching ${target}" }
+}
+
+fn tail_jsonl_logs(path: str, filter: str, tail_lines: i64) -> str needs { std.sys.Fs } {
+    let p = if path.trim().is_empty() { "/tmp/polyglot-data-server.jsonl" } else { path.trim().clone() }
+    let raw = try { std.sys.Fs.read_text(p.clone())? } catch { _ => return "No log file at ${p}" }
+    let matched: Vec<str> = []
+    let q = filter.trim()
+    for ln in raw.lines() {
+        if q.is_empty() || ln.contains(q.clone()) { matched.push(ln.clone()) }
+    }
+    let lim = if tail_lines <= 0 { 80 } else { tail_lines }
+    let start: u64 = if matched.len().to_i64() > lim { (matched.len().to_i64() - lim).to_u64() } else { 0u64 }
+    let out = ""
+    let i: u64 = start
+    while i < matched.len() {
+        out = "${out}${matched[i]}\n"
+        i = i + 1
+    }
+    out
+}
+
+fn list_saved_projects(dir_opt: str) -> str needs { std.sys.Fs } {
+    let base = if dir_opt.trim().is_empty() { "projects" } else { dir_opt.trim().clone() }
+    let entries = try { std.sys.Fs.list(base.clone())? } catch { _ => return "[]" }
+    let found: Vec<str> = []
+    for e in entries {
+        let candidate = "${base}/${e.name}/app.vbf.json"
+        let ok = try { std.sys.Fs.exists(candidate.clone())? } catch { _ => false }
+        if ok { found.push(candidate) }
+    }
+    std.json.encode(found)
+}
+
+pub fn handle_mcp_line(project_path: str, line: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
     let trimmed = line.trim()
     if trimmed.is_empty() {
         return ""
@@ -84,7 +459,7 @@ pub fn handle_mcp_line(project_path: str, line: str) -> str needs { std.sys.Fs }
         return ""
     }
     if req.method == "tools/list" {
-        return "{\"jsonrpc\":\"2.0\",\"id\":${req.id},\"result\":{\"tools\":[{\"name\":\"vb_list_palette\",\"description\":\"List all Visual-Blood palette components (visual and non-visual)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},{\"name\":\"vb_get_project\",\"description\":\"Read current .vbf.json project IR\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},{\"name\":\"vb_add_component\",\"description\":\"Add a component snapped to grid and live-update IDE\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"kind\":{\"type\":\"string\"},\"label\":{\"type\":\"string\"},\"x\":{\"type\":\"integer\"},\"y\":{\"type\":\"integer\"}},\"required\":[\"id\",\"kind\",\"label\"]}},{\"name\":\"vb_move_component\",\"description\":\"Move component by dx/dy snapped to grid and live-update IDE\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"dx\":{\"type\":\"integer\"},\"dy\":{\"type\":\"integer\"}},\"required\":[\"id\",\"dx\",\"dy\"]}},{\"name\":\"vb_set_property\",\"description\":\"Set label/text/binding/on_click/on_change property on a component and live-update IDE\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"prop\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"}},\"required\":[\"id\",\"prop\",\"value\"]}},{\"name\":\"vb_delete_component\",\"description\":\"Remove component by id and live-update IDE\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"]}}]}}"
+        return tools_list_json(req.id)
     }
     if req.method == "tools/call" {
         let name = req.params.name.clone()
@@ -94,6 +469,15 @@ pub fn handle_mcp_line(project_path: str, line: str) -> str needs { std.sys.Fs }
         } else if name == "vb_get_project" {
             let p = load_or_default(project_path)
             visual_blood_core.project_to_json(p)
+        } else if name == "vb_open_project" {
+            let p = load_or_default(a.path)
+            try { std.sys.write_text(".vb-active-project", a.path)? } catch { std.sys.IoError { .. } => () }
+            "Opened project '${p.name}' (${p.forms.len()} forms) from ${a.path} -> live IDE notified"
+        } else if name == "vb_select_form" {
+            let p = load_or_default(project_path)
+            p.active_form = a.form_id.clone()
+            save_project(project_path, p)
+            "Switched active form to '${a.form_id}' -> live IDE updated"
         } else if name == "vb_add_component" {
             let p = load_or_default(project_path)
             visual_blood_core.add_component(mut p, a.kind, a.id, a.label, a.x, a.y)
@@ -114,6 +498,84 @@ pub fn handle_mcp_line(project_path: str, line: str) -> str needs { std.sys.Fs }
             visual_blood_core.delete_component(mut p, a.id)
             save_project(project_path, p)
             "Deleted '${a.id}' -> live IDE updated"
+        } else if name == "vb_list_running_apps" {
+            list_running_apps_json()
+        } else if name == "vb_screenshot" {
+            capture_running_app_screenshot(a.app, a.out_path)
+        } else if name == "vb_get_build_output" {
+            get_app_build_output_json(a.app, a.tail_lines)
+        } else if name == "vb_get_debug_output" {
+            get_app_debug_output_json(a.app, a.stream, a.tail_lines)
+        } else if name == "vb_build_app" {
+            let mode = if a.mode == "run" || a.mode == "debug" || a.mode == "run_server" { a.mode.clone() } else if a.mode == "server" { "build_server" } else { "build" }
+            send_ide_command_json(a.app, mode, 0, 60000000000u64)
+        } else if name == "vb_debug_command" {
+            send_ide_command_json(a.app, a.command, a.line, 10000000000u64)
+        } else if name == "vb_new_project" {
+            let kind = if a.kind == "cli" { "cli" } else { "gui" }
+            let res = visual_blood_core.scaffold_project(visual_blood_core.NewProjectSpec {
+                name: a.name.clone(),
+                parent_dir: a.parent_dir.clone(),
+                kind: kind,
+                include_mcp: a.include_mcp,
+                init_git: false,
+            })
+            std.json.encode(res)
+        } else if name == "vb_get_diagnostics" {
+            get_app_diagnostics_json(a.app)
+        } else if name == "vb_get_code" {
+            get_app_code_json(a.app)
+        } else if name == "vb_set_code" {
+            send_ide_command_with_value_json(a.app, "set_code", a.code, 0, 30000000000u64)
+        } else if name == "vb_check_code" {
+            send_ide_command_json(a.app, "check_code", 0, 30000000000u64)
+        } else if name == "vb_run_tests" {
+            send_ide_command_json(a.app, "run_tests", 0, 60000000000u64)
+        } else if name == "vb_wire_event" {
+            let cid = if !a.component_id.is_empty() { a.component_id.clone() } else { a.id.clone() }
+            send_ide_command_with_value_json(a.app, "wire_event", cid, 0, 10000000000u64)
+        } else if name == "vb_list_registry" {
+            std.json.encode(visual_blood_core.component_registry())
+        } else if name == "vb_add_service" {
+            let p = load_or_default(project_path)
+            visual_blood_core.add_non_visual(mut p, a.kind, a.id, a.target, a.query)
+            save_project(project_path, p)
+            "Added service ${a.kind} '${a.id}' -> live IDE updated (${project_path})"
+        } else if name == "vb_set_service_property" {
+            let p = load_or_default(project_path)
+            visual_blood_core.set_non_visual_prop(mut p, a.id, a.prop, a.value)
+            save_project(project_path, p)
+            "Set service ${a.id}.${a.prop} = '${a.value}' -> live IDE updated"
+        } else if name == "vb_delete_service" {
+            let p = load_or_default(project_path)
+            visual_blood_core.delete_non_visual(mut p, a.id)
+            save_project(project_path, p)
+            "Deleted service '${a.id}' -> live IDE updated"
+        } else if name == "vb_add_form" {
+            let p = load_or_default(project_path)
+            visual_blood_core.add_form(mut p, a.form_id, a.title)
+            save_project(project_path, p)
+            "Added form '${a.form_id}' -> live IDE updated"
+        } else if name == "vb_set_project_options" {
+            let p = load_or_default(project_path)
+            visual_blood_core.set_project_option(mut p, a.prop, a.value)
+            save_project(project_path, p)
+            "Set project option ${a.prop} = '${a.value}' -> live IDE updated"
+        } else if name == "vb_list_projects" {
+            list_saved_projects(a.path)
+        } else if name == "vb_get_generated_code" {
+            let tgt = if a.target.trim().is_empty() { "gui" } else { a.target.trim().clone() }
+            send_ide_command_with_value_json(a.app, "get_generated_code", tgt, 0, 15000000000u64)
+        } else if name == "vb_get_metrics" {
+            fetch_metrics_http(a.url)
+        } else if name == "vb_get_logs" {
+            tail_jsonl_logs(a.path, a.filter, a.tail_lines)
+        } else if name == "vb_debug_stack" {
+            send_ide_command_json(a.app, "debug_stack", 0, 10000000000u64)
+        } else if name == "vb_debug_vars" {
+            send_ide_command_json(a.app, "debug_vars", 0, 10000000000u64)
+        } else if name == "vb_debug_eval" {
+            send_ide_command_with_value_json(a.app, "debug_eval", a.expression, 0, 10000000000u64)
         } else {
             "Unknown tool: ${name}"
         }
@@ -129,22 +591,32 @@ pub fn handle_mcp_line(project_path: str, line: str) -> str needs { std.sys.Fs }
     "{\"jsonrpc\":\"2.0\",\"id\":${req.id},\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}"
 }
 
-pub fn run_mcp_stdio(project_path: str) needs { std.sys.Stdio, std.sys.Fs } {
-    let buf = std.bytes.Bytes.new()
+pub fn run_mcp_stdio(project_path: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    // True streaming line-by-line JSON-RPC stdio loop: responds immediately on every newline while stdin stays open.
+    let pending = ""
+    let chunk = std.bytes.Bytes.new()
     while true {
-        let n = try { std.sys.Stdio.read_in(mut buf)? } catch { std.sys.IoError { .. } => 0 }
+        chunk = std.bytes.Bytes.new()
+        let n = try { std.sys.Stdio.read_in(mut chunk)? } catch { std.sys.IoError { .. } => 0 }
         if n == 0 {
+            if !pending.trim().is_empty() {
+                let resp = handle_mcp_line(project_path, pending)
+                if !resp.is_empty() {
+                    std.sys.Stdio.write_out("${resp}\n") ?? ()
+                }
+            }
             break
         }
-    }
-    let all = try { buf.to_str()? } catch { std.Malformed { .. } => "" }
-    let lines = all.lines()
-    let i: u64 = 0
-    while i < lines.len() {
-        let resp = handle_mcp_line(project_path, lines[i])
-        if !resp.is_empty() {
-            std.sys.Stdio.write_out("${resp}\n") ?? ()
+        let s = try { chunk.to_str()? } catch { std.Malformed { .. } => "" }
+        pending = "${pending}${s}"
+        while pending.contains("\n") {
+            let nl = try { pending.find("\n")? } catch { _ => break }
+            let line = pending[0..nl].clone()
+            pending = if nl + 1 < pending.len() { pending[nl + 1..pending.len()].clone() } else { "" }
+            let resp = handle_mcp_line(project_path, line)
+            if !resp.is_empty() {
+                std.sys.Stdio.write_out("${resp}\n") ?? ()
+            }
         }
-        i = i + 1
     }
 }

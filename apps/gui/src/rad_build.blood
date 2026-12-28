@@ -1,0 +1,1418 @@
+namespace visual_blood_gui
+
+// Pure-Blood RAD Compiler: compiles the active Form into a standalone native macOS .app
+// Pure-Blood RAD Compiler: compiles the project forms into a standalone native macOS .app.
+
+pub struct BuildResult {
+    pub ok: bool
+    pub app_path: str
+    pub binary_path: str
+    pub source_path: str
+    pub unit_name: str
+    pub log: str
+}
+
+fn safe_ident(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len() + 4)
+    let bs = std.bytes.of_str(raw)
+    let i: u64 = 0
+    while i < bs.len() {
+        let b = bs[i]
+        let ok = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 95u8
+        out.push_byte(if ok { b } else { 95u8 })
+        i = i + 1
+    }
+    let s = try { out.to_str()? } catch { _ => "form_app" }
+    if s.is_empty() {
+        return "form_app"
+    }
+    let first = std.bytes.of_str(s)[0]
+    if (first >= 65u8 && first <= 90u8) || (first >= 48u8 && first <= 57u8) {
+        return "rad_${s}"
+    }
+    s
+}
+
+fn escape_blood_str(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8)
+    let bs = std.bytes.of_str(s)
+    let i: u64 = 0
+    while i < bs.len() {
+        let b = bs[i]
+        if b == 92u8 {
+            out.push_byte(92u8)
+            out.push_byte(92u8)
+        } else if b == 34u8 {
+            out.push_byte(92u8)
+            out.push_byte(34u8)
+        } else if b == 10u8 {
+            out.push_byte(92u8)
+            out.push_byte(110u8)
+        } else if b == 13u8 {
+            ()
+        } else if b == 36u8 {
+            out.push_byte(36u8)
+            out.push_byte(36u8)
+        } else {
+            out.push_byte(b)
+        }
+        i = i + 1
+    }
+    try { out.to_str()? } catch { _ => "" }
+}
+
+pub fn form_struct_name(raw: str) -> str {
+    let base = safe_ident(raw)
+    if base.starts_with("rad_") && base.len() > 4 {
+        let rest = try { std.bytes.of_str(base).slice(4, base.len()).to_str()? } catch { _ => "Form1" }
+        let first = std.bytes.of_str(rest)[0]
+        if first >= 65u8 && first <= 90u8 {
+            return rest
+        }
+    }
+    let bs = std.bytes.of_str(base)
+    if bs.is_empty() { return "Form1" }
+    let first = bs[0]
+    if first >= 65u8 && first <= 90u8 {
+        return base
+    }
+    if first >= 97u8 && first <= 122u8 {
+        let out = std.bytes.Bytes.with_capacity(bs.len())
+        out.push_byte(first - 32u8)
+        let i: u64 = 1
+        while i < bs.len() {
+            out.push_byte(bs[i])
+            i = i + 1
+        }
+        return try { out.to_str()? } catch { _ => "Form1" }
+    }
+    "Form_${base}"
+}
+
+pub fn control_props_for_kind(kind: str) -> Vec<str> {
+    match kind {
+        "TButton" => ["caption", "enabled", "visible"],
+        "TDestructiveButton" => ["caption", "enabled", "visible"],
+        "TTextField" => ["caption", "text", "enabled", "visible"],
+        "TSecureField" => ["caption", "text", "enabled", "visible"],
+        "TFilterBar" => ["caption", "text", "enabled", "visible"],
+        "TMemo" => ["caption", "text", "enabled", "visible"],
+        "TDatePicker" => ["caption", "text", "enabled", "visible"],
+        "TTimePicker" => ["caption", "text", "enabled", "visible"],
+        "TColorPicker" => ["caption", "text", "enabled", "visible"],
+        "TSymbol" => ["caption", "text", "visible"],
+        "TImage" => ["caption", "text", "visible"],
+        "TDropZone" => ["caption", "text", "visible"],
+        "TSwitch" => ["caption", "checked", "enabled", "visible"],
+        "TCheckBox" => ["caption", "checked", "enabled", "visible"],
+        "TSpinner" => ["caption", "checked", "visible"],
+        "TDisclosureGroup" => ["caption", "checked", "visible"],
+        "TSlider" => ["caption", "value", "visible"],
+        "TStepper" => ["caption", "value", "visible"],
+        "TProgressBar" => ["caption", "value", "visible"],
+        "TGauge" => ["caption", "value", "visible"],
+        "TPopUpButton" => ["caption", "items", "selected_index", "selected", "visible"],
+        "TComboBox" => ["caption", "items", "selected_index", "selected", "visible"],
+        "TSegmentedControl" => ["caption", "items", "selected_index", "selected", "visible"],
+        "TRadioGroup" => ["caption", "items", "selected_index", "selected", "visible"],
+        "TListBox" => ["caption", "items", "selected_index", "selected", "visible"],
+        "TOutlineList" => ["caption", "items", "selected_index", "selected", "visible"],
+        "TTabControl" => ["caption", "items", "selected_index", "selected", "visible"],
+        "TMenuButton" => ["caption", "items", "selected_index", "selected", "visible"],
+        "TDataGrid" => ["caption", "columns", "rows", "selected_row", "filter", "visible"],
+        "TFormBuilder" => ["caption", "fields", "footer", "visible"],
+        "TChart" => ["caption", "style", "points", "visible"],
+        "TCard" => ["caption", "text", "visible"],
+        "TMarkdown" => ["caption", "text", "visible"],
+        "TEmptyState" => ["caption", "text", "visible"],
+        "TVStack" => ["caption", "visible"],
+        "THStack" => ["caption", "visible"],
+        "TSplitView" => ["caption", "visible"],
+        _ => ["caption", "visible"],
+    }
+}
+
+fn control_struct_type(kind: str) -> str {
+    match kind {
+        "TButton" => "TButton",
+        "TDestructiveButton" => "TButton",
+        "TTextField" => "TTextField",
+        "TSecureField" => "TTextField",
+        "TFilterBar" => "TTextField",
+        "TMemo" => "TTextField",
+        "TDatePicker" => "TTextField",
+        "TTimePicker" => "TTextField",
+        "TColorPicker" => "TTextField",
+        "TSymbol" => "TTextField",
+        "TImage" => "TTextField",
+        "TDropZone" => "TTextField",
+        "TSwitch" => "TSwitch",
+        "TCheckBox" => "TSwitch",
+        "TSpinner" => "TSwitch",
+        "TDisclosureGroup" => "TSwitch",
+        "TSlider" => "TSlider",
+        "TStepper" => "TSlider",
+        "TProgressBar" => "TSlider",
+        "TGauge" => "TSlider",
+        "TPopUpButton" => "TPicker",
+        "TComboBox" => "TPicker",
+        "TSegmentedControl" => "TPicker",
+        "TRadioGroup" => "TPicker",
+        "TListBox" => "TPicker",
+        "TOutlineList" => "TPicker",
+        "TTabControl" => "TPicker",
+        "TMenuButton" => "TPicker",
+        "TDataGrid" => "TDataGrid",
+        "TFormBuilder" => "TFormBuilder",
+        "TChart" => "TChart",
+        "TCard" => "TCard",
+        "TMarkdown" => "TCard",
+        "TEmptyState" => "TCard",
+        "TVStack" => "TCard",
+        "THStack" => "TCard",
+        "TSplitView" => "TCard",
+        _ => "TLabel",
+    }
+}
+
+pub fn form_field_name(raw: str) -> str {
+    let s = form_struct_name(raw)
+    let bs = std.bytes.of_str(s)
+    let out = std.bytes.Bytes.with_capacity(bs.len())
+    let i: u64 = 0
+    while i < bs.len() {
+        let b = bs[i]
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+        i = i + 1
+    }
+    let res = try { out.to_str()? } catch { _ => "form1" }
+    if res.is_empty() { "form1" } else { res }
+}
+
+pub fn project_unit_ns(p: visual_blood_core.Project) -> str {
+    let mid = visual_blood_core.main_form_id(p)
+    safe_ident("${mid}_unit")
+}
+
+pub fn emit_handler_unit_for(unit_ns: str, form: visual_blood_core.Form, is_main: bool) -> str {
+    let fname = form_field_name(form.id)
+    let role = if is_main { "Main Form" } else { "Subform" }
+    let out = "namespace ${unit_ns}\n\n// ${role} event handlers for ${form.id}. Access any form via `app.<form>.<control>.caption` / `.text` / `.visible`.\n"
+    let emitted: Vec<str> = []
+    for c in form.components {
+        if !c.on_click.is_empty() {
+            let fn_name = safe_ident(c.on_click)
+            let dup = false
+            for e in emitted { if e == fn_name { dup = true } }
+            if !dup {
+                emitted.push(fn_name.clone())
+                out = "${out}\npub fn ${fn_name}(mut app: App) {\n    app.${fname}.status = \"Clicked ${escape_blood_str(c.id)} (${escape_blood_str(c.label)})\"\n}\n"
+            }
+        }
+        if !c.on_change.is_empty() {
+            let fn_name = safe_ident(c.on_change)
+            let dup = false
+            for e in emitted { if e == fn_name { dup = true } }
+            if !dup {
+                emitted.push(fn_name.clone())
+                out = "${out}\npub fn ${fn_name}(mut app: App, val: str) {\n    app.${fname}.status = \"Changed ${escape_blood_str(c.id)} -> $${val}\"\n}\n"
+            }
+        }
+    }
+    if is_main {
+        out = "${out}\npub fn on_form_event(mut app: App, action: str, value: str) {\n    app.${fname}.status = \"Event $${action}: $${value}\"\n}\n"
+    } else {
+        out = "${out}\npub fn on_${fname}_closed(mut app: App, result: ModalResult) {\n    if result == .Ok {\n        app.${fname}.status = \"Confirmed\"\n    }\n}\n"
+    }
+    out
+}
+
+pub fn emit_handler_unit(unit_ns: str, form: visual_blood_core.Form) -> str {
+    emit_handler_unit_for(unit_ns, form, true)
+}
+
+fn is_container_kind(kind: str) -> bool {
+    kind == "TCard" || kind == "TVStack" || kind == "THStack" || kind == "TSplitView" || kind == "TDisclosureGroup" || kind == "TDropZone"
+}
+
+fn emit_str_vec_literal(pipe_text: str, fallback: str) -> str {
+    let raw = if pipe_text.trim().is_empty() { fallback } else { pipe_text }
+    let parts = raw.split("|")
+    let out = "["
+    let first = true
+    for part in parts {
+        let item = part.trim()
+        if item.is_empty() { continue }
+        if !first { out = "${out}, " }
+        out = "${out}\"${escape_blood_str(item)}\""
+        first = false
+    }
+    "${out}]"
+}
+
+fn first_pipe_item(pipe_text: str, fallback: str) -> str {
+    let raw = if pipe_text.trim().is_empty() { fallback } else { pipe_text }
+    for part in raw.split("|") {
+        let item = part.trim()
+        if !item.is_empty() { return escape_blood_str(item) }
+    }
+    ""
+}
+
+fn emit_chart_points_literal(pipe_text: str) -> str {
+    let raw = if pipe_text.trim().is_empty() { "A:10 | B:25 | C:18" } else { pipe_text }
+    let out = "["
+    let first = true
+    for part in raw.split("|") {
+        let item = part.trim()
+        if item.is_empty() { continue }
+        let kv = item.split(":")
+        let k = if kv.len() > 0 { escape_blood_str(kv[0].trim()) } else { "Item" }
+        let v = if kv.len() > 1 { escape_blood_str(kv[1].trim()) } else { "0" }
+        if !first { out = "${out}, " }
+        out = "${out}[\"${k}\", \"${v}\"]"
+        first = false
+    }
+    "${out}]"
+}
+
+fn emit_control_expr_with_children(c: visual_blood_core.Component, form_id: str, fid: str, children_expr: str) -> str {
+    let cid = escape_blood_str(c.id)
+    let ev = "evt:${escape_blood_str(form_id)}:${cid}"
+    match c.kind {
+        "TButton" => "blood_swift_kit.primary_button(form.${fid}.caption.clone(), \"${ev}\", form.${fid}.caption.clone())",
+        "TDestructiveButton" => "blood_swift_kit.destructive_button(form.${fid}.caption.clone(), \"${ev}\", form.${fid}.caption.clone())",
+        "TTextField" => "blood_swift_kit.text_field(form.${fid}.caption.clone(), form.${fid}.text.clone(), \"${ev}\")",
+        "TSecureField" => "blood_swift_kit.secure_field(form.${fid}.caption.clone(), form.${fid}.text.clone(), \"${ev}\")",
+        "TFilterBar" => "blood_swift_kit.search_field(form.${fid}.caption.clone(), form.${fid}.text.clone(), \"${ev}\")",
+        "TDatePicker" => "blood_swift_kit.date_picker(form.${fid}.caption.clone(), form.${fid}.text.clone(), \"${ev}\")",
+        "TTimePicker" => "blood_swift_kit.time_picker(form.${fid}.caption.clone(), form.${fid}.text.clone(), \"${ev}\")",
+        "TColorPicker" => "blood_swift_kit.color_picker(form.${fid}.caption.clone(), form.${fid}.text.clone(), \"${ev}\")",
+        "TSymbol" => "blood_swift_kit.symbol(if form.${fid}.text.is_empty() { \"star.fill\" } else { form.${fid}.text.clone() })",
+        "TImage" => "blood_swift_kit.image(form.${fid}.text.clone())",
+        "TDropZone" => "blood_swift_kit.drop_zone(form.${fid}.caption.clone(), \"${ev}\", ${children_expr})",
+        "TSwitch" => "blood_swift_kit.toggle(form.${fid}.caption.clone(), form.${fid}.checked, \"${ev}\")",
+        "TCheckBox" => "blood_swift_kit.checkbox(form.${fid}.caption.clone(), form.${fid}.checked, \"${ev}\")",
+        "TSpinner" => "blood_swift_kit.spinner(form.${fid}.checked)",
+        "TDisclosureGroup" => "blood_swift_kit.disclosure_group(form.${fid}.caption.clone(), form.${fid}.checked, ${children_expr})",
+        "TBadge" => "blood_swift_kit.badge(form.${fid}.caption.clone())",
+        "TMemo" => "blood_swift_kit.text_editor(form.${fid}.text.clone(), \"${ev}\")",
+        "TMarkdown" => "blood_swift_kit.markdown(form.${fid}.text.clone())",
+        "TEmptyState" => "blood_swift_kit.empty_state(form.${fid}.caption.clone(), \"tray\", form.${fid}.text.clone())",
+        "TSlider" => "blood_swift_kit.slider(form.${fid}.value, \"${ev}\")",
+        "TStepper" => "blood_swift_kit.stepper(form.${fid}.caption.clone(), form.${fid}.value, \"${ev}\")",
+        "TProgressBar" => "blood_swift_kit.progress(form.${fid}.value)",
+        "TGauge" => "blood_swift_kit.gauge(form.${fid}.caption.clone(), form.${fid}.value, \"$${form.${fid}.value}%\")",
+        "TSeparator" => "blood_swift_kit.divider()",
+        "TPopUpButton" => "blood_swift_kit.picker(form.${fid}.caption.clone(), form.${fid}.items.clone(), form.${fid}.selected_index, \"${ev}\")",
+        "TComboBox" => "blood_swift_kit.picker(form.${fid}.caption.clone(), form.${fid}.items.clone(), form.${fid}.selected_index, \"${ev}\")",
+        "TSegmentedControl" => "blood_swift_kit.segmented(form.${fid}.caption.clone(), form.${fid}.items.clone(), form.${fid}.selected_index, \"${ev}\")",
+        "TRadioGroup" => "blood_swift_kit.radio_group(form.${fid}.caption.clone(), form.${fid}.items.clone(), form.${fid}.selected_index, \"${ev}\")",
+        "TListBox" => "blood_swift_kit.list(form.${fid}.items.clone(), form.${fid}.selected.clone(), \"${ev}\")",
+        "TOutlineList" => "rad_outline_list(form.${fid}.items.clone(), form.${fid}.selected.clone(), \"${ev}\")",
+        "TTabControl" => "blood_swift_kit.tab_strip(form.${fid}.items.clone(), [], form.${fid}.selected.clone(), \"top\", \"${ev}\")",
+        "TMenuButton" => "rad_menu_button(form.${fid}.caption.clone(), form.${fid}.items.clone(), \"${ev}\")",
+        "TCard" => "blood_swift_kit.card(form.${fid}.caption.clone(), form.${fid}.text.clone(), ${children_expr})",
+        "TVStack" => "blood_swift_kit.vstack(8.0, 8.0, ${children_expr})",
+        "THStack" => "blood_swift_kit.hstack(8.0, 4.0, ${children_expr})",
+        "TSplitView" => "blood_swift_kit.hsplit(${children_expr})",
+        "TChart" => "blood_swift_kit.chart(form.${fid}.caption.clone(), form.${fid}.style.clone(), form.${fid}.points.clone())",
+        "TDataGrid" => {
+            let gh = if c.h > 80 { c.h } else { 220 }
+            "blood_swift_kit.with_frame(blood_swift_kit.table(form.${fid}.columns.clone(), form.${fid}.rows.clone(), form.${fid}.selected_row.clone(), \"${ev}\"), 0.0, ${gh}.0)"
+        },
+        "TFormBuilder" => "blood_swift_kit.card(form.${fid}.caption.clone(), form.${fid}.footer.clone(), [blood_swift_kit.table([\"Field\", \"Value\"], form.${fid}.fields.clone(), \"\", \"${ev}\")])",
+        _ => "blood_swift_kit.heading(form.${fid}.caption.clone())",
+    }
+}
+
+fn emit_control_init(c: visual_blood_core.Component) -> str {
+    let lbl = escape_blood_str(c.label)
+    let txt = escape_blood_str(c.text)
+    match control_struct_type(c.kind) {
+        "TButton" => "TButton { caption: \"${lbl}\", enabled: true, visible: true }",
+        "TTextField" => "TTextField { caption: \"${lbl}\", text: \"${txt}\", enabled: true, visible: true }",
+        "TSwitch" => {
+            let on = c.text.trim() == "true" || c.text.trim() == "1" || c.kind == "TSpinner" || c.kind == "TDisclosureGroup"
+            let on_lit = if on { "true" } else { "false" }
+            "TSwitch { caption: \"${lbl}\", checked: ${on_lit}, enabled: true, visible: true }"
+        },
+        "TSlider" => {
+            let init_val = try { std.text.parse_i64(c.text.trim())? } catch { _ => 50 }
+            "TSlider { caption: \"${lbl}\", value: ${init_val}, visible: true }"
+        },
+        "TPicker" => {
+            let items_lit = emit_str_vec_literal(c.text, "Item 1 | Item 2")
+            let sel_lit = first_pipe_item(c.text, "Item 1 | Item 2")
+            "TPicker { caption: \"${lbl}\", items: ${items_lit}, selected_index: 0, selected: \"${sel_lit}\", visible: true }"
+        },
+        "TDataGrid" => {
+            let cols_lit = emit_str_vec_literal(c.text, "ID | Name | Status")
+            "TDataGrid { caption: \"${lbl}\", columns: ${cols_lit}, rows: [], selected_row: \"\", filter: \"\", visible: true }"
+        },
+        "TChart" => {
+            let pts_lit = emit_chart_points_literal(c.text)
+            "TChart { caption: \"${lbl}\", style: \"bar\", points: ${pts_lit}, visible: true }"
+        },
+        "TFormBuilder" => {
+            let flds_lit = emit_chart_points_literal(c.text)
+            "TFormBuilder { caption: \"${lbl}\", fields: ${flds_lit}, footer: \"\", visible: true }"
+        },
+        "TCard" => "TCard { caption: \"${lbl}\", text: \"${txt}\", visible: true }",
+        _ => "TLabel { caption: \"${lbl}\", visible: true }",
+    }
+}
+
+fn emit_runtime_helpers(has_sqlite: bool) -> str {
+    let out = "pub fn confirm_dialog(title: str, message: str, destructive: bool) -> bool needs { blood_swift_kit.Bridge } {\n    blood_swift_kit.alert(title, message, destructive)\n}\n\n"
+    out = "${out}pub fn prompt_dialog(title: str, message: str, placeholder: str, default_val: str) -> Option<str> needs { blood_swift_kit.Bridge } {\n    blood_swift_kit.prompt_dialog(title, message, placeholder, default_val)\n}\n\n"
+    out = "${out}pub fn open_file(title: str, allowed_ext: str) -> Option<str> needs { blood_swift_kit.Bridge } {\n    blood_swift_kit.open_file_dialog(title, allowed_ext)\n}\n\n"
+    out = "${out}pub fn save_file(title: str, default_name: str) -> Option<str> needs { blood_swift_kit.Bridge } {\n    blood_swift_kit.save_file_dialog(title, default_name)\n}\n\n"
+    out = "${out}pub fn open_folder(title: str) -> Option<str> needs { blood_swift_kit.Bridge } {\n    blood_swift_kit.open_folder_dialog(title)\n}\n\n"
+    out = "${out}pub fn notify_user(title: str, subtitle: str, body: str) needs { blood_swift_kit.Bridge } {\n    blood_swift_kit.notify(title, subtitle, body)\n}\n\n"
+    out = "${out}pub fn reveal_in_finder(path: str) -> bool needs { blood_swift_kit.Bridge } {\n    blood_swift_kit.reveal_in_finder(path)\n}\n\n"
+    out = "${out}pub fn copy_to_clipboard(text: str) needs { blood_swift_kit.Bridge } {\n    blood_swift_kit.clipboard_set(text)\n}\n\n"
+    out = "${out}fn rad_outline_list(items: Vec<str>, selected: str, action: str) -> blood_swift_kit.Node {\n    let nodes: Vec<blood_swift_kit.Node> = []\n    for item in items {\n        nodes.push(blood_swift_kit.Node { kind: \"text\", id: item.clone(), label: item.clone(), value: \"folder\" })\n    }\n    blood_swift_kit.outline_list(nodes, selected, action)\n}\n\n"
+    out = "${out}fn rad_menu_button(label: str, items: Vec<str>, action: str) -> blood_swift_kit.Node {\n    let mitems: Vec<blood_swift_kit.MenuItem> = []\n    for item in items {\n        mitems.push(blood_swift_kit.menu_item_value(item.clone(), action.clone(), item.clone(), 0, \"\"))\n    }\n    blood_swift_kit.menu_button(label, \"ellipsis.circle\", mitems)\n}\n\n"
+    if has_sqlite {
+        out = "${out}pub fn sqlite_query_table(db_path: str, sql: str) -> (Vec<str>, Vec<Vec<str>>) needs { std.sys.Process } {\n"
+        out = "${out}    let cmd = std.sys.Command {\n"
+        out = "${out}        program: \"/usr/bin/sqlite3\",\n"
+        out = "${out}        args: [\"-header\", \"-separator\", \"\\t\", db_path.clone(), sql.clone()],\n"
+        out = "${out}        cwd: \".\",\n"
+        out = "${out}        stdout: std.sys.Stream.Capture,\n"
+        out = "${out}        stderr: std.sys.Stream.MergeStdout,\n"
+        out = "${out}        timeout_ns: 15000000000u64,\n"
+        out = "${out}    }\n"
+        out = "${out}    let cols: Vec<str> = []\n"
+        out = "${out}    let rows: Vec<Vec<str>> = []\n"
+        out = "${out}    try {\n"
+        out = "${out}        let res = std.sys.Process.run_status(cmd)?\n"
+        out = "${out}        let is_header = true\n"
+        out = "${out}        for line in res.stdout.lines() {\n"
+        out = "${out}            if line.trim().is_empty() { continue }\n"
+        out = "${out}            let parts: Vec<str> = []\n"
+        out = "${out}            for cell in line.split(\"\\t\") { parts.push(cell.clone()) }\n"
+        out = "${out}            if is_header {\n"
+        out = "${out}                cols = parts\n"
+        out = "${out}                is_header = false\n"
+        out = "${out}            } else {\n"
+        out = "${out}                rows.push(parts)\n"
+        out = "${out}            }\n"
+        out = "${out}        }\n"
+        out = "${out}    } catch { _ => () }\n"
+        out = "${out}    (cols, rows)\n"
+        out = "${out}}\n\n"
+        out = "${out}pub fn sqlite_exec(db_path: str, sql: str) -> bool needs { std.sys.Process } {\n"
+        out = "${out}    let cmd = std.sys.Command {\n"
+        out = "${out}        program: \"/usr/bin/sqlite3\",\n"
+        out = "${out}        args: [db_path.clone(), sql.clone()],\n"
+        out = "${out}        cwd: \".\",\n"
+        out = "${out}        stdout: std.sys.Stream.Capture,\n"
+        out = "${out}        stderr: std.sys.Stream.MergeStdout,\n"
+        out = "${out}        timeout_ns: 15000000000u64,\n"
+        out = "${out}    }\n"
+        out = "${out}    try {\n"
+        out = "${out}        let res = std.sys.Process.run_status(cmd)?\n"
+        out = "${out}        match res.status { .Code { code } => code == 0, _ => false }\n"
+        out = "${out}    } catch { _ => false }\n"
+        out = "${out}}\n\n"
+    }
+    out
+}
+
+fn find_nv_by_id(nvs: Vec<visual_blood_core.NonVisual>, id: str) -> Option<visual_blood_core.NonVisual> {
+    for nv in nvs {
+        if nv.id == id { return .Some(nv.clone()) }
+    }
+    .None
+}
+
+fn resolve_sqlite_conn_id(nvs: Vec<visual_blood_core.NonVisual>, target: str) -> str {
+    match find_nv_by_id(nvs.clone(), target) {
+        .Some(nv) => {
+            if nv.kind == "TSqliteConnection" { return safe_ident(nv.id) }
+            if !nv.target.is_empty() { return resolve_sqlite_conn_id(nvs.clone(), nv.target) }
+        },
+        .None => (),
+    }
+    for nv in nvs {
+        if nv.kind == "TSqliteConnection" { return safe_ident(nv.id) }
+    }
+    ""
+}
+
+fn emit_component_tree_stmt(
+    form: visual_blood_core.Form,
+    c: visual_blood_core.Component,
+    target_vec: str,
+    use_canvas_pos: bool,
+    depth: i64,
+) -> str {
+    let cid = safe_ident(c.id)
+    let out = ""
+    let children_expr = "[]"
+    if is_container_kind(c.kind) && depth < 4 {
+        let child_vec = "ch_${cid}"
+        let child_stmts = ""
+        for child in form.components {
+            if child.parent == c.id {
+                child_stmts = "${child_stmts}${emit_component_tree_stmt(form, child, child_vec, false, depth + 1)}"
+            }
+        }
+        if !child_stmts.is_empty() {
+            out = "${out}    if form.${cid}.visible {\n        let ${child_vec}: Vec<blood_swift_kit.Node> = []\n${child_stmts}"
+            let expr = emit_control_expr_with_children(c, form.id, cid, child_vec)
+            let wrapped = if use_canvas_pos {
+                "blood_swift_kit.placed(${expr}, \"${escape_blood_str(c.id)}\", ${c.x}.0, ${c.y}.0, ${c.w}.0, ${c.h}.0)"
+            } else {
+                expr
+            }
+            return "${out}        ${target_vec}.push(${wrapped})\n    }\n"
+        }
+    }
+    let expr = emit_control_expr_with_children(c, form.id, cid, children_expr)
+    let wrapped = if use_canvas_pos {
+        "blood_swift_kit.placed(${expr}, \"${escape_blood_str(c.id)}\", ${c.x}.0, ${c.y}.0, ${c.w}.0, ${c.h}.0)"
+    } else {
+        expr
+    }
+    "    if form.${cid}.visible {\n        ${target_vec}.push(${wrapped})\n    }\n"
+}
+
+/// Generate multi-form `main.blood` with `App`, `ModalResult`, per-form typed structs,
+/// hierarchical layouts, native macOS dialogs, `TMainMenu`, `TSqliteConnection`/`TQuery`/`TDataSource`
+/// data-binding helpers, `Window.sheet` (modal), and `Window.panels` (modeless) rendering.
+pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appearance: str) -> str {
+    let main_id = visual_blood_core.main_form_id(project)
+    let main_fname = form_field_name(main_id)
+    let app_name = escape_blood_str(if project.name.is_empty() { main_id.clone() } else { project.name.clone() })
+    let app_theme = escape_blood_str(appearance)
+
+    let has_sqlite = project_needs_sqlite_runtime(project)
+    let has_obs = project_needs_obs_runtime(project)
+
+    let main_w: i64 = 640
+    let main_h: i64 = 420
+    let form_structs = ""
+    let app_fields = ""
+    let app_inits = ""
+    let lifecycle_fns = ""
+    let data_fns = ""
+    let body_renderers = ""
+    let panels_code = ""
+    let menus_code = ""
+    let modal_checks = ""
+    let dispatch_cases = ""
+    let sheet_dismiss_cases = ""
+    let startup_calls = ""
+
+    let seen_forms: Vec<str> = []
+    for f in project.forms {
+        let ftype = form_struct_name(f.id)
+        let fname = form_field_name(f.id)
+        let dup_f = false
+        for sf in seen_forms { if sf == fname { dup_f = true } }
+        if dup_f { continue }
+        seen_forms.push(fname.clone())
+
+        let is_main = f.id == main_id
+        let ftitle = escape_blood_str(if f.title.is_empty() { f.id.clone() } else { f.title.clone() })
+        let fw = if f.width < 360 { 480 } else { f.width }
+        let fh = if f.height < 240 { 320 } else { f.height }
+        if is_main {
+            main_w = if f.width < 480 { 640 } else { f.width }
+            main_h = if f.height < 320 { 420 } else { f.height }
+        }
+
+        let c_fields = ""
+        let c_inits = ""
+        let c_widgets = ""
+        let seen_c: Vec<str> = []
+
+        // Collect valid container IDs on this form for parent nesting
+        let container_ids: Vec<str> = []
+        for c in f.components {
+            if is_container_kind(c.kind) { container_ids.push(c.id.clone()) }
+        }
+
+        let use_canvas = f.layout == "canvas"
+        for c in f.components {
+            let cid = safe_ident(c.id)
+            let dup_c = false
+            for sc in seen_c { if sc == cid { dup_c = true } }
+            if dup_c { continue }
+            seen_c.push(cid.clone())
+
+            let stype = control_struct_type(c.kind)
+            c_fields = "${c_fields}    pub ${cid}: ${stype}\n"
+            c_inits = "${c_inits}                ${cid}: ${emit_control_init(c)},\n"
+
+            // Only emit top-level components here; nested children are emitted inside their parent container
+            let has_parent = false
+            if !c.parent.is_empty() {
+                for pid in container_ids {
+                    if pid == c.parent { has_parent = true }
+                }
+            }
+            if !has_parent {
+                let tree_stmt = emit_component_tree_stmt(f, c, "nodes", use_canvas, 0)
+                c_widgets = "${c_widgets}${tree_stmt}"
+            }
+
+            let raw_cid = escape_blood_str(c.id)
+            let state_sync = match stype {
+                "TTextField" => "app.${fname}.${cid}.text = e.value.clone(); ",
+                "TSwitch" => "app.${fname}.${cid}.checked = e.number != 0; ",
+                "TSlider" => "app.${fname}.${cid}.value = e.number; ",
+                "TPicker" => "app.${fname}.${cid}.selected_index = e.number; app.${fname}.${cid}.selected = e.value.clone(); ",
+                "TDataGrid" => {
+                    let sync = "app.${fname}.${cid}.selected_row = e.value.clone(); "
+                    // Auto-cascade to any child TRestQuery / TDataSource whose master matches this grid or its DataSource binding
+                    for cnv in f.non_visuals {
+                        let (r_conn, r_qid) = resolve_rest_query_target(f.non_visuals.clone(), cnv)
+                        if r_conn.is_empty() { continue }
+                        let is_wrapped = false
+                        if cnv.kind == "TRestQuery" {
+                            for dnv in f.non_visuals {
+                                if dnv.kind == "TDataSource" && dnv.target == cnv.id { is_wrapped = true }
+                            }
+                        }
+                        if is_wrapped { continue }
+                        let q_spec = match find_nv_by_id(f.non_visuals.clone(), r_qid) {
+                            .Some(qobj) => qobj.query.clone(),
+                            .None => cnv.query.clone(),
+                        }
+                        let m_id = rest_opt_get(q_spec, "master")
+                        if !m_id.is_empty() && (m_id == c.id || (!c.binding.is_empty() && m_id == c.binding)) {
+                            let child_id = safe_ident(cnv.id)
+                            sync = "${sync}refresh_${fname}_${child_id}(mut app); "
+                        }
+                    }
+                    sync
+                },
+                _ => "",
+            }
+            let ev_key = "evt:${escape_blood_str(f.id)}:${raw_cid}"
+            if !c.on_click.is_empty() {
+                let fn_name = safe_ident(c.on_click)
+                dispatch_cases = "${dispatch_cases}                        \"${ev_key}\" => { ${state_sync}${fn_name}(mut app) },\n"
+            } else if !c.on_change.is_empty() {
+                let fn_name = safe_ident(c.on_change)
+                dispatch_cases = "${dispatch_cases}                        \"${ev_key}\" => { ${state_sync}${fn_name}(mut app, e.value.clone()) },\n"
+            } else if !state_sync.is_empty() {
+                dispatch_cases = "${dispatch_cases}                        \"${ev_key}\" => { ${state_sync} },\n"
+            }
+        }
+
+        // Emit typed non-visual service fields + TMainMenu + SQLite refresh helpers
+        let seen_nv: Vec<str> = []
+        for nv in f.non_visuals {
+            let nvid = safe_ident(nv.id)
+            let dup_nv = false
+            for snv in seen_nv { if snv == nvid { dup_nv = true } }
+            if dup_nv { continue }
+            seen_nv.push(nvid.clone())
+
+            let nv_en = if nv.enabled { "true" } else { "false" }
+            c_fields = "${c_fields}    pub ${nvid}: TService\n"
+            c_inits = "${c_inits}                ${nvid}: TService { id: \"${escape_blood_str(nv.id)}\", kind: \"${escape_blood_str(nv.kind)}\", target: \"${escape_blood_str(nv.target)}\", query: \"${escape_blood_str(nv.query)}\", path: \"${escape_blood_str(nv.path)}\", methods: \"${escape_blood_str(nv.methods)}\", auth: \"${escape_blood_str(nv.auth)}\", transport: \"${escape_blood_str(nv.transport)}\", port: ${nv.port}, level: \"${escape_blood_str(nv.level)}\", sink: \"${escape_blood_str(nv.sink)}\", token: \"\", enabled: ${nv_en}, last_error: \"\" },\n"
+
+            if nv.kind == "TMainMenu" {
+                let mtitle = escape_blood_str(if nv.target.trim().is_empty() { nv.id.clone() } else { nv.target.trim().clone() })
+                let mitems_code = ""
+                let raw_items = if nv.query.trim().is_empty() { "Refresh | Close" } else { nv.query.clone() }
+                for item in raw_items.split("|") {
+                    let it = item.trim()
+                    if it.is_empty() { continue }
+                    let eit = escape_blood_str(it)
+                    mitems_code = "${mitems_code}        blood_swift_kit.menu_item_value(\"${eit}\", \"menu:${escape_blood_str(f.id)}:${escape_blood_str(nv.id)}\", \"${eit}\", 0, \"\"),\n"
+                }
+                menus_code = "${menus_code}    menus.push(blood_swift_kit.menu(\"${mtitle}\", [\n${mitems_code}    ]))\n"
+            } else if nv.kind == "TUserStore" {
+                let conn_id = resolve_sqlite_conn_id(f.non_visuals.clone(), nv.target)
+                let db_expr = if !conn_id.is_empty() { "app.${fname}.${conn_id}.target.clone()" } else { "app.${fname}.${nvid}.target.clone()" }
+                let grid_updates = ""
+                for gc in f.components {
+                    if gc.kind == "TDataGrid" && gc.binding == nv.id {
+                        let gcid = safe_ident(gc.id)
+                        grid_updates = "${grid_updates}    if !cols.is_empty() { app.${fname}.${gcid}.columns = cols.clone() }\n    app.${fname}.${gcid}.rows = rows.clone()\n"
+                    }
+                }
+                data_fns = "${data_fns}pub fn refresh_${fname}_${nvid}(mut app: App) needs { std.sys.Process } {\n    let (cols, rows) = user_list_table(${db_expr})\n${grid_updates}    app.${fname}.status = \"Loaded $${rows.len()} users\"\n}\n\n"
+            } else if nv.kind == "TLogger" {
+                let grid_updates = ""
+                for gc in f.components {
+                    if gc.kind == "TDataGrid" && gc.binding == nv.id {
+                        let gcid = safe_ident(gc.id)
+                        grid_updates = "${grid_updates}    app.${fname}.${gcid}.columns = [\"Timestamp\", \"Level\", \"Component\", \"Message\"]\n    app.${fname}.${gcid}.rows = app.obs.recent_logs.clone()\n"
+                    }
+                }
+                data_fns = "${data_fns}pub fn refresh_${fname}_${nvid}(mut app: App) {\n${grid_updates}    app.${fname}.status = \"$${app.obs.recent_logs.len()} log entries\"\n}\n\n"
+            } else if nv.kind == "TRestClient" {
+                data_fns = "${data_fns}pub fn fetch_${fname}_${nvid}(mut app: App, endpoint_path: str) -> (i64, str) needs { std.sys.Process } {\n    let base = app.${fname}.${nvid}.target.trim()\n    let p = if endpoint_path.trim().is_empty() { app.${fname}.${nvid}.path.trim() } else { endpoint_path.trim() }\n    let (code, body) = rest_request(\"GET\", \"$${base}$${p}\", app.${fname}.${nvid}.token.clone(), \"\")\n    app.${fname}.status = \"HTTP $${code} $${p}\"\n    (code, body)\n}\n\n"
+            } else if nv.kind == "TKvStore" {
+                let grid_updates = ""
+                for gc in f.components {
+                    if gc.kind == "TDataGrid" && gc.binding == nv.id {
+                        let gcid = safe_ident(gc.id)
+                        grid_updates = "${grid_updates}    app.${fname}.${gcid}.columns = cols.clone()\n    app.${fname}.${gcid}.rows = rows.clone()\n"
+                    }
+                }
+                data_fns = "${data_fns}pub fn refresh_${fname}_${nvid}(mut app: App) needs { std.sys.Fs } {\n    let (cols, rows) = kv_list_table(app.${fname}.${nvid}.target.clone())\n${grid_updates}    app.${fname}.status = \"Loaded $${rows.len()} KV entries\"\n}\n\n"
+            } else if nv.kind == "TParquetStore" {
+                let grid_updates = ""
+                for gc in f.components {
+                    if gc.kind == "TDataGrid" && gc.binding == nv.id {
+                        let gcid = safe_ident(gc.id)
+                        grid_updates = "${grid_updates}    if !cols.is_empty() { app.${fname}.${gcid}.columns = cols.clone() }\n    app.${fname}.${gcid}.rows = rows.clone()\n"
+                    }
+                }
+                data_fns = "${data_fns}pub fn refresh_${fname}_${nvid}(mut app: App) needs { std.sys.Process } {\n    let (cols, rows) = parquet_read_table(app.${fname}.${nvid}.target.clone(), 200)\n${grid_updates}    app.${fname}.status = \"Loaded $${rows.len()} parquet rows\"\n}\n\n"
+            } else if nv.kind == "TMongoConnection" {
+                let grid_updates = ""
+                for gc in f.components {
+                    if gc.kind == "TDataGrid" && gc.binding == nv.id {
+                        let gcid = safe_ident(gc.id)
+                        grid_updates = "${grid_updates}    if !cols.is_empty() { app.${fname}.${gcid}.columns = cols.clone() }\n    app.${fname}.${gcid}.rows = rows.clone()\n"
+                    }
+                }
+                data_fns = "${data_fns}pub fn refresh_${fname}_${nvid}(mut app: App) needs { std.sys.Process } {\n    let (cols, rows) = mongo_find_table(app.${fname}.${nvid}.target.clone(), \"items\", \"{}\")\n${grid_updates}    app.${fname}.status = \"Loaded $${rows.len()} MongoDB docs\"\n}\n\n"
+            } else if nv.kind == "TAwsS3" {
+                let grid_updates = ""
+                for gc in f.components {
+                    if gc.kind == "TDataGrid" && gc.binding == nv.id {
+                        let gcid = safe_ident(gc.id)
+                        grid_updates = "${grid_updates}    if !cols.is_empty() { app.${fname}.${gcid}.columns = cols.clone() }\n    app.${fname}.${gcid}.rows = rows.clone()\n"
+                    }
+                }
+                data_fns = "${data_fns}pub fn refresh_${fname}_${nvid}(mut app: App) needs { std.sys.Process } {\n    let (cols, rows) = aws_s3_list_table(app.${fname}.${nvid}.target.clone())\n${grid_updates}    app.${fname}.status = \"Listed $${rows.len()} S3 objects\"\n}\n\n"
+            } else if nv.kind == "TAwsDynamoDB" {
+                let grid_updates = ""
+                for gc in f.components {
+                    if gc.kind == "TDataGrid" && gc.binding == nv.id {
+                        let gcid = safe_ident(gc.id)
+                        grid_updates = "${grid_updates}    if !cols.is_empty() { app.${fname}.${gcid}.columns = cols.clone() }\n    app.${fname}.${gcid}.rows = rows.clone()\n"
+                    }
+                }
+                data_fns = "${data_fns}pub fn refresh_${fname}_${nvid}(mut app: App) needs { std.sys.Process } {\n    let (cols, rows) = aws_dynamodb_scan_table(app.${fname}.${nvid}.target.clone(), \"eu-central-1\")\n${grid_updates}    app.${fname}.status = \"Scanned $${rows.len()} DynamoDB items\"\n}\n\n"
+            } else if nv.kind == "TCsvStore" {
+                let grid_updates = ""
+                for gc in f.components {
+                    if gc.kind == "TDataGrid" && gc.binding == nv.id {
+                        let gcid = safe_ident(gc.id)
+                        grid_updates = "${grid_updates}    if !cols.is_empty() { app.${fname}.${gcid}.columns = cols.clone() }\n    app.${fname}.${gcid}.rows = rows.clone()\n"
+                    }
+                }
+                data_fns = "${data_fns}pub fn refresh_${fname}_${nvid}(mut app: App) needs { std.sys.Fs } {\n    let delim = if app.${fname}.${nvid}.transport == \"semicolon\" { \";\" } else { \",\" }\n    let (cols, rows) = csv_read_table(app.${fname}.${nvid}.target.clone(), delim)\n${grid_updates}    app.${fname}.status = \"Loaded $${rows.len()} CSV rows\"\n}\n\n"
+            } else if nv.kind == "TXmlParser" {
+                let grid_updates = ""
+                for gc in f.components {
+                    if gc.kind == "TDataGrid" && gc.binding == nv.id {
+                        let gcid = safe_ident(gc.id)
+                        grid_updates = "${grid_updates}    if !cols.is_empty() { app.${fname}.${gcid}.columns = cols.clone() }\n    app.${fname}.${gcid}.rows = rows.clone()\n"
+                    }
+                }
+                data_fns = "${data_fns}pub fn refresh_${fname}_${nvid}(mut app: App) needs { std.sys.Fs } {\n    let (cols, rows) = xml_parse_camt053_table(app.${fname}.${nvid}.target.clone())\n${grid_updates}    app.${fname}.status = \"Parsed $${rows.len()} XML entries\"\n}\n\n"
+            } else if nv.kind == "TBloodDB" {
+                let grid_updates = ""
+                for gc in f.components {
+                    if gc.kind == "TDataGrid" && gc.binding == nv.id {
+                        let gcid = safe_ident(gc.id)
+                        grid_updates = "${grid_updates}    if !cols.is_empty() { app.${fname}.${gcid}.columns = cols.clone() }\n    app.${fname}.${gcid}.rows = rows.clone()\n"
+                    }
+                }
+                data_fns = "${data_fns}pub fn refresh_${fname}_${nvid}(mut app: App) needs { std.sys.Fs } {\n    let (cols, rows) = blooddb_list_table(app.${fname}.${nvid}.target.clone(), app.${fname}.${nvid}.transport.clone())\n${grid_updates}    app.${fname}.status = \"Loaded $${rows.len()} BloodDB entries\"\n}\n\n"
+            } else if nv.kind == "TDataFrame" {
+                let grid_updates = ""
+                for gc in f.components {
+                    if gc.kind == "TDataGrid" && gc.binding == nv.id {
+                        let gcid = safe_ident(gc.id)
+                        grid_updates = "${grid_updates}    if !cols.is_empty() { app.${fname}.${gcid}.columns = cols.clone() }\n    app.${fname}.${gcid}.rows = rows.clone()\n"
+                    } else if gc.kind == "TChart" && gc.binding == nv.id {
+                        let gcid = safe_ident(gc.id)
+                        grid_updates = "${grid_updates}    app.${fname}.${gcid}.points = df_to_chart_points(rows.clone())\n"
+                    }
+                }
+                data_fns = "${data_fns}pub fn refresh_${fname}_${nvid}(mut app: App) needs { std.sys.Fs } {\n    let (cols, rows) = df_load_csv(app.${fname}.${nvid}.target.clone(), \",\")\n${grid_updates}    app.${fname}.status = \"Loaded $${rows.len()} DataFrame rows\"\n}\n\n"
+            } else if nv.kind == "TVoiceRecorder" {
+                let grid_updates = ""
+                for gc in f.components {
+                    if gc.kind == "TDataGrid" && gc.binding == nv.id {
+                        let gcid = safe_ident(gc.id)
+                        grid_updates = "${grid_updates}    if !cols.is_empty() { app.${fname}.${gcid}.columns = cols.clone() }\n    app.${fname}.${gcid}.rows = rows.clone()\n"
+                    }
+                }
+                data_fns = "${data_fns}pub fn refresh_${fname}_${nvid}(mut app: App) needs { std.sys.Fs } {\n    let (cols, rows) = voice_search_transcripts(app.${fname}.${nvid}.target.clone(), \"\")\n${grid_updates}    app.${fname}.status = \"Indexed $${rows.len()} voice transcripts\"\n}\n\n"
+            } else if nv.kind == "TJobQueue" {
+                let grid_updates = ""
+                for gc in f.components {
+                    if gc.kind == "TDataGrid" && gc.binding == nv.id {
+                        let gcid = safe_ident(gc.id)
+                        grid_updates = "${grid_updates}    if !cols.is_empty() { app.${fname}.${gcid}.columns = cols.clone() }\n    app.${fname}.${gcid}.rows = rows.clone()\n"
+                    }
+                }
+                data_fns = "${data_fns}pub fn refresh_${fname}_${nvid}(mut app: App) needs { std.sys.Process } {\n    let (cols, rows) = job_list_table(app.${fname}.${nvid}.target.clone())\n${grid_updates}    app.${fname}.status = \"Loaded $${rows.len()} queued jobs\"\n}\n\n"
+            } else if nv.kind == "TVectorIndex" {
+                let grid_updates = ""
+                for gc in f.components {
+                    if gc.kind == "TDataGrid" && gc.binding == nv.id {
+                        let gcid = safe_ident(gc.id)
+                        grid_updates = "${grid_updates}    if !cols.is_empty() { app.${fname}.${gcid}.columns = cols.clone() }\n    app.${fname}.${gcid}.rows = rows.clone()\n"
+                    }
+                }
+                data_fns = "${data_fns}pub fn refresh_${fname}_${nvid}(mut app: App) needs { std.sys.Fs } {\n    let (cols, rows) = vector_search_table(app.${fname}.${nvid}.target.clone(), \"\")\n${grid_updates}    app.${fname}.status = \"Loaded $${rows.len()} vector hits\"\n}\n\n"
+            } else if nv.kind == "TSearchEngine" {
+                let grid_updates = ""
+                for gc in f.components {
+                    if gc.kind == "TDataGrid" && gc.binding == nv.id {
+                        let gcid = safe_ident(gc.id)
+                        grid_updates = "${grid_updates}    if !cols.is_empty() { app.${fname}.${gcid}.columns = cols.clone() }\n    app.${fname}.${gcid}.rows = rows.clone()\n"
+                    }
+                }
+                data_fns = "${data_fns}pub fn refresh_${fname}_${nvid}(mut app: App) needs { std.sys.Process } {\n    let (cols, rows) = search_query_table(app.${fname}.${nvid}.target.clone(), \"items\", \"\")\n${grid_updates}    app.${fname}.status = \"Loaded $${rows.len()} search hits\"\n}\n\n"
+            } else if nv.kind == "TClickHouseConnection" {
+                let grid_updates = ""
+                for gc in f.components {
+                    if gc.kind == "TDataGrid" && gc.binding == nv.id {
+                        let gcid = safe_ident(gc.id)
+                        grid_updates = "${grid_updates}    if !cols.is_empty() { app.${fname}.${gcid}.columns = cols.clone() }\n    app.${fname}.${gcid}.rows = rows.clone()\n"
+                    }
+                }
+                data_fns = "${data_fns}pub fn refresh_${fname}_${nvid}(mut app: App) needs { std.sys.Process } {\n    let (cols, rows) = clickhouse_query_table(app.${fname}.${nvid}.target.clone(), app.${fname}.${nvid}.query.clone())\n${grid_updates}    app.${fname}.status = \"Loaded $${rows.len()} ClickHouse rows\"\n}\n\n"
+            } else if nv.kind == "TOlapEngine" {
+                let grid_updates = ""
+                for gc in f.components {
+                    if gc.kind == "TDataGrid" && gc.binding == nv.id {
+                        let gcid = safe_ident(gc.id)
+                        grid_updates = "${grid_updates}    if !cols.is_empty() { app.${fname}.${gcid}.columns = cols.clone() }\n    app.${fname}.${gcid}.rows = rows.clone()\n"
+                    } else if gc.kind == "TChart" && gc.binding == nv.id {
+                        let gcid = safe_ident(gc.id)
+                        grid_updates = "${grid_updates}    app.${fname}.${gcid}.points = olap_aggregate_chart(rows.clone())\n"
+                    }
+                }
+                data_fns = "${data_fns}pub fn refresh_${fname}_${nvid}(mut app: App) needs { std.sys.Process } {\n    let (cols, rows) = olap_query_table(app.${fname}.${nvid}.target.clone(), app.${fname}.${nvid}.query.clone())\n${grid_updates}    app.${fname}.status = \"Loaded $${rows.len()} OLAP rows\"\n}\n\n"
+            } else if nv.kind == "TGeoSpatial" {
+                let grid_updates = ""
+                for gc in f.components {
+                    if gc.kind == "TDataGrid" && gc.binding == nv.id {
+                        let gcid = safe_ident(gc.id)
+                        grid_updates = "${grid_updates}    if !cols.is_empty() { app.${fname}.${gcid}.columns = cols.clone() }\n    app.${fname}.${gcid}.rows = rows.clone()\n"
+                    }
+                }
+                data_fns = "${data_fns}pub fn refresh_${fname}_${nvid}(mut app: App) needs { std.sys.Fs } {\n    let (cols, rows) = geo_load_features_table(app.${fname}.${nvid}.target.clone())\n${grid_updates}    app.${fname}.status = \"Loaded $${rows.len()} geospatial features\"\n}\n\n"
+            } else if nv.kind == "TOfficeDocument" {
+                let grid_updates = ""
+                for gc in f.components {
+                    if gc.kind == "TDataGrid" && gc.binding == nv.id {
+                        let gcid = safe_ident(gc.id)
+                        grid_updates = "${grid_updates}    if !cols.is_empty() { app.${fname}.${gcid}.columns = cols.clone() }\n    app.${fname}.${gcid}.rows = rows.clone()\n"
+                    }
+                }
+                data_fns = "${data_fns}pub fn refresh_${fname}_${nvid}(mut app: App) needs { std.sys.Fs } {\n    let (cols, rows) = office_read_sheet_table(app.${fname}.${nvid}.target.clone())\n${grid_updates}    app.${fname}.status = \"Loaded $${rows.len()} spreadsheet rows\"\n}\n\n"
+            } else if nv.kind == "TRssFeed" {
+                let grid_updates = ""
+                for gc in f.components {
+                    if gc.kind == "TDataGrid" && gc.binding == nv.id {
+                        let gcid = safe_ident(gc.id)
+                        grid_updates = "${grid_updates}    if !cols.is_empty() { app.${fname}.${gcid}.columns = cols.clone() }\n    app.${fname}.${gcid}.rows = rows.clone()\n"
+                    }
+                }
+                data_fns = "${data_fns}pub fn refresh_${fname}_${nvid}(mut app: App) needs { std.sys.Process } {\n    let (cols, rows) = rss_fetch_table(app.${fname}.${nvid}.target.clone())\n${grid_updates}    app.${fname}.status = \"Loaded $${rows.len()} feed items\"\n}\n\n"
+            } else if nv.kind == "TSecretScanner" {
+                let grid_updates = ""
+                for gc in f.components {
+                    if gc.kind == "TDataGrid" && gc.binding == nv.id {
+                        let gcid = safe_ident(gc.id)
+                        grid_updates = "${grid_updates}    if !cols.is_empty() { app.${fname}.${gcid}.columns = cols.clone() }\n    app.${fname}.${gcid}.rows = rows.clone()\n"
+                    }
+                }
+                data_fns = "${data_fns}pub fn refresh_${fname}_${nvid}(mut app: App) needs { std.sys.Fs } {\n    let heur = app.${fname}.${nvid}.transport != \"no_heuristics\"\n    let (cols, rows) = secret_scan_file_table(app.${fname}.${nvid}.target.clone(), heur)\n${grid_updates}    app.${fname}.status = if rows.is_empty() { \"CLEAN (0 scents)\" } else { \"FINDINGS: $${rows.len()} scents (zero-echo)\" }\n}\n\n"
+            } else if nv.kind == "TPrinter" {
+                let target_fb = ""
+                for gc in f.components {
+                    if gc.kind == "TFormBuilder" && (gc.binding == nv.id || target_fb.is_empty()) {
+                        target_fb = safe_ident(gc.id)
+                    }
+                }
+                if !target_fb.is_empty() {
+                    data_fns = "${data_fns}pub fn print_${fname}_${nvid}(mut app: App) needs { std.sys.Fs, std.sys.Process } {\n    let (ok, msg) = printer_print_form(app.${fname}.${nvid}.target.clone(), app.${fname}.${target_fb}.caption.clone(), app.${fname}.${target_fb}.fields.clone(), app.${fname}.${target_fb}.footer.clone(), 1)\n    app.${fname}.status = if ok { \"Printed form: $${msg}\" } else { \"Print error: $${msg}\" }\n}\n\n"
+                } else {
+                    data_fns = "${data_fns}pub fn print_${fname}_${nvid}(mut app: App, body: str) needs { std.sys.Fs, std.sys.Process } {\n    let (ok, msg) = printer_print_text(app.${fname}.${nvid}.target.clone(), app.${fname}.title.clone(), body, 1)\n    app.${fname}.status = if ok { \"Printed: $${msg}\" } else { \"Print error: $${msg}\" }\n}\n\n"
+                }
+            } else if nv.kind == "TRestQuery" || nv.kind == "TQuery" || nv.kind == "TDataSource" {
+                let (rest_conn_id, rest_qid) = resolve_rest_query_target(f.non_visuals.clone(), nv)
+                if !rest_conn_id.is_empty() {
+                    let qnv = match find_nv_by_id(f.non_visuals.clone(), rest_qid.clone()) {
+                        .Some(qobj) => qobj,
+                        .None => nv.clone(),
+                    }
+                    let qnvid = safe_ident(qnv.id)
+                    let is_wrapped_q = false
+                    if nv.kind == "TRestQuery" {
+                        for dnv in f.non_visuals {
+                            if dnv.kind == "TDataSource" && dnv.target == nv.id { is_wrapped_q = true }
+                        }
+                    }
+                    // Collect live UI control variables (e.g. {{txt_search.text}}, {{cmb_status.selected}})
+                    let extra_vars_code = "    let extra_vars: Vec<Vec<str>> = []\n"
+                    for fc in f.components {
+                        let fcid = safe_ident(fc.id)
+                        let fc_stype = control_struct_type(fc.kind)
+                        if fc_stype == "TTextField" {
+                            extra_vars_code = "${extra_vars_code}    extra_vars.push([\"${escape_blood_str(fc.id)}.text\", app.${fname}.${fcid}.text.clone()])\n"
+                        } else if fc_stype == "TPicker" {
+                            extra_vars_code = "${extra_vars_code}    extra_vars.push([\"${escape_blood_str(fc.id)}.selected\", app.${fname}.${fcid}.selected.clone()])\n"
+                        } else if fc_stype == "TDataGrid" {
+                            extra_vars_code = "${extra_vars_code}    extra_vars.push([\"${escape_blood_str(fc.id)}.selected_row\", app.${fname}.${fcid}.selected_row.clone()])\n"
+                        }
+                    }
+                    // Resolve master-detail binding (master=<ds_or_grid_id>;master_fields=param:col,...)
+                    let master_id = rest_opt_get(qnv.query, "master")
+                    let master_code = ""
+                    let bound_grid_ids: Vec<str> = []
+                    let clear_grids_code = ""
+                    let grid_updates = ""
+                    for gc in f.components {
+                        if gc.kind == "TDataGrid" && gc.binding == nv.id {
+                            let gcid = safe_ident(gc.id)
+                            bound_grid_ids.push(gc.id.clone())
+                            clear_grids_code = "${clear_grids_code}    app.${fname}.${gcid}.rows = []\n    app.${fname}.${gcid}.selected_row = \"\"\n"
+                            grid_updates = "${grid_updates}    if !cols.is_empty() { app.${fname}.${gcid}.columns = cols.clone() }\n    app.${fname}.${gcid}.rows = rows.clone()\n    if !rows.is_empty() && !rows[0].is_empty() {\n        let has_sel = false\n        for r in rows { if !r.is_empty() && r[0] == app.${fname}.${gcid}.selected_row { has_sel = true } }\n        if !has_sel { app.${fname}.${gcid}.selected_row = rows[0][0].clone() }\n    } else {\n        app.${fname}.${gcid}.selected_row = \"\"\n    }\n"
+                        }
+                    }
+                    if !master_id.is_empty() {
+                        let master_grid_ident = ""
+                        for mgc in f.components {
+                            if mgc.kind == "TDataGrid" && (mgc.binding == master_id || mgc.id == master_id) {
+                                master_grid_ident = safe_ident(mgc.id)
+                                break
+                            }
+                        }
+                        if !master_grid_ident.is_empty() {
+                            let mfields = rest_parse_master_fields(qnv.query)
+                            if mfields.is_empty() {
+                                master_code = "${master_code}    let mv_id = grid_selected_cell(app.${fname}.${master_grid_ident}, \"0\")\n    if mv_id.is_empty() {\n${clear_grids_code}        return\n    }\n    rest_set_var(mut app.${fname}.${qnvid}, \"id\", mv_id.clone())\n    extra_vars.push([\"id\", mv_id])\n"
+                            } else {
+                                for (cparam, pcol) in mfields {
+                                    let vp = safe_ident(cparam)
+                                    let ecparam = escape_blood_str(cparam)
+                                    let epcol = escape_blood_str(pcol)
+                                    master_code = "${master_code}    let mv_${vp} = grid_selected_cell(app.${fname}.${master_grid_ident}, \"${epcol}\")\n    if mv_${vp}.is_empty() {\n${clear_grids_code}        return\n    }\n    rest_set_var(mut app.${fname}.${qnvid}, \"${ecparam}\", mv_${vp}.clone())\n    extra_vars.push([\"${ecparam}\", mv_${vp}])\n"
+                                }
+                            }
+                        }
+                    }
+                    // Cascade refresh to any child TDataSource / standalone TRestQuery whose master is this nv or one of its bound grids
+                    let cascade_code = ""
+                    for cnv in f.non_visuals {
+                        if cnv.id == nv.id { continue }
+                        let (c_conn, c_qid) = resolve_rest_query_target(f.non_visuals.clone(), cnv)
+                        if c_conn.is_empty() { continue }
+                        let c_wrapped = false
+                        if cnv.kind == "TRestQuery" {
+                            for dnv in f.non_visuals {
+                                if dnv.kind == "TDataSource" && dnv.target == cnv.id { c_wrapped = true }
+                            }
+                        }
+                        if c_wrapped { continue }
+                        let cq_spec = match find_nv_by_id(f.non_visuals.clone(), c_qid) {
+                            .Some(qobj) => qobj.query.clone(),
+                            .None => cnv.query.clone(),
+                        }
+                        let cm_id = rest_opt_get(cq_spec, "master")
+                        let matches_me = cm_id == nv.id
+                        for bg in bound_grid_ids {
+                            if cm_id == bg { matches_me = true }
+                        }
+                        if matches_me {
+                            let child_ident = safe_ident(cnv.id)
+                            cascade_code = "${cascade_code}    refresh_${fname}_${child_ident}(mut app)\n"
+                        }
+                    }
+                    let rest_obs = if has_obs && project.options.obs_trace_http {
+                        "    metric_inc(mut app, \"http_requests_total\", 1, \"{\\\"query\\\":\\\"${escape_blood_str(nv.id)}\\\"}\")\n"
+                    } else {
+                        ""
+                    }
+                    let rest_needs = if has_obs && project.options.obs_trace_http {
+                        "std.sys.Fs, std.sys.Clock, std.sys.Process"
+                    } else {
+                        "std.sys.Process"
+                    }
+                    data_fns = "${data_fns}pub fn refresh_${fname}_${nvid}(mut app: App) needs { ${rest_needs} } {\n${extra_vars_code}${master_code}    let (code, cols, rows, _) = rest_query_table(app.${fname}.${rest_conn_id}, app.${fname}.${qnvid}, extra_vars)\n${rest_obs}${grid_updates}    if code >= 200 && code < 300 {\n        app.${fname}.${qnvid}.last_error = \"\"\n        app.${fname}.status = \"HTTP $${code} · $${rows.len()} rows (${escape_blood_str(nv.id)})\"\n    } else {\n        app.${fname}.${qnvid}.last_error = \"HTTP $${code}\"\n        app.${fname}.status = \"REST error HTTP $${code} (${escape_blood_str(nv.id)})\"\n    }\n${cascade_code}}\n\n"
+                    if is_main && !is_wrapped_q && master_id.is_empty() && rest_opt_get(qnv.query, "auto_open") == "true" {
+                        startup_calls = "${startup_calls}        refresh_${fname}_${nvid}(mut app)\n"
+                    }
+                } else {
+                    let (conn_id, conn_kind) = resolve_sql_conn_with_kind(f.non_visuals.clone(), nv.target)
+                    if !conn_id.is_empty() {
+                        let q_fn = match conn_kind {
+                            "TPostgresConnection" => "pg_query_table",
+                            "TMysqlConnection" => "mysql_query_table",
+                            _ => "sqlite_query_table",
+                        }
+                        let q_field = if nv.kind == "TQuery" {
+                            "app.${fname}.${nvid}.query.clone()"
+                        } else {
+                            match find_nv_by_id(f.non_visuals.clone(), nv.target) {
+                                .Some(qnv) => "app.${fname}.${safe_ident(qnv.id)}.query.clone()",
+                                .None => "app.${fname}.${nvid}.query.clone()",
+                            }
+                        }
+                        let grid_updates = ""
+                        for gc in f.components {
+                            if gc.kind == "TDataGrid" && (gc.binding == nv.id || gc.binding.is_empty()) {
+                                let gcid = safe_ident(gc.id)
+                                grid_updates = "${grid_updates}    if !cols.is_empty() { app.${fname}.${gcid}.columns = cols.clone() }\n    app.${fname}.${gcid}.rows = rows.clone()\n"
+                            }
+                        }
+                        let db_obs = if has_obs && project.options.obs_trace_db {
+                            "    metric_inc(mut app, \"db_queries_total\", 1, \"{\\\"query\\\":\\\"${escape_blood_str(nv.id)}\\\"}\")\n"
+                        } else {
+                            ""
+                        }
+                        let db_needs = if has_obs && project.options.obs_trace_db {
+                            "std.sys.Fs, std.sys.Clock, std.sys.Process"
+                        } else {
+                            "std.sys.Process"
+                        }
+                        data_fns = "${data_fns}pub fn refresh_${fname}_${nvid}(mut app: App) needs { ${db_needs} } {\n    let db = app.${fname}.${conn_id}.target.clone()\n    let sql = ${q_field}\n    if db.is_empty() || sql.is_empty() { return }\n    let (cols, rows) = ${q_fn}(db, sql)\n${db_obs}${grid_updates}    app.${fname}.status = \"Loaded $${rows.len()} rows\"\n}\n\n"
+                    }
+                }
+            }
+        }
+
+        let vis_init = if is_main { "true" } else { "false" }
+        form_structs = "${form_structs}pub struct ${ftype} {\n    pub title: str\n    pub status: str\n    pub visible: bool = ${vis_init}\n    pub modal: bool = false\n    pub modal_result: ModalResult = .None\n${c_fields}}\n\n"
+        app_fields = "${app_fields}    pub ${fname}: ${ftype}\n"
+        app_inits = "${app_inits}            ${fname}: ${ftype} {\n                title: \"${ftitle}\",\n                status: \"Ready\",\n                visible: ${vis_init},\n                modal: false,\n                modal_result: .None,\n${c_inits}            },\n"
+
+        let body_container = match f.layout {
+            "hstack" => "blood_swift_kit.hstack(12.0, 12.0, nodes)",
+            "hsplit" => "blood_swift_kit.hsplit(nodes)",
+            "grid" => "blood_swift_kit.scroll([blood_swift_kit.grid(260.0, 10.0, nodes)])",
+            "canvas" => "blood_swift_kit.canvas(${fw}.0, ${fh}.0, \"\", \"canvas_bg\", nodes)",
+            _ => "blood_swift_kit.scroll([blood_swift_kit.vstack(10.0, 4.0, nodes)])",
+        }
+        body_renderers = "${body_renderers}fn render_${fname}_body(form: ${ftype}) -> blood_swift_kit.Node {\n    let nodes: Vec<blood_swift_kit.Node> = []\n${c_widgets}    blood_swift_kit.with_style(\n        blood_swift_kit.vstack(10.0, 14.0, [\n            blood_swift_kit.hstack(8.0, 0.0, [\n                blood_swift_kit.heading(form.title.clone()),\n                blood_swift_kit.spacer(),\n                blood_swift_kit.badge(form.status.clone()),\n            ]),\n            blood_swift_kit.divider(),\n            ${body_container},\n        ]),\n        \"expand\"\n    )\n}\n\n"
+
+        let esc_fid = escape_blood_str(f.id)
+        if is_main {
+            lifecycle_fns = "${lifecycle_fns}pub fn show_${fname}(mut app: App) {\n    app.${fname}.visible = true\n}\n\npub fn close_${fname}(mut app: App) {\n    app.${fname}.visible = false\n    app.running = false\n}\n\n"
+        } else {
+            lifecycle_fns = "${lifecycle_fns}pub fn show_${fname}(mut app: App) {\n    app.${fname}.visible = true\n    app.${fname}.modal = false\n}\n\npub fn show_modal_${fname}(mut app: App) {\n    app.${fname}.visible = true\n    app.${fname}.modal = true\n    app.${fname}.modal_result = .None\n    app.active_modal = \"${esc_fid}\"\n}\n\npub fn close_${fname}(mut app: App) {\n    app.${fname}.visible = false\n    app.${fname}.modal = false\n    if app.active_modal == \"${esc_fid}\" { app.active_modal = \"\" }\n}\n\npub fn close_modal_${fname}(mut app: App, result: ModalResult) {\n    app.${fname}.visible = false\n    app.${fname}.modal = false\n    app.${fname}.modal_result = result.clone()\n    if app.active_modal == \"${esc_fid}\" { app.active_modal = \"\" }\n    on_${fname}_closed(mut app, result)\n}\n\n"
+            panels_code = "${panels_code}    if app.${fname}.visible && !app.${fname}.modal {\n        panels.push(blood_swift_kit.panel(\"${esc_fid}\", app.${fname}.title.clone(), ${fw}.0, ${fh}.0, render_${fname}_body(app.${fname})))\n    }\n"
+            modal_checks = "${modal_checks}    if app.active_modal == \"${esc_fid}\" {\n        modal_sheet = .Some(render_${fname}_body(app.${fname}))\n    }\n"
+            dispatch_cases = "${dispatch_cases}                        \"panel_close:${esc_fid}\" => close_${fname}(mut app),\n"
+            sheet_dismiss_cases = "${sheet_dismiss_cases}                            \"${esc_fid}\" => close_modal_${fname}(mut app, .Cancel),\n"
+        }
+    }
+
+    let out = "namespace ${unit_ns}\n\n"
+    out = "${out}@derive(Eq)\npub enum ModalResult {\n    None\n    Ok\n    Cancel\n}\n\n"
+    out = "${out}pub struct TLabel { pub caption: str, pub visible: bool = true }\n"
+    out = "${out}pub struct TButton { pub caption: str, pub enabled: bool = true, pub visible: bool = true }\n"
+    out = "${out}pub struct TTextField { pub caption: str, pub text: str, pub enabled: bool = true, pub visible: bool = true }\n"
+    out = "${out}pub struct TSwitch { pub caption: str, pub checked: bool = false, pub enabled: bool = true, pub visible: bool = true }\n"
+    out = "${out}pub struct TSlider { pub caption: str, pub value: i64 = 50, pub visible: bool = true }\n"
+    out = "${out}pub struct TPicker { pub caption: str, pub items: Vec<str>, pub selected_index: i64 = 0, pub selected: str = \"\", pub visible: bool = true }\n"
+    out = "${out}pub struct TDataGrid { pub caption: str, pub columns: Vec<str>, pub rows: Vec<Vec<str>>, pub selected_row: str = \"\", pub filter: str = \"\", pub visible: bool = true }\n"
+    out = "${out}pub struct TFormBuilder { pub caption: str, pub fields: Vec<Vec<str>>, pub footer: str = \"\", pub visible: bool = true }\n"
+    out = "${out}pub struct TChart { pub caption: str, pub style: str = \"bar\", pub points: Vec<Vec<str>>, pub visible: bool = true }\n"
+    out = "${out}pub struct TCard { pub caption: str, pub text: str, pub visible: bool = true }\n"
+    out = "${out}pub struct TService { pub id: str, pub kind: str, pub target: str, pub query: str, pub path: str = \"\", pub methods: str = \"GET\", pub auth: str = \"public\", pub transport: str = \"stdio\", pub port: i64 = 0, pub level: str = \"info\", pub sink: str = \"file\", pub token: str = \"\", pub enabled: bool = true, pub last_error: str = \"\", pub vars: Vec<Vec<str>> = [] }\n\n"
+    out = "${out}${emit_runtime_helpers(has_sqlite)}"
+    out = "${out}${emit_extra_db_helpers(project)}"
+    out = "${out}${emit_component_runtime_helpers(project)}"
+    out = "${out}${emit_rest_runtime_helpers(project)}"
+    out = "${out}${emit_rest_dataset_helpers(project)}"
+    out = "${out}${emit_obs_runtime_helpers(project)}"
+    out = "${out}${form_structs}"
+    let obs_field = if has_obs { "    pub obs: ObsContext = ObsContext {}\n" } else { "" }
+    out = "${out}pub struct App {\n    pub running: bool = true\n    pub active_modal: str = \"\"\n${obs_field}${app_fields}}\n\n"
+    out = "${out}pub fn close_app(mut app: App) {\n    app.running = false\n}\n\n"
+    out = "${out}${lifecycle_fns}"
+    out = "${out}${data_fns}"
+    out = "${out}${emit_rest_router_code(project)}"
+    out = "${out}${body_renderers}"
+    out = "${out}fn render_app(app: App) -> blood_swift_kit.Window {\n"
+    out = "${out}    let panels: Vec<blood_swift_kit.Panel> = []\n"
+    out = "${out}${panels_code}"
+    out = "${out}    let menus: Vec<blood_swift_kit.Menu> = []\n"
+    out = "${out}${menus_code}"
+    out = "${out}    let modal_sheet = Option<blood_swift_kit.Node>.None\n"
+    out = "${out}${modal_checks}"
+    out = "${out}    blood_swift_kit.Window {\n"
+    out = "${out}        app_name: \"${app_name}\",\n"
+    out = "${out}        title: app.${main_fname}.title.clone(),\n"
+    out = "${out}        width: ${main_w}.0,\n"
+    out = "${out}        height: ${main_h}.0,\n"
+    out = "${out}        min_width: 420.0,\n"
+    out = "${out}        min_height: 300.0,\n"
+    out = "${out}        appearance: \"${app_theme}\",\n"
+    out = "${out}        control_size: \"small\",\n"
+    out = "${out}        menus: menus,\n"
+    out = "${out}        sheet: modal_sheet,\n"
+    out = "${out}        panels: panels,\n"
+    out = "${out}        root: render_${main_fname}_body(app.${main_fname}),\n"
+    out = "${out}    }\n"
+    out = "${out}}\n\n"
+    out = "${out}pub fn main() -> u8 {\n"
+    out = "${out}    provide { std.sys.Host, blood_swift_kit.Bridge } {\n"
+    out = "${out}        blood_swift_kit.prepare(\"${app_name}\", \".\")\n"
+    out = "${out}        let app = App {\n"
+    out = "${out}            running: true,\n"
+    out = "${out}            active_modal: \"\",\n"
+    out = "${out}${app_inits}"
+    out = "${out}        }\n"
+    out = "${out}${startup_calls}"
+    out = "${out}        blood_swift_kit.render(render_app(app))\n"
+    out = "${out}        loop {\n"
+    out = "${out}            if !app.running {\n"
+    out = "${out}                blood_swift_kit.close()\n"
+    out = "${out}                return 0\n"
+    out = "${out}            }\n"
+    out = "${out}            match blood_swift_kit.next_event() {\n"
+    out = "${out}                .None => return 0,\n"
+    out = "${out}                .Some(e) => {\n"
+    let ui_trace_stmt = if has_obs && project.options.obs_trace_ui {
+        "                    let _ = obs_start_span(mut app, e.action.clone())\n                    metric_inc(mut app, \"ui_events_total\", 1, \"{}\")\n                    log_debug(mut app, \"ui\", e.action.clone(), \"{}\")\n"
+    } else {
+        ""
+    }
+    out = "${out}                    if e.action == \"poll\" { continue }\n"
+    out = "${out}${ui_trace_stmt}"
+    out = "${out}                    match e.action {\n"
+    out = "${out}                        \"sheet_dismiss\" => match app.active_modal {\n"
+    out = "${out}${sheet_dismiss_cases}"
+    out = "${out}                            _ => app.active_modal = \"\",\n"
+    out = "${out}                        },\n"
+    out = "${out}${dispatch_cases}"
+    out = "${out}                        _ => on_form_event(mut app, e.action.clone(), e.value.clone()),\n"
+    out = "${out}                    }\n"
+    out = "${out}                    if !app.running {\n"
+    out = "${out}                        blood_swift_kit.close()\n"
+    out = "${out}                        return 0\n"
+    out = "${out}                    }\n"
+    out = "${out}                    blood_swift_kit.render(render_app(app))\n"
+    out = "${out}                },\n"
+    out = "${out}            }\n"
+    out = "${out}        }\n"
+    out = "${out}    }\n"
+    out = "${out}}\n"
+    out
+}
+
+pub fn emit_standalone_main(unit_ns: str, project_name: str, form: visual_blood_core.Form, appearance: str) -> str {
+    let p = visual_blood_core.Project {
+        name: project_name.clone(),
+        main_form: form.id.clone(),
+        active_form: form.id.clone(),
+        forms: [form.clone()],
+    }
+    emit_project_main(unit_ns, p, appearance)
+}
+
+fn emit_info_plist_ex(app_name: str, exe_name: str, bundle_id: str, short_ver: str, build_num: str, min_macos: str, icon_file: str) -> str {
+    let icon_xml = if icon_file.is_empty() {
+        ""
+    } else {
+        "  <key>CFBundleIconFile</key><string>${icon_file}</string>\n"
+    }
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>CFBundleExecutable</key><string>${exe_name}</string>\n  <key>CFBundleIdentifier</key><string>${bundle_id}</string>\n  <key>CFBundleName</key><string>${app_name}</string>\n  <key>CFBundlePackageType</key><string>APPL</string>\n  <key>CFBundleShortVersionString</key><string>${short_ver}</string>\n  <key>CFBundleVersion</key><string>${build_num}</string>\n  <key>LSMinimumSystemVersion</key><string>${min_macos}</string>\n${icon_xml}  <key>NSHighResolutionCapable</key><true/>\n</dict>\n</plist>\n"
+}
+
+fn dir_of_path(path: str) -> str {
+    let bs = std.bytes.of_str(path)
+    let last_slash: i64 = -1
+    let i: u64 = 0
+    while i < bs.len() {
+        if bs[i] == 47u8 { last_slash = i.to_i64() }
+        i = i + 1
+    }
+    if last_slash <= 0 { return "" }
+    try { bs.slice(0, last_slash.to_u64()).to_str()? } catch { _ => "" }
+}
+
+fn base_name_of(path: str) -> str {
+    let bs = std.bytes.of_str(path)
+    let last_slash: i64 = -1
+    let i: u64 = 0
+    while i < bs.len() {
+        if bs[i] == 47u8 { last_slash = i.to_i64() }
+        i = i + 1
+    }
+    let start: u64 = if last_slash < 0 { 0u64 } else { (last_slash + 1).to_u64() }
+    try { bs.slice(start, bs.len()).to_str()? } catch { _ => path.clone() }
+}
+
+pub fn resolve_app_output_path(s: IdeState, unit_ns: str) -> str {
+    let opts = s.project.options
+    let raw_name = if !opts.app_name.trim().is_empty() {
+        opts.app_name.trim().clone()
+    } else if !s.project.name.trim().is_empty() {
+        s.project.name.trim().clone()
+    } else {
+        unit_ns.clone()
+    }
+    let out_dir = if opts.output_dir.trim().is_empty() { "dist" } else { opts.output_dir.trim().clone() }
+    let proj_dir = dir_of_path(s.project_path)
+    if out_dir.starts_with("/") {
+        return "${out_dir}/${raw_name}.app"
+    }
+    if !proj_dir.is_empty() && proj_dir != "." {
+        return "${proj_dir}/${out_dir}/${raw_name}.app"
+    }
+    "/tmp/visual-blood-builds/${unit_ns}/${raw_name}.app"
+}
+
+pub fn reveal_app_in_finder(app_path: str) -> bool needs { std.sys.Process } {
+    if app_path.is_empty() { return false }
+    let (ok, _) = run_step("/usr/bin/open", ["-R", app_path.clone()], "/")
+    ok
+}
+
+pub fn install_app_to_applications(app_path: str) -> (bool, str) needs { std.sys.Process } {
+    if app_path.is_empty() { return (false, "No built .app bundle yet — run Project > Compile first") }
+    let bundle_name = base_name_of(app_path)
+    if !bundle_name.ends_with(".app") { return (false, "Invalid .app bundle path: ${app_path}") }
+    let dest = "/Applications/${bundle_name}"
+    let _ = run_step("/bin/rm", ["-rf", dest.clone()], "/")
+    let (cp_ok, cp_out) = run_step("/bin/cp", ["-R", app_path.clone(), dest.clone()], "/")
+    if !cp_ok { return (false, "Install failed: ${cp_out}") }
+    let (v_ok, v_out) = run_step("/usr/bin/codesign", ["--verify", "--strict", dest.clone()], "/")
+    if !v_ok { return (false, "Installed to ${dest} (signature warning: ${v_out})") }
+    (true, "Installed signed bundle to ${dest}")
+}
+
+fn file_exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { _ => false }
+}
+
+fn find_blood_bin() -> str needs { std.sys.Env, std.sys.Fs } {
+    let home = match std.sys.Env.var("HOME") {
+        .Some(h) => h,
+        .None => "/Users/dennisvriend",
+    }
+    let p1 = "${home}/.blood/bin/blood"
+    if file_exists(p1) { return p1 }
+    let p2 = "${home}/.blood/toolchains/v0.0.25/blood"
+    if file_exists(p2) { return p2 }
+    "blood"
+}
+
+fn run_step(program: str, args: Vec<str>, cwd: str) -> (bool, str) needs { std.sys.Process } {
+    let cmd = std.sys.Command {
+        program: program.clone(),
+        args: args.clone(),
+        cwd: cwd.clone(),
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.MergeStdout,
+        timeout_ns: 60000000000u64,
+    }
+    try {
+        let out = std.sys.Process.run_status(cmd)?
+        let ok = match out.status {
+            .Code { code } => code == 0,
+            _ => false,
+        }
+        (ok, out.stdout)
+    } catch {
+        err => (false, "Process error: ${std.text.show(err)}"),
+    }
+}
+
+/// Ensure `package.lock` and Blood package provenance receipts are valid in `root`.
+/// Re-locks and re-fetches automatically if the lockfile is missing, outdated, or has a stale receipt.
+pub fn ensure_staged_pkg_ready(blood_bin: str, root: str) -> (bool, str) needs { std.sys.Fs, std.sys.Process } {
+    let lock_path = "${root}/package.lock"
+    let lock_body = try { std.sys.Fs.read_text(lock_path)? } catch { _ => "" }
+    if !lock_body.is_empty() && lock_body.contains("v0.9.14") {
+        let (fetch_ok, _) = run_step(blood_bin, ["pkg", "fetch"], root)
+        if fetch_ok {
+            return (true, "")
+        }
+    }
+    try { std.sys.Fs.remove(lock_path)? } catch { _ => () }
+    let (lock_ok, lock_out) = run_step(blood_bin, ["pkg", "lock"], root)
+    if !lock_ok {
+        return (false, lock_out)
+    }
+    let (fetch_ok, fetch_out) = run_step(blood_bin, ["pkg", "fetch"], root)
+    (fetch_ok, "${lock_out}${fetch_out}")
+}
+
+/// Stage all project forms' unit files + multi-form `main.blood` into `src_dir`.
+pub fn stage_project_sources(s: IdeState, unit_ns: str, src_dir: str) -> bool needs { std.sys.Fs } {
+    let main_id = visual_blood_core.main_form_id(s.project)
+    let active_id = s.project.active_form.clone()
+    // Remove legacy single-file handlers.blood if present so symbols never collide.
+    try { std.sys.Fs.remove("${src_dir}/handlers.blood")? } catch { _ => () }
+    for f in s.project.forms {
+        let fname = form_field_name(f.id)
+        let is_main = f.id == main_id
+        let code = if f.id == active_id && !s.code_override.is_empty() {
+            s.code_override.clone()
+        } else if !f.code.is_empty() {
+            f.code.clone()
+        } else {
+            emit_handler_unit_for(unit_ns, f, is_main)
+        }
+        try {
+            std.sys.write_text("${src_dir}/${fname}_unit.blood", code)?
+        } catch {
+            _ => return false,
+        }
+    }
+    let main_src = emit_project_main(unit_ns, s.project, s.appearance)
+    try {
+        std.sys.write_text("${src_dir}/main.blood", main_src)?
+    } catch {
+        _ => return false,
+    }
+    true
+}
+
+/// Compile the full multi-form Project into a signed, standalone native macOS .app bundle.
+pub fn build_standalone_app(s: IdeState, debug_mode: bool) -> BuildResult needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    build_project_bundle(s, debug_mode, false, false)
+}
+
+/// Full Blood macOS `.app` builder supporting Debug, Release (`--release --opt 2 --lto thin`),
+/// Clean rebuild, Project Options (`Info.plist`, custom `.icns`, output dir, codesign identity), and strict verification.
+pub fn build_project_bundle(s: IdeState, debug_mode: bool, force_release: bool, clean_build: bool) -> BuildResult needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let form = active_form(s)
+    let opts = s.project.options
+    let unit_ns = project_unit_ns(s.project)
+    let active_fname = form_field_name(form.id)
+    let eff_name = if !opts.app_name.trim().is_empty() {
+        opts.app_name.trim().clone()
+    } else if !s.project.name.trim().is_empty() {
+        s.project.name.trim().clone()
+    } else {
+        form.id.clone()
+    }
+    let slug = visual_blood_core.slugify_project(eff_name)
+    let eff_bid = if !opts.bundle_id.trim().is_empty() { opts.bundle_id.trim().clone() } else { "dev.visualblood.${slug}" }
+    let short_ver = if !opts.short_version.trim().is_empty() { opts.short_version.trim().clone() } else { "0.1.0" }
+    let build_num = if !opts.build_number.trim().is_empty() { opts.build_number.trim().clone() } else { "1" }
+    let min_macos = if !opts.min_macos.trim().is_empty() { opts.min_macos.trim().clone() } else { "15.0" }
+    let sign_id = if !opts.codesign_identity.trim().is_empty() { opts.codesign_identity.trim().clone() } else { "-" }
+    let is_release = force_release || (!debug_mode && opts.build_config == "release")
+
+    let root = "/tmp/visual-blood-builds/${unit_ns}"
+    let src_dir = "${root}/src"
+    let app_path = resolve_app_output_path(s, unit_ns)
+    let macos_dir = "${app_path}/Contents/MacOS"
+    let res_dir = "${app_path}/Contents/Resources"
+    let exe_name = safe_ident(eff_name)
+    let binary_path = "${macos_dir}/${exe_name}"
+    let source_path = "${src_dir}/${active_fname}_unit.blood"
+    let mode_tag = if debug_mode { "Debug/LLDB" } else if is_release { "Release" } else { "Debug" }
+    let log = "[build] Staging ${unit_ns} (${s.project.forms.len()} form(s), ${mode_tag}) -> ${app_path}\n"
+
+    if clean_build {
+        log = "${log}[build] Clean rebuild requested — clearing staged build cache\n"
+        let _ = run_step("/bin/rm", ["-rf", src_dir.clone(), "${root}/package.lock", app_path.clone()], "/")
+    }
+
+    try {
+        std.sys.Fs.make_dir_all(src_dir)?
+        std.sys.Fs.make_dir_all(macos_dir)?
+        std.sys.Fs.make_dir_all(res_dir)?
+    } catch {
+        err => return BuildResult { ok: false, app_path: app_path, binary_path: binary_path, source_path: source_path, unit_name: unit_ns, log: "${log}[build] ERROR mkdir: ${std.text.show(err)}\n" },
+    }
+
+    let proj_dir = dir_of_path(s.project_path)
+    let core_dep = ""
+    if !proj_dir.is_empty() && file_exists("${proj_dir}/pkg/core/package.blood") {
+        let core_pkg_txt = try { std.sys.Fs.read_text("${proj_dir}/pkg/core/package.blood")? } catch { _ => "" }
+        let core_name = "${visual_blood_core.pkg_prefix_of(slug)}_core"
+        for line in core_pkg_txt.lines() {
+            let t = line.trim()
+            if t.starts_with("name:") {
+                let rest = t.replace("name:", "").trim().replace("\"", "").replace(",", "")
+                if !rest.is_empty() { core_name = rest }
+            }
+        }
+        core_dep = "        Dep {\n            name: \"${core_name}\"\n            source: .Path(\"${proj_dir}/pkg/core\")\n            caps: []\n        }\n"
+    }
+    let eff_caps = visual_blood_core.emit_package_blood_caps(s.project, [".Fs", ".Clock", ".Stdio", ".Env", ".Process"])
+    let extra_deps = visual_blood_core.emit_package_blood_deps(s.project)
+    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"${short_ver}\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    deps: [\n${core_dep}${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.9.14\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+
+    let icon_file = ""
+    if !opts.icon_path.trim().is_empty() && file_exists(opts.icon_path.trim()) {
+        let icon_base = base_name_of(opts.icon_path.trim())
+        let (ic_ok, _) = run_step("/bin/cp", [opts.icon_path.trim().clone(), "${res_dir}/${icon_base}"], "/")
+        if ic_ok {
+            icon_file = icon_base
+        }
+    }
+    let plist = emit_info_plist_ex(eff_name, exe_name, eff_bid, short_ver, build_num, min_macos, icon_file)
+
+    try {
+        std.sys.write_text("${root}/package.blood", pkg_manifest)?
+        std.sys.write_text("${app_path}/Contents/Info.plist", plist)?
+    } catch {
+        err => return BuildResult { ok: false, app_path: app_path, binary_path: binary_path, source_path: source_path, unit_name: unit_ns, log: "${log}[build] ERROR writing files: ${std.text.show(err)}\n" },
+    }
+    if !stage_project_sources(s, unit_ns, src_dir) {
+        return BuildResult { ok: false, app_path: app_path, binary_path: binary_path, source_path: source_path, unit_name: unit_ns, log: "${log}[build] ERROR staging multi-form sources\n" }
+    }
+
+    let blood_bin = find_blood_bin()
+    let (pkg_ok, pkg_out) = ensure_staged_pkg_ready(blood_bin, root)
+    log = "${log}${pkg_out}"
+    if !pkg_ok {
+        return BuildResult { ok: false, app_path: app_path, binary_path: binary_path, source_path: source_path, unit_name: unit_ns, log: "${log}[build] blood pkg lock/fetch failed\n" }
+    }
+
+    let build_args: Vec<str> = ["build", "${unit_ns}.main", "-o", binary_path.clone()]
+    if debug_mode {
+        build_args.push("--symbols")
+        build_args.push("--opt")
+        build_args.push("0")
+        log = "${log}[build] Compiling ${unit_ns}.main (debug symbols, --opt 0)...\n"
+    } else if is_release {
+        build_args.push("--release")
+        build_args.push("--opt")
+        build_args.push("2")
+        build_args.push("--lto")
+        build_args.push("thin")
+        log = "${log}[build] Compiling ${unit_ns}.main (release --opt 2 --lto thin)...\n"
+    } else {
+        log = "${log}[build] Compiling ${unit_ns}.main (debug)...\n"
+    }
+    let (build_ok, build_out) = run_step(blood_bin, build_args, root)
+    log = "${log}${build_out}"
+    if !build_ok {
+        return BuildResult { ok: false, app_path: app_path, binary_path: binary_path, source_path: source_path, unit_name: unit_ns, log: "${log}[build] Compilation failed\n" }
+    }
+
+    let (sign_ok, sign_out) = run_step("/usr/bin/codesign", ["--force", "--deep", "--sign", sign_id, app_path.clone()], root)
+    log = "${log}${sign_out}"
+    if !sign_ok {
+        return BuildResult { ok: false, app_path: app_path, binary_path: binary_path, source_path: source_path, unit_name: unit_ns, log: "${log}[build] codesign failed\n" }
+    }
+    let (ver_ok, ver_out) = run_step("/usr/bin/codesign", ["--verify", "--strict", app_path.clone()], root)
+    if !ver_ok {
+        log = "${log}[build] codesign verify warning: ${ver_out}\n"
+    }
+
+    log = "${log}[build] Built & signed ${app_path} (${eff_bid} v${short_ver})\n"
+    BuildResult {
+        ok: true,
+        app_path: app_path,
+        binary_path: binary_path,
+        source_path: source_path,
+        unit_name: unit_ns,
+        log: log,
+    }
+}

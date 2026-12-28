@@ -9,25 +9,65 @@ pub struct PaletteItem {
     pub default_h: i64
     pub is_non_visual: bool
     pub description: str
+    pub default_text: str = ""
+    pub text_title: str = "Text"
+    pub default_event: str = "on_click"
 }
 
 pub fn default_palette() -> Vec<PaletteItem> {
     let items: Vec<PaletteItem> = []
     items.push(PaletteItem { kind: "TLabel", category: "Standard", label: "Label", default_w: 220, default_h: 28, is_non_visual: false, description: "Static or data-bound text label" })
     items.push(PaletteItem { kind: "TButton", category: "Standard", label: "Button", default_w: 120, default_h: 36, is_non_visual: false, description: "Clickable action button with on_click handler" })
-    items.push(PaletteItem { kind: "TTextField", category: "Standard", label: "Text Field", default_w: 240, default_h: 36, is_non_visual: false, description: "Single-line text or decimal input" })
-    items.push(PaletteItem { kind: "TFilterBar", category: "Standard", label: "Filter Bar", default_w: 420, default_h: 36, is_non_visual: false, description: "Live query filter bar bound to TDataSource" })
-    items.push(PaletteItem { kind: "TSwitch", category: "Standard", label: "Switch", default_w: 140, default_h: 32, is_non_visual: false, description: "Native toggle switch" })
-    items.push(PaletteItem { kind: "TBadge", category: "Standard", label: "Badge", default_w: 112, default_h: 28, is_non_visual: false, description: "Status or counter pill badge" })
-    items.push(PaletteItem { kind: "TCard", category: "macOS", label: "Card Panel", default_w: 480, default_h: 180, is_non_visual: false, description: "Grouped detail container card" })
-    items.push(PaletteItem { kind: "TDataGrid", category: "Data", label: "Data Grid", default_w: 680, default_h: 340, is_non_visual: false, description: "Sortable, selectable grid bound to TDataSource" })
-    items.push(PaletteItem { kind: "TSqliteConnection", category: "Data", label: "SQLite Conn", default_w: 160, default_h: 48, is_non_visual: true, description: "Blood bsqlite / sql.sqlite database connection" })
-    items.push(PaletteItem { kind: "TQuery", category: "Data", label: "SQL Query", default_w: 160, default_h: 48, is_non_visual: true, description: "Typed @derive(sql.Row) query component" })
-    items.push(PaletteItem { kind: "TDataSource", category: "Data", label: "Data Source", default_w: 160, default_h: 48, is_non_visual: true, description: "Reactive binding bridge between TQuery and UI" })
-    items.push(PaletteItem { kind: "TMcpServer", category: "Web/MCP", label: "MCP Server", default_w: 160, default_h: 48, is_non_visual: true, description: "Embedded agent-first MCP control plane" })
-    items.push(PaletteItem { kind: "TOtelExporter", category: "Observability", label: "OTel Tracer", default_w: 160, default_h: 48, is_non_visual: true, description: "OpenTelemetry traces and metrics sink" })
-    items.push(PaletteItem { kind: "TScheduler", category: "EnterpriseAI", label: "Scheduler", default_w: 160, default_h: 48, is_non_visual: true, description: "Cron & budget-guarded task scheduler (pkg/schedule)" })
-    items.push(PaletteItem { kind: "TSwarmBus", category: "EnterpriseAI", label: "Swarm Bus", default_w: 160, default_h: 48, is_non_visual: true, description: "Multi-agent swarm coordinator & message bus" })
+    items.push(PaletteItem { kind: "TDestructiveButton", category: "Standard", label: "Destructive Btn", default_w: 140, default_h: 36, is_non_visual: false, description: "Red destructive action button (Delete / Storno)" })
+    items.push(PaletteItem { kind: "TTextField", category: "Standard", label: "Text Field", default_w: 240, default_h: 36, is_non_visual: false, description: "Single-line text or decimal input", default_event: "on_change" })
+    items.push(PaletteItem { kind: "TSecureField", category: "Standard", label: "Password Field", default_w: 240, default_h: 36, is_non_visual: false, description: "Masked password or token input", default_event: "on_change" })
+    items.push(PaletteItem { kind: "TFilterBar", category: "Standard", label: "Filter Bar", default_w: 420, default_h: 36, is_non_visual: false, description: "Live query filter bar bound to TDataSource", default_event: "on_change" })
+    items.push(PaletteItem { kind: "TSwitch", category: "Standard", label: "Switch", default_w: 140, default_h: 32, is_non_visual: false, description: "Native toggle switch", default_event: "on_change" })
+    items.push(PaletteItem { kind: "TBadge", category: "Standard", label: "Badge", default_w: 112, default_h: 28, is_non_visual: false, description: "Status or counter pill badge", default_event: "" })
+    items.push(PaletteItem { kind: "TCheckBox", category: "Standard", label: "Check box", default_w: 176, default_h: 28, is_non_visual: false, description: "Tick to enable an option", default_text: "false", text_title: "Checked", default_event: "on_change" })
+    items.push(PaletteItem { kind: "TMemo", category: "Standard", label: "Memo", default_w: 296, default_h: 128, is_non_visual: false, description: "Scrollable multiline text editor", default_text: "Notes", text_title: "Text", default_event: "on_change" })
+    items.push(PaletteItem { kind: "TMarkdown", category: "Standard", label: "Markdown", default_w: 360, default_h: 140, is_non_visual: false, description: "Rich formatted Markdown documentation or report view", default_text: "## Summary\nReady.", text_title: "Markdown", default_event: "" })
+    items.push(PaletteItem { kind: "TComboBox", category: "Choices", label: "Combo box", default_w: 208, default_h: 32, is_non_visual: false, description: "Drop-down list · Separate items with |", default_text: "First | Second | Third", text_title: "Items", default_event: "on_change" })
+    items.push(PaletteItem { kind: "TPopUpButton", category: "Choices", label: "Pop-up menu", default_w: 192, default_h: 32, is_non_visual: false, description: "Select one menu item · Separate items with |", default_text: "Small | Medium | Large", text_title: "Items", default_event: "on_change" })
+    items.push(PaletteItem { kind: "TListBox", category: "Choices", label: "List box", default_w: 200, default_h: 128, is_non_visual: false, description: "Scrollable single-selection list · Separate items with |", default_text: "Mercury | Venus | Earth | Mars", text_title: "Items", default_event: "on_change" })
+    items.push(PaletteItem { kind: "TOutlineList", category: "Choices", label: "Outline Tree", default_w: 220, default_h: 160, is_non_visual: false, description: "Hierarchical sidebar tree · Separate items with |", default_text: "Journaal | Bank | Balans | Beheer", text_title: "Items", default_event: "on_change" })
+    items.push(PaletteItem { kind: "TRadioGroup", category: "Choices", label: "Radio group", default_w: 192, default_h: 96, is_non_visual: false, description: "Mutually exclusive radio buttons · Separate items with |", default_text: "First | Second | Third", text_title: "Items", default_event: "on_change" })
+    items.push(PaletteItem { kind: "TSegmentedControl", category: "Choices", label: "Segments", default_w: 240, default_h: 32, is_non_visual: false, description: "Segmented single-choice picker · Separate items with |", default_text: "Day | Week | Month", text_title: "Items", default_event: "on_change" })
+    items.push(PaletteItem { kind: "TMenuButton", category: "Choices", label: "Menu Button", default_w: 160, default_h: 32, is_non_visual: false, description: "Action menu button · Separate items with |", default_text: "Export CSV | Export PDF | Print", text_title: "Items", default_event: "on_change" })
+    items.push(PaletteItem { kind: "TSlider", category: "Values", label: "Slider", default_w: 208, default_h: 32, is_non_visual: false, description: "Adjust a value from 0 to 100", default_text: "50", text_title: "Value", default_event: "on_change" })
+    items.push(PaletteItem { kind: "TStepper", category: "Values", label: "Stepper", default_w: 120, default_h: 32, is_non_visual: false, description: "Increment or decrement numeric value", default_text: "0", text_title: "Value", default_event: "on_change" })
+    items.push(PaletteItem { kind: "TDatePicker", category: "Values", label: "Date", default_w: 168, default_h: 32, is_non_visual: false, description: "Local calendar date, YYYY-MM-DD or blank for today", default_text: "", text_title: "Date", default_event: "on_change" })
+    items.push(PaletteItem { kind: "TTimePicker", category: "Values", label: "Time", default_w: 136, default_h: 32, is_non_visual: false, description: "Local time in 24-hour HH:mm format", default_text: "09:00", text_title: "Time", default_event: "on_change" })
+    items.push(PaletteItem { kind: "TColorPicker", category: "Values", label: "Color", default_w: 140, default_h: 32, is_non_visual: false, description: "Native macOS color picker (#RRGGBB)", default_text: "#E42D48", text_title: "Hex Color", default_event: "on_change" })
+    items.push(PaletteItem { kind: "TProgressBar", category: "Display", label: "Progress", default_w: 216, default_h: 24, is_non_visual: false, description: "Display progress from 0 to 100", default_text: "65", text_title: "Value", default_event: "" })
+    items.push(PaletteItem { kind: "TGauge", category: "Display", label: "Gauge", default_w: 160, default_h: 64, is_non_visual: false, description: "Compact KPI gauge from 0 to 100", default_text: "75", text_title: "Value", default_event: "" })
+    items.push(PaletteItem { kind: "TSpinner", category: "Display", label: "Activity", default_w: 32, default_h: 32, is_non_visual: false, description: "Indeterminate activity indicator", default_text: "true", text_title: "Animating", default_event: "" })
+    items.push(PaletteItem { kind: "TSeparator", category: "Display", label: "Separator", default_w: 240, default_h: 24, is_non_visual: false, description: "Horizontal divider", default_text: "", text_title: "", default_event: "" })
+    items.push(PaletteItem { kind: "TSymbol", category: "Display", label: "Symbol", default_w: 48, default_h: 48, is_non_visual: false, description: "System icon by SF Symbols name", default_text: "star.fill", text_title: "SF Symbol", default_event: "" })
+    items.push(PaletteItem { kind: "TChart", category: "Display", label: "Chart", default_w: 420, default_h: 220, is_non_visual: false, description: "Native Swift Charts bar/line visualization (Label:Value | ...)", default_text: "Jan:120 | Feb:185 | Mar:160", text_title: "Points", default_event: "" })
+    items.push(PaletteItem { kind: "TImage", category: "Display", label: "Image", default_w: 220, default_h: 160, is_non_visual: false, description: "Native image preview from file path", default_text: "", text_title: "Path", default_event: "" })
+    items.push(PaletteItem { kind: "TEmptyState", category: "Display", label: "Empty State", default_w: 320, default_h: 140, is_non_visual: false, description: "Native macOS empty state placeholder", default_text: "No items yet.", text_title: "Description", default_event: "" })
+    items.push(PaletteItem { kind: "TTabControl", category: "Layout", label: "Tab Strip", default_w: 560, default_h: 36, is_non_visual: false, description: "Multi-view navigation tab strip · Separate tabs with |", default_text: "Overview | Details | Settings", text_title: "Tabs", default_event: "on_change" })
+    items.push(PaletteItem { kind: "TCard", category: "Layout", label: "Card Panel", default_w: 480, default_h: 180, is_non_visual: false, description: "Grouped detail container card (accepts child components via parent)" })
+    items.push(PaletteItem { kind: "TVStack", category: "Layout", label: "VStack", default_w: 360, default_h: 220, is_non_visual: false, description: "Vertical layout container (set children's parent to this id)", default_event: "" })
+    items.push(PaletteItem { kind: "THStack", category: "Layout", label: "HStack", default_w: 480, default_h: 64, is_non_visual: false, description: "Horizontal toolbar/row container (set children's parent to this id)", default_event: "" })
+    items.push(PaletteItem { kind: "TSplitView", category: "Layout", label: "Split View", default_w: 720, default_h: 360, is_non_visual: false, description: "Horizontal split-pane container (sidebar + detail)", default_event: "" })
+    items.push(PaletteItem { kind: "TDisclosureGroup", category: "Layout", label: "Disclosure", default_w: 360, default_h: 120, is_non_visual: false, description: "Collapsible section container", default_text: "true", text_title: "Expanded", default_event: "" })
+    items.push(PaletteItem { kind: "TDropZone", category: "Layout", label: "Drop Zone", default_w: 320, default_h: 120, is_non_visual: false, description: "Drag-and-drop file intake target (PDF, XML, CSV, images)", default_text: "Drop files here", text_title: "Hint", default_event: "on_change" })
+    items.push(PaletteItem { kind: "TDataGrid", category: "Data", label: "Data Grid", default_w: 680, default_h: 340, is_non_visual: false, description: "Sortable, selectable table bound to TDataSource (Columns separated with |)", default_text: "ID | Date | Description | Amount", text_title: "Columns", default_event: "on_change" })
+    items.push(PaletteItem { kind: "TFormBuilder", category: "Business", label: "Form Builder", default_w: 520, default_h: 280, is_non_visual: false, description: "Structured printable business form builder (Field:Value | ... -> text, PDF, or TPrinter)", default_text: "Invoice #:INV-2026-001 | Customer:SKS BV | Date:2026-12-28 | Amount:€ 1.250,00 | VAT 21%:€ 262,50", text_title: "Fields", default_event: "on_change" })
+    // All non-visual components come directly from the ComponentPackage registry (zero drift).
+    for pkg in component_registry() {
+        items.push(PaletteItem {
+            kind: pkg.kind.clone(),
+            category: pkg.category.clone(),
+            label: pkg.label.clone(),
+            default_w: 160,
+            default_h: 48,
+            is_non_visual: true,
+            description: pkg.description.clone(),
+        })
+    }
     items
 }
 
@@ -49,4 +89,45 @@ pub fn palette_find(kind: str) -> PaletteItem {
         is_non_visual: false,
         description: "Custom component",
     }
+}
+
+// Shared descriptors for the inspector and event stub generator.
+@derive(Eq, std.Json)
+pub struct FieldSpec {
+    pub key: str
+    pub title: str
+    pub type_name: str = "str"
+    pub initial: str = ""
+    pub signature: str = ""
+}
+
+pub fn fields_for(group: str) -> Vec<FieldSpec> {
+    if group == "form" {
+        return [
+            FieldSpec { key: "title", title: "Caption" },
+            FieldSpec { key: "layout", title: "Layout", initial: "vstack" },
+            FieldSpec { key: "width", title: "Width", type_name: "int", initial: "1120" },
+            FieldSpec { key: "height", title: "Height", type_name: "int", initial: "720" },
+            FieldSpec { key: "grid_size", title: "Grid size", type_name: "int", initial: "8" },
+        ]
+    }
+    if group == "service" {
+        return [
+            FieldSpec { key: "enabled", title: "Enabled", type_name: "bool", initial: "true" },
+            FieldSpec { key: "target", title: "Target" },
+            FieldSpec { key: "query", title: "Query" },
+        ]
+    }
+    [
+        FieldSpec { key: "label", title: "Caption" },
+        FieldSpec { key: "text", title: "Text" },
+        FieldSpec { key: "binding", title: "Binding" },
+        FieldSpec { key: "parent", title: "Parent" },
+        FieldSpec { key: "x", title: "Left", type_name: "int", initial: "16" },
+        FieldSpec { key: "y", title: "Top", type_name: "int", initial: "16" },
+        FieldSpec { key: "w", title: "Width", type_name: "int", initial: "200" },
+        FieldSpec { key: "h", title: "Height", type_name: "int", initial: "36" },
+        FieldSpec { key: "on_click", title: "OnClick", type_name: "event", signature: "()" },
+        FieldSpec { key: "on_change", title: "OnChange", type_name: "event", signature: "(value: str)" },
+    ]
 }

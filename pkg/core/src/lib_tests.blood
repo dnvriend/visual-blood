@@ -6,32 +6,32 @@ test "snap rounds to grid" {
     assert snap(0, 8) == 0
 }
 
-test "boekhouden project JSON round-trip and mutations" {
-    let p = default_boekhouden_project("/tmp/sks.db")
-    assert p.name == "visual-boekhouden-sks"
+test "starter project JSON round-trip and mutations" {
+    let p = default_starter_project()
+    assert p.name == "Project1"
     assert p.forms.len() == 1
-    assert p.forms[0].components.len() == 6
-    assert p.forms[0].non_visuals.len() == 4
+    assert p.forms[0].components.len() == 4
+    assert p.forms[0].non_visuals.len() == 1
 
     let json = project_to_json(p)
     let decoded = try { project_from_json(json)? } catch { std.json.Bad { .. } => Project { name: "bad" } }
     assert decoded == p
 
     add_component(mut p, "TButton", "btn_export", "Export CSV", 613, 55)
-    assert p.forms[0].components.len() == 7
-    let added = p.forms[0].components[6].clone()
+    assert p.forms[0].components.len() == 5
+    let added = p.forms[0].components[4].clone()
     assert added.x == 616
     assert added.y == 56
 
     set_component_prop(mut p, "btn_export", "on_click", "on_export_csv")
     move_component(mut p, "btn_export", 8, 16)
-    assert p.forms[0].components[6].x == 624
-    assert p.forms[0].components[6].y == 72
-    assert p.forms[0].components[6].on_click == "on_export_csv"
+    assert p.forms[0].components[4].x == 624
+    assert p.forms[0].components[4].y == 72
+    assert p.forms[0].components[4].on_click == "on_export_csv"
 
     let code = emit_blood_unit(p.forms[0])
     assert code.contains("pub fn on_export_csv()")
-    assert code.contains("TSqliteConnection")
+    assert code.contains("TMcpServer")
 }
 
 test "palette and euro formatting" {
@@ -40,4 +40,216 @@ test "palette and euro formatting" {
     assert palette_find("TSqliteConnection").is_non_visual == true
     assert format_euro_cents(125005) == "€ 1250,05"
     assert format_euro_cents(-50) == "€ -0,50"
+}
+
+test "palette controls keep initial values and choice lists when saved" {
+    let p = default_starter_project()
+    let palette = default_palette()
+    let count: u64 = 0
+    for spec in palette {
+        if !spec.is_non_visual {
+            add_component(mut p, spec.kind, spec.kind, spec.label, 8, 24)
+            count = count + 1
+        }
+    }
+    assert count >= 23
+    let decoded = project_from_json(project_to_json(p))?
+    assert decoded == p
+    for c in decoded.forms[0].components {
+        if c.kind == "TCheckBox" { assert c.text == "false" }
+        if c.kind == "TListBox" { assert c.text.contains(" | ") }
+        if c.kind == "TSlider" { assert c.text == "50" }
+        if c.kind == "TTimePicker" { assert c.text == "09:00" }
+    }
+}
+
+
+test "telemetry filter_and_tail_log separates build/debug/run streams and caps tail" {
+    let raw = "[build] Staging Form1_unit\n[build] Built & signed app\n[run] Launched pid=42\nHello from app stdout\n[lldb-dap] Stopped (thread 1)\n[lldb-dap] Frame at line 9"
+    let b = filter_and_tail_log(raw, "build", 10)
+    assert b.total_lines == 2
+    assert b.returned_lines == 2
+    assert !b.truncated
+    assert b.text.contains("Staging")
+    assert !b.text.contains("lldb-dap")
+
+    let d = filter_and_tail_log(raw, "debug", 1)
+    assert d.total_lines == 2
+    assert d.returned_lines == 1
+    assert d.truncated
+    assert d.text == "[lldb-dap] Frame at line 9"
+
+    let r = filter_and_tail_log(raw, "run", 10)
+    assert r.total_lines == 2
+    assert r.text.contains("Hello from app stdout")
+    assert !r.text.contains("[build]")
+}
+
+
+test "scaffold_project creates full GUI+CLI and CLI-only Blood workspaces" {
+    provide { std.sys.MemFs } {
+        let gui_res = scaffold_project(NewProjectSpec {
+            name: "Pulse Monitor",
+            parent_dir: "/workspace",
+            kind: "gui",
+            include_mcp: true,
+            init_git: false,
+        })
+        assert gui_res.ok
+        assert gui_res.slug == "pulse-monitor"
+        assert gui_res.pkg_prefix == "pulse_monitor"
+        assert gui_res.project_dir == "/workspace/pulse-monitor"
+        assert gui_res.vbf_path == "/workspace/pulse-monitor/app.vbf.json"
+        assert gui_res.files_written >= 18
+        assert std.sys.Fs.exists("/workspace/pulse-monitor/Makefile")?
+        assert std.sys.Fs.exists("/workspace/pulse-monitor/workspace.blood")?
+        assert std.sys.Fs.exists("/workspace/pulse-monitor/apps/gui/src/main.blood")?
+        assert std.sys.Fs.exists("/workspace/pulse-monitor/macos/Info.plist")?
+
+        let dup = scaffold_project(NewProjectSpec {
+            name: "Pulse Monitor",
+            parent_dir: "/workspace",
+            kind: "gui",
+        })
+        assert !dup.ok
+        assert dup.error.contains("already exists")
+
+        let cli_res = scaffold_project(NewProjectSpec {
+            name: "FastTool",
+            parent_dir: "/workspace",
+            kind: "cli",
+            include_mcp: false,
+            init_git: false,
+        })
+        assert cli_res.ok
+        assert cli_res.kind == "cli"
+        assert std.sys.Fs.exists("/workspace/fasttool/apps/cli/src/main.blood")?
+        assert !std.sys.Fs.exists("/workspace/fasttool/apps/gui/src/main.blood")?
+    }
+}
+
+
+test "check_blood_syntax catches unclosed braces and unterminated strings and parses blood check lines" {
+    let bad = "namespace demo\npub fn on_click() -> str {\n    \"hello\n"
+    let diags = check_blood_syntax(bad)
+    assert diags.len() == 2
+    assert diags[0].message.contains("Unterminated string")
+    assert diags[0].line == 3
+    assert diags[1].message.contains("Unclosed opening brace")
+    assert diags[1].line == 2
+
+    let compiler_out = "[check] rejected type_mismatch: expected `str`, found `i64` (demo.on_click) at src/handlers.blood:4:12 (expr 7)\n   --> src/handlers.blood:4:12"
+    let parsed = parse_blood_check_output(compiler_out, "handlers.blood")
+    assert parsed.len() == 1
+    assert parsed[0].line == 4
+    assert parsed[0].col == 12
+    assert parsed[0].message.contains("type_mismatch")
+
+    assert default_event_for_kind("TButton") == "on_click"
+    assert default_event_for_kind("TTextField") == "on_change"
+    assert find_handler_line("namespace u\n\npub fn btn_ok_on_click(mut status: str) -> str {\n    \"ok\"\n}\n", "btn_ok_on_click") == 4
+}
+
+test "ComponentPackage registry covers Phase 1 & 2 with zero-overhead opt-in deps and caps" {
+    let p1 = registry_for_phase(1)
+    assert p1.len() == 8
+    let p2 = registry_for_phase(2)
+    assert p2.len() >= 15
+
+    // Zero-overhead opt-in: starter project emits NO extra Blood deps
+    let starter = default_starter_project()
+    assert emit_package_blood_deps(starter).is_empty()
+
+    // Adding Phase 1 Boekhouden components pulls exact built-in deps & defaults
+    add_non_visual(mut starter, "TPdfDocument", "pdf_balans", "", "")
+    add_non_visual(mut starter, "TCsvStore", "csv_journaal", "", "")
+    add_non_visual(mut starter, "TXmlParser", "xml_camt", "", "")
+    add_non_visual(mut starter, "TDecimal", "dec_eur", "", "")
+    add_non_visual(mut starter, "TBloodDB", "bdb_ledger", "", "")
+    add_non_visual(mut starter, "TFileWatcher", "watch_inbox", "", "")
+    add_non_visual(mut starter, "TArchive", "zip_backup", "", "")
+
+    let deps1 = emit_package_blood_deps(starter)
+    assert deps1.contains("name: \"pdf\"")
+    assert deps1.contains("name: \"csv\"")
+    assert deps1.contains("name: \"xml\"")
+    assert deps1.contains("name: \"decimal\"")
+    assert deps1.contains("name: \"zip\"")
+    assert deps1.contains("name: \"tar\"")
+    assert !deps1.contains("name: \"schedule\"")
+
+    // Adding Phase 2 components pulls schedule, kv, cache, parquet deps cleanly with zero transitive Grant prompts
+    add_non_visual(mut starter, "TScheduler", "sched_sync", "", "")
+    add_non_visual(mut starter, "TKvStore", "kv_local", "", "")
+    add_non_visual(mut starter, "TParquetStore", "pq_events", "", "")
+    add_non_visual(mut starter, "TRedisConnection", "rd_cache", "", "")
+    add_non_visual(mut starter, "TGrpcClient", "grpc_api", "", "")
+    add_non_visual(mut starter, "TOtelExporter", "otel_out", "", "")
+    add_non_visual(mut starter, "TLlmClient", "llm_assist", "", "")
+    add_non_visual(mut starter, "TAwsService", "aws_s3", "", "")
+    add_non_visual(mut starter, "TMailer", "mail_out", "", "")
+
+    let deps2 = emit_package_blood_deps(starter)
+    assert deps2.contains("name: \"schedule\"")
+    assert deps2.contains("name: \"kv\"")
+    assert deps2.contains("name: \"parquet\"")
+    assert deps2.contains("name: \"cache\"")
+
+    let caps = emit_package_blood_caps(starter, [".Fs", ".Clock", ".Stdio", ".Env", ".Process"])
+    assert caps.contains(".Fs")
+    assert caps.contains(".Clock")
+
+    // Palette mirrors registry without drift
+    assert palette_find("TPdfDocument").category == "Business"
+    assert palette_find("TLlmClient").category == "EnterpriseAI"
+    assert palette_find("TGrpcClient").is_non_visual
+}
+
+test "Phase 3 palette components & blood-aws 1.5.0 registry coverage" {
+    let phase3_kinds = [
+        ("TJobQueue", "EnterpriseAI"),
+        ("TWorkflowGraph", "EnterpriseAI"),
+        ("TAgentRunner", "EnterpriseAI"),
+        ("TSmtpMailer", "EnterpriseAI"),
+        ("TNatsBroker", "Web/MCP"),
+        ("TMqttClient", "Web/MCP"),
+        ("TRabbitMqClient", "Web/MCP"),
+        ("TGraphQlServer", "Web/MCP"),
+        ("TSignalRHub", "Web/MCP"),
+        ("TVectorIndex", "Data"),
+        ("TSearchEngine", "Data"),
+        ("TClickHouseConnection", "Data"),
+        ("TOlapEngine", "Data"),
+        ("TGeoSpatial", "Data"),
+        ("TOfficeDocument", "Business"),
+        ("TTemplateEngine", "Business"),
+        ("TScriptSandbox", "Business"),
+        ("TRssFeed", "Business"),
+        ("TAwsCloudFront", "AWS"),
+        ("TAwsElastiCache", "AWS"),
+        ("TSecretScanner", "Observability"),
+    ]
+    for (kind, cat) in phase3_kinds {
+        let item = palette_find(kind.clone())
+        assert item.is_non_visual
+        assert item.category == cat
+        match registry_find(kind.clone()) {
+            .Some(pkg) => {
+                assert pkg.kind == kind
+                assert !pkg.helpers.is_empty()
+            },
+            .None => assert false,
+        }
+    }
+    match registry_find("TSmtpMailer") {
+        .Some(pkg) => {
+            assert pkg.default_port == 465
+            assert pkg.default_transport == "smtps"
+        },
+        .None => assert false,
+    }
+    match registry_find("TAwsLambda") {
+        .Some(pkg) => assert pkg.description.contains("1.5.0"),
+        .None => assert false,
+    }
 }

@@ -1,12 +1,12 @@
 # AGENTS.md — Visual Blood
 
-Native macOS GUI (`pkg/ui`) & CLI workspace written in **Blood `0.0.19`**.
+Native macOS GUI (AppKit and SwiftUI) & CLI workspace written in **Blood `0.0.25`**.
 
 ## Architecture
 
 - `pkg/core` — pure domain logic (`caps: []`, zero I/O, zero `unsafe`). Keep business rules here so both CLI and GUI share one tested engine.
 - `apps/cli` — command-line interface (`caps: [.Stdio, .Env, .Fs]`), depends on `pkg/core`.
-- `apps/gui` — native macOS GPU window (`pkg/ui`, `pkg/ui.app`), MVU (`State` / `Msg` / `on` / `draw`), depends on `pkg/core`.
+- `apps/gui` — 100% pure Blood native macOS SwiftUI IDE powered by `blood-swift-kit` (zero `.swift` and zero `.m` files in `apps/` or `pkg/`). Blood owns `IdeState`, `Msg`, and the declarative `render_ide(s)` SwiftUI tree in `apps/gui/src/view.blood`.
 - `macos/` — `Info.plist` and macOS `.app` bundle resources.
 
 

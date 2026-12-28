@@ -1,0 +1,332 @@
+namespace visual_blood_gui
+
+// Reusable Custom Modal Dialogs for Visual Blood (rendered via BloodSwiftKit Window.sheet).
+
+@derive(Copy, Eq)
+pub enum ActiveDialog {
+    None
+    NewProject
+    ProjectOptions
+    About
+}
+
+pub fn build_about_sheet() -> blood_swift_kit.Node {
+    let bsk_ver = blood_swift_kit.kit_version()
+    let rows: Vec<blood_swift_kit.Node> = [
+        blood_swift_kit.hstack(12.0, 0.0, [
+            blood_swift_kit.symbol("drop.fill"),
+            blood_swift_kit.vstack(2.0, 0.0, [
+                blood_swift_kit.heading("Visual Blood"),
+                blood_swift_kit.caption("Version 0.1.0 · Native macOS Visual RAD IDE"),
+            ]),
+        ]),
+        blood_swift_kit.divider(),
+        blood_swift_kit.hstack(6.0, 0.0, [
+            blood_swift_kit.badge("Blood 0.0.25"),
+            blood_swift_kit.badge("BloodSwiftKit v${bsk_ver}"),
+            blood_swift_kit.badge("100% Pure Blood"),
+        ]),
+        blood_swift_kit.card(
+            "About Visual Blood",
+            "Agent-first, native macOS visual application builder written in Blood.\n\n• Multi-Form Visual Designer & Object Inspector\n• Native Code Editor with Syntax Highlighting, Squigglies & 3-Level Autocomplete\n• Live blood check Diagnostics, LLDB Debugging & Standalone .app Builder\n• Full Realtime MCP Parity for AI Agents",
+            []
+        ),
+        blood_swift_kit.divider(),
+        blood_swift_kit.hstack(8.0, 0.0, [
+            blood_swift_kit.caption("© Visual Blood"),
+            blood_swift_kit.spacer(),
+            blood_swift_kit.primary_button("OK", "sheet_dismiss", ""),
+        ]),
+    ]
+    blood_swift_kit.with_frame(
+        blood_swift_kit.vstack(10.0, 6.0, rows),
+        460.0,
+        300.0
+    )
+}
+
+pub struct ProjectOptionsDraft {
+    pub app_name: str = ""
+    pub bundle_id: str = ""
+    pub short_version: str = "0.1.0"
+    pub build_number: str = "1"
+    pub min_macos: str = "15.0"
+    pub output_dir: str = "dist"
+    pub build_config: str = "debug"
+    pub icon_path: str = ""
+    pub codesign_identity: str = "-"
+    pub main_form: str = "Form1"
+    pub obs_service_name: str = ""
+    pub obs_environment: str = "dev"
+    pub obs_trace_ui: bool = true
+    pub obs_trace_http: bool = true
+    pub obs_trace_db: bool = true
+}
+
+pub fn options_draft_from_project(p: visual_blood_core.Project) -> ProjectOptionsDraft {
+    ProjectOptionsDraft {
+        app_name: p.options.app_name.clone(),
+        bundle_id: p.options.bundle_id.clone(),
+        short_version: if p.options.short_version.is_empty() { "0.1.0" } else { p.options.short_version.clone() },
+        build_number: if p.options.build_number.is_empty() { "1" } else { p.options.build_number.clone() },
+        min_macos: if p.options.min_macos.is_empty() { "15.0" } else { p.options.min_macos.clone() },
+        output_dir: if p.options.output_dir.is_empty() { "dist" } else { p.options.output_dir.clone() },
+        build_config: if p.options.build_config == "release" { "release" } else { "debug" },
+        icon_path: p.options.icon_path.clone(),
+        codesign_identity: if p.options.codesign_identity.is_empty() { "-" } else { p.options.codesign_identity.clone() },
+        main_form: visual_blood_core.main_form_id(p),
+        obs_service_name: p.options.obs_service_name.clone(),
+        obs_environment: if p.options.obs_environment.is_empty() { "dev" } else { p.options.obs_environment.clone() },
+        obs_trace_ui: p.options.obs_trace_ui,
+        obs_trace_http: p.options.obs_trace_http,
+        obs_trace_db: p.options.obs_trace_db,
+    }
+}
+
+pub fn apply_options_draft(mut p: visual_blood_core.Project, d: ProjectOptionsDraft) {
+    p.options = visual_blood_core.ProjectOptions {
+        app_name: d.app_name.trim().clone(),
+        bundle_id: d.bundle_id.trim().clone(),
+        short_version: if d.short_version.trim().is_empty() { "0.1.0" } else { d.short_version.trim().clone() },
+        build_number: if d.build_number.trim().is_empty() { "1" } else { d.build_number.trim().clone() },
+        min_macos: if d.min_macos.trim().is_empty() { "15.0" } else { d.min_macos.trim().clone() },
+        output_dir: if d.output_dir.trim().is_empty() { "dist" } else { d.output_dir.trim().clone() },
+        build_config: if d.build_config == "release" { "release" } else { "debug" },
+        icon_path: d.icon_path.trim().clone(),
+        codesign_identity: if d.codesign_identity.trim().is_empty() { "-" } else { d.codesign_identity.trim().clone() },
+        obs_service_name: d.obs_service_name.trim().clone(),
+        obs_environment: if d.obs_environment.trim().is_empty() { "dev" } else { d.obs_environment.trim().clone() },
+        obs_trace_ui: d.obs_trace_ui,
+        obs_trace_http: d.obs_trace_http,
+        obs_trace_db: d.obs_trace_db,
+    }
+    visual_blood_core.set_main_form(mut p, d.main_form.clone())
+}
+
+pub fn build_project_options_sheet(s: IdeState) -> blood_swift_kit.Node {
+    let d = s.project_options
+    let eff_name = if d.app_name.trim().is_empty() {
+        if s.project.name.is_empty() { "MyApp" } else { s.project.name.clone() }
+    } else {
+        d.app_name.trim().clone()
+    }
+    let slug = visual_blood_core.slugify_project(eff_name)
+    let eff_bid = if d.bundle_id.trim().is_empty() { "dev.visualblood.${slug}" } else { d.bundle_id.trim().clone() }
+    let cfg_idx = if d.build_config == "release" { 1 } else { 0 }
+
+    let form_ids: Vec<str> = []
+    let main_idx: i64 = 0
+    let fi: u64 = 0
+    while fi < s.project.forms.len() {
+        let fid = s.project.forms[fi].id.clone()
+        if fid == d.main_form {
+            main_idx = fi.to_i64()
+        }
+        form_ids.push(fid)
+        fi = fi + 1
+    }
+    if form_ids.is_empty() {
+        form_ids.push("Form1")
+    }
+
+    let rows: Vec<blood_swift_kit.Node> = [
+        blood_swift_kit.hstack(8.0, 0.0, [
+            blood_swift_kit.symbol("gearshape.2.fill"),
+            blood_swift_kit.vstack(2.0, 0.0, [
+                blood_swift_kit.heading("Project Options — ${s.project.name}"),
+                blood_swift_kit.caption("Configure macOS .app bundle metadata, Main Form, build config, and signing"),
+            ]),
+        ]),
+        blood_swift_kit.divider(),
+        blood_swift_kit.hstack(10.0, 0.0, [
+            blood_swift_kit.vstack(3.0, 0.0, [
+                blood_swift_kit.caption("App Name (.app bundle)"),
+                blood_swift_kit.text_field(eff_name, d.app_name, "po_app_name"),
+            ]),
+            blood_swift_kit.vstack(3.0, 0.0, [
+                blood_swift_kit.caption("Bundle Identifier"),
+                blood_swift_kit.text_field(eff_bid, d.bundle_id, "po_bundle_id"),
+            ]),
+        ]),
+        blood_swift_kit.hstack(10.0, 0.0, [
+            blood_swift_kit.vstack(3.0, 0.0, [
+                blood_swift_kit.caption("Version"),
+                blood_swift_kit.text_field("0.1.0", d.short_version, "po_version"),
+            ]),
+            blood_swift_kit.vstack(3.0, 0.0, [
+                blood_swift_kit.caption("Build"),
+                blood_swift_kit.text_field("1", d.build_number, "po_build_num"),
+            ]),
+            blood_swift_kit.vstack(3.0, 0.0, [
+                blood_swift_kit.caption("Min macOS"),
+                blood_swift_kit.text_field("15.0", d.min_macos, "po_min_macos"),
+            ]),
+        ]),
+        blood_swift_kit.hstack(10.0, 0.0, [
+            blood_swift_kit.vstack(3.0, 0.0, [
+                blood_swift_kit.caption("Main Form (Application.MainForm)"),
+                blood_swift_kit.picker("Main Form", form_ids, main_idx, "po_main_form"),
+            ]),
+            blood_swift_kit.vstack(3.0, 0.0, [
+                blood_swift_kit.caption("Build Configuration"),
+                blood_swift_kit.segmented("Config", ["Debug (--symbols)", "Release (--opt 2)"], cfg_idx, "po_config"),
+            ]),
+        ]),
+        blood_swift_kit.hstack(10.0, 0.0, [
+            blood_swift_kit.vstack(3.0, 0.0, [
+                blood_swift_kit.caption("Output Directory"),
+                blood_swift_kit.text_field("dist", d.output_dir, "po_output_dir"),
+            ]),
+            blood_swift_kit.vstack(3.0, 0.0, [
+                blood_swift_kit.caption("Codesign Identity"),
+                blood_swift_kit.text_field("- (ad-hoc)", d.codesign_identity, "po_codesign"),
+            ]),
+        ]),
+        blood_swift_kit.vstack(3.0, 0.0, [
+            blood_swift_kit.caption("App Icon (.icns, optional)"),
+            blood_swift_kit.hstack(8.0, 0.0, [
+                blood_swift_kit.text_field("Path to AppIcon.icns", d.icon_path, "po_icon_path"),
+                blood_swift_kit.button("Browse…", "po_browse_icon", ""),
+            ]),
+        ]),
+        blood_swift_kit.card("Output Bundle", "${d.output_dir}/${eff_name}.app  ·  ${eff_bid}  ·  v${d.short_version} (${d.build_number})", []),
+        blood_swift_kit.disclosure_group("Observability (OpenTelemetry & JSONL Auto-Instrumentation)", false, [
+            blood_swift_kit.hstack(10.0, 0.0, [
+                blood_swift_kit.vstack(3.0, 0.0, [
+                    blood_swift_kit.caption("Service Name"),
+                    blood_swift_kit.text_field(slug, d.obs_service_name, "po_obs_service"),
+                ]),
+                blood_swift_kit.vstack(3.0, 0.0, [
+                    blood_swift_kit.caption("Environment"),
+                    blood_swift_kit.segmented("Env", ["dev", "staging", "prod"], if d.obs_environment == "prod" { 2 } else if d.obs_environment == "staging" { 1 } else { 0 }, "po_obs_env"),
+                ]),
+            ]),
+            blood_swift_kit.hstack(12.0, 0.0, [
+                blood_swift_kit.toggle("Auto-Trace UI", d.obs_trace_ui, "po_obs_ui"),
+                blood_swift_kit.toggle("Auto-Trace HTTP", d.obs_trace_http, "po_obs_http"),
+                blood_swift_kit.toggle("Auto-Trace DB", d.obs_trace_db, "po_obs_db"),
+            ]),
+        ]),
+        blood_swift_kit.divider(),
+        blood_swift_kit.hstack(8.0, 0.0, [
+            blood_swift_kit.spacer(),
+            blood_swift_kit.button("Cancel", "sheet_dismiss", ""),
+            blood_swift_kit.primary_button("Save Options", "po_save", ""),
+        ]),
+    ]
+
+    blood_swift_kit.with_frame(
+        blood_swift_kit.vstack(10.0, 4.0, rows),
+        600.0,
+        520.0
+    )
+}
+
+pub struct NewProjectDraft {
+    pub name: str = "MyApp"
+    pub parent_dir: str = "/Users/dennisvriend/projects"
+    pub kind: str = "gui"
+    pub bundle_id: str = ""
+    pub description: str = "Native macOS & CLI app written in Blood"
+    pub include_mcp: bool = true
+    pub init_git: bool = true
+    pub error: str = ""
+}
+
+pub fn draft_to_spec(d: NewProjectDraft) -> visual_blood_core.NewProjectSpec {
+    visual_blood_core.NewProjectSpec {
+        name: d.name.clone(),
+        parent_dir: d.parent_dir.clone(),
+        kind: d.kind.clone(),
+        bundle_id: d.bundle_id.clone(),
+        description: d.description.clone(),
+        include_mcp: d.include_mcp,
+        init_git: d.init_git,
+    }
+}
+
+pub fn build_new_project_sheet(d: NewProjectDraft) -> blood_swift_kit.Node {
+    let slug = visual_blood_core.slugify_project(if d.name.trim().is_empty() { "MyApp" } else { d.name.clone() })
+    let pkg = visual_blood_core.pkg_prefix_of(slug)
+    let target_dir = visual_blood_core.join_project_dir(d.parent_dir, slug)
+    let bid = if d.bundle_id.trim().is_empty() { visual_blood_core.default_bundle_id(slug) } else { d.bundle_id.trim().clone() }
+    let type_idx = if d.kind == "cli" { 1 } else { 0 }
+    let summary = if d.kind == "cli" {
+        "${target_dir}\nMakefile pipeline · workspace.blood · app.vbf.json · pkg/core · apps/cli · scripts/"
+    } else {
+        "${target_dir}\nMakefile pipeline · workspace.blood · app.vbf.json (Form1) · pkg/core · apps/cli · apps/gui · macos/Info.plist · scripts/"
+    }
+
+    let rows: Vec<blood_swift_kit.Node> = [
+        blood_swift_kit.hstack(8.0, 0.0, [
+            blood_swift_kit.symbol("folder.badge.plus"),
+            blood_swift_kit.vstack(2.0, 0.0, [
+                blood_swift_kit.heading("New Visual Blood Project"),
+                blood_swift_kit.caption("Scaffold a pure-Blood 0.0.25 workspace with Makefile pipeline and app.vbf.json"),
+            ]),
+        ]),
+        blood_swift_kit.divider(),
+        blood_swift_kit.vstack(4.0, 0.0, [
+            blood_swift_kit.caption("Project Type"),
+            blood_swift_kit.segmented("Type", ["Native macOS GUI + CLI", "CLI Tool"], type_idx, "np_kind"),
+        ]),
+        blood_swift_kit.vstack(4.0, 0.0, [
+            blood_swift_kit.caption("Project Name"),
+            blood_swift_kit.text_field("e.g. PulseMonitor", d.name, "np_name"),
+            blood_swift_kit.hstack(6.0, 0.0, [
+                blood_swift_kit.badge("dir: ${slug}"),
+                blood_swift_kit.badge("pkg: ${pkg}"),
+                blood_swift_kit.badge(bid),
+            ]),
+        ]),
+        blood_swift_kit.vstack(4.0, 0.0, [
+            blood_swift_kit.caption("Location (Parent Folder)"),
+            blood_swift_kit.hstack(8.0, 0.0, [
+                blood_swift_kit.text_field("/Users/dennisvriend/projects", d.parent_dir, "np_dir"),
+                blood_swift_kit.button("Choose Folder…", "np_browse_dir", ""),
+            ]),
+        ]),
+        blood_swift_kit.hstack(16.0, 0.0, [
+            blood_swift_kit.checkbox("Include MCP Server", d.include_mcp, "np_mcp"),
+            blood_swift_kit.checkbox("Initialize Git Repository", d.init_git, "np_git"),
+        ]),
+        blood_swift_kit.card("Will Create", summary, []),
+    ]
+
+    if !d.error.is_empty() {
+        rows.push(blood_swift_kit.toast(d.error, "exclamationmark.triangle.fill", "error"))
+    }
+
+    rows.push(blood_swift_kit.divider())
+    rows.push(blood_swift_kit.hstack(8.0, 0.0, [
+        blood_swift_kit.spacer(),
+        blood_swift_kit.button("Cancel", "sheet_dismiss", ""),
+        blood_swift_kit.primary_button("Create Project", "np_create", ""),
+    ]))
+
+    blood_swift_kit.with_frame(
+        blood_swift_kit.vstack(10.0, 4.0, rows),
+        560.0,
+        440.0
+    )
+}
+
+pub fn build_active_dialog(s: IdeState) -> Option<blood_swift_kit.Node> {
+    match s.active_dialog {
+        .None => .None,
+        .NewProject => .Some(build_new_project_sheet(s.new_project)),
+        .ProjectOptions => .Some(build_project_options_sheet(s)),
+        .About => .Some(build_about_sheet()),
+    }
+}
+
+pub fn finalize_scaffold_on_disk(res: visual_blood_core.ScaffoldResult, init_git: bool) -> str needs { std.sys.Process } {
+    if !res.ok {
+        return res.error.clone()
+    }
+    let _ = run_step("/bin/chmod", ["+x", "scripts/dist.sh", "scripts/dist-verify.sh", "scripts/security-check.sh"], res.project_dir)
+    if init_git {
+        let _ = run_step("/usr/bin/git", ["init", "-q"], res.project_dir)
+    }
+    ""
+}

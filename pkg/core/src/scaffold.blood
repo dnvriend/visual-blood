@@ -1,0 +1,406 @@
+namespace visual_blood_core
+
+// Pure-Blood Project Scaffolder: generates a complete, build-ready Blood 0.0.25
+// CLI or native macOS GUI + CLI workspace (Makefile pipeline, workspace.blood,
+// app.vbf.json, pkg/core, apps/cli, optional apps/gui,
+// scripts/dist.sh, scripts/dist-verify.sh, scripts/security-check.sh, macos/Info.plist).
+
+@derive(std.Json, Eq)
+pub struct NewProjectSpec {
+    pub name: str = "MyApp"
+    pub parent_dir: str = ""
+    pub kind: str = "gui"
+    pub bundle_id: str = ""
+    pub description: str = "Native macOS & CLI app written in Blood"
+    pub include_mcp: bool = true
+    pub init_git: bool = true
+}
+
+@derive(std.Json, Eq)
+pub struct ScaffoldResult {
+    pub ok: bool = true
+    pub project_dir: str = ""
+    pub vbf_path: str = ""
+    pub slug: str = ""
+    pub pkg_prefix: str = ""
+    pub kind: str = "gui"
+    pub files_written: i64 = 0
+    pub error: str = ""
+}
+
+pub fn slugify_project(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len() + 4)
+    let bs = std.bytes.of_str(raw.trim())
+    let prev_dash = true
+    let i: u64 = 0
+    while i < bs.len() {
+        let b = bs[i]
+        let lower = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+        let is_alnum = (lower >= 97u8 && lower <= 122u8) || (lower >= 48u8 && lower <= 57u8)
+        if is_alnum {
+            out.push_byte(lower)
+            prev_dash = false
+        } else if !prev_dash {
+            out.push_byte(45u8)
+            prev_dash = true
+        }
+        i = i + 1
+    }
+    let s = try { out.to_str()? } catch { _ => "" }
+    while s.ends_with("-") && s.len() > 1 {
+        s = s[0..s.len() - 1].clone()
+    }
+    if s.is_empty() || s == "-" {
+        return "my-app"
+    }
+    s
+}
+
+pub fn pkg_prefix_of(slug: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(slug.len() + 4)
+    let bs = std.bytes.of_str(slug)
+    let i: u64 = 0
+    while i < bs.len() {
+        let b = bs[i]
+        let ok = (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8)
+        out.push_byte(if ok { b } else { 95u8 })
+        i = i + 1
+    }
+    let s = try { out.to_str()? } catch { _ => "my_app" }
+    if s.is_empty() {
+        return "my_app"
+    }
+    let first = std.bytes.of_str(s)[0]
+    if first >= 48u8 && first <= 57u8 {
+        return "app_${s}"
+    }
+    s
+}
+
+pub fn app_bundle_name_of(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len() + 4)
+    let bs = std.bytes.of_str(raw.trim())
+    let i: u64 = 0
+    while i < bs.len() {
+        let b = bs[i]
+        let ok = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8)
+        if ok {
+            out.push_byte(b)
+        }
+        i = i + 1
+    }
+    let s = try { out.to_str()? } catch { _ => "MyApp" }
+    if s.is_empty() { "MyApp" } else { s }
+}
+
+pub fn default_bundle_id(slug: str) -> str {
+    "dev.visualblood.${slug}"
+}
+
+pub fn join_project_dir(parent_dir: str, slug: str) -> str {
+    let p = parent_dir.trim()
+    while p.ends_with("/") && p.len() > 1 {
+        p = p[0..p.len() - 1].clone()
+    }
+    if p.is_empty() {
+        return slug.clone()
+    }
+    if p == "/" {
+        return "/${slug}"
+    }
+    "${p}/${slug}"
+}
+
+pub fn validate_new_project(spec: NewProjectSpec) -> str needs { std.sys.Fs } {
+    if spec.name.trim().is_empty() {
+        return "Project name is required."
+    }
+    if spec.parent_dir.trim().is_empty() {
+        return "Choose a parent folder for the project."
+    }
+    let slug = slugify_project(spec.name)
+    let target = join_project_dir(spec.parent_dir, slug)
+    let exists = try { std.sys.Fs.exists(target)? } catch { _ => false }
+    if exists {
+        return "Folder already exists: ${target}"
+    }
+    ""
+}
+
+fn write_scaffold_file(path: str, content: str, mut count: i64) -> str needs { std.sys.Fs } {
+    try {
+        std.sys.write_text(path, content)?
+        count = count + 1
+        ""
+    } catch {
+        err => "Failed writing ${path}: ${std.text.show(err)}",
+    }
+}
+
+fn emit_workspace(include_gui: bool) -> str {
+    if include_gui {
+        "Workspace {\n    toolchain: \"0.0.25\"\n    members: [\n        \"pkg/core\",\n        \"apps/cli\",\n        \"apps/gui\",\n    ]\n}\n"
+    } else {
+        "Workspace {\n    toolchain: \"0.0.25\"\n    members: [\n        \"pkg/core\",\n        \"apps/cli\",\n    ]\n}\n"
+    }
+}
+
+fn emit_makefile(app_name: str, slug: str, pkg: str, include_gui: bool) -> str {
+    let gui_flag = if include_gui { "yes" } else { "no" }
+    let out = "# ${app_name} — pure Blood 0.0.25 workspace (scaffolded by Visual Blood)\n"
+    out = "${out}export PATH := $$(HOME)/.blood/bin:$$(PATH):$$(HOME)/.local/bin\n\n"
+    out = "${out}APP_NAME    := ${app_name}\n"
+    out = "${out}CLI_BIN     := ${slug}\n"
+    out = "${out}PKG_PREFIX  := ${pkg}\n"
+    out = "${out}INCLUDE_GUI := ${gui_flag}\n"
+    out = "${out}BLOOD_VER   := 0.0.25\n\n"
+    out = "${out}.DEFAULT_GOAL := help\n\n"
+    out = "${out}.PHONY: help pipeline doctor lock check lint quality test build dist dist-verify security run-cli run-gui clean\n\n"
+    out = "${out}pipeline: doctor lock check lint quality test build dist dist-verify security\n\n"
+    out = "${out}help:\n\t@echo \"Targets: pipeline doctor lock check lint quality test build dist dist-verify security run-cli run-gui clean\"\n\n"
+    out = "${out}doctor:\n\t@command -v blood >/dev/null || { echo \"ERROR: blood not found\"; exit 1; }\n\t@blood --version\n\n"
+    out = "${out}lock:\n\t@if [ \"$$(INCLUDE_GUI)\" = \"yes\" ] && [ ! -f package.lock ]; then blood pkg lock; fi\n\n"
+    out = "${out}check:\n\tblood check --all-errors --format=compact\n\n"
+    out = "${out}lint:\n\tblood lint --dead\n\n"
+    out = "${out}quality:\n\t@if command -v bandage >/dev/null 2>&1; then bandage; else echo \"WARN: bandage not installed\"; fi\n\n"
+    out = "${out}test:\n\tblood test --guard\n\n"
+    out = "${out}build:\n\t@mkdir -p dist\n\tblood build $$(PKG_PREFIX)_cli.main --release --opt 2 --lto thin -o dist/$$(CLI_BIN)\n"
+    out = "${out}ifeq ($$(INCLUDE_GUI),yes)\n\tblood build $$(PKG_PREFIX)_gui.main --release --opt 2 --lto thin -o dist/$$(CLI_BIN)-gui\nendif\n\n"
+    out = "${out}dist: build\n\t./scripts/dist.sh \"$$(APP_NAME)\" \"$$(CLI_BIN)\" \"$$(INCLUDE_GUI)\"\n\n"
+    out = "${out}dist-verify:\n\t./scripts/dist-verify.sh \"$$(APP_NAME)\" \"$$(CLI_BIN)\" \"$$(INCLUDE_GUI)\"\n\n"
+    out = "${out}security:\n\t./scripts/security-check.sh\n\n"
+    out = "${out}run-cli:\n\tblood run $$(PKG_PREFIX)_cli.main -- --version\n\n"
+    out = "${out}run-gui: dist\nifeq ($$(INCLUDE_GUI),yes)\n\topen \"dist/$$(APP_NAME).app\"\nelse\n\t@echo \"GUI is disabled in this CLI project.\"\nendif\n\n"
+    out = "${out}clean:\n\trm -rf dist build target .blood\n"
+    out
+}
+
+fn emit_core_pkg(pkg: str) -> str {
+    "Package {\n    name: \"${pkg}_core\"\n    version: \"0.1.0\"\n    src: \"src\"\n    caps: []\n    test_caps: []\n    deps: []\n}\n"
+}
+
+fn emit_core_lib(pkg: str, app_name: str) -> str {
+    let out = "namespace ${pkg}_core\n\n"
+    out = "${out}pub const APP_NAME: str = \"${app_name}\"\n"
+    out = "${out}pub const APP_VERSION: str = \"0.1.0\"\n\n"
+    out = "${out}@derive(Copy, Eq)\n"
+    out = "${out}pub struct AppState {\n    pub count: i64 = 0\n}\n\n"
+    out = "${out}pub fn increment(s: AppState) -> AppState {\n    AppState { count: s.count + 1 }\n}\n\n"
+    out = "${out}pub fn version_line() -> str {\n    \"$${APP_NAME} $${APP_VERSION}\"\n}\n"
+    out
+}
+
+fn emit_core_tests(pkg: str) -> str {
+    "namespace ${pkg}_core\n\ntest \"increment advances count\" {\n    let s = AppState {}\n    let s2 = increment(s)\n    assert s2.count == 1\n    assert version_line().contains(\"0.1.0\")\n}\n"
+}
+
+fn emit_cli_pkg(pkg: str) -> str {
+    "Package {\n    name: \"${pkg}_cli\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"${pkg}_cli.main\"\n    caps: [.Stdio, .Env, .Fs]\n    test_caps: []\n    deps: [\n        Dep { name: \"${pkg}_core\", caps: [] }\n    ]\n}\n"
+}
+
+fn emit_cli_main(pkg: str, slug: str, include_mcp: bool) -> str {
+    let mcp_help = if include_mcp { " | mcp" } else { "" }
+    let mcp_branch = if include_mcp {
+        "        if raw.len() >= 1 && raw[0] == \"mcp\" {\n            run_mcp_stdio()\n            return 0\n        }\n"
+    } else {
+        ""
+    }
+    let out = "namespace ${pkg}_cli\n\n"
+    out = "${out}pub fn dispatch(args: [str]) -> str {\n"
+    out = "${out}    if args.len() == 0 {\n        return ${pkg}_core.version_line()\n    }\n"
+    out = "${out}    let cmd = args[0]\n"
+    out = "${out}    if cmd == \"--version\" || cmd == \"-V\" || cmd == \"version\" {\n        return ${pkg}_core.version_line()\n    }\n"
+    out = "${out}    if cmd == \"--help\" || cmd == \"-h\" || cmd == \"help\" {\n        return \"Usage: ${slug} [--version | --help${mcp_help}]\"\n    }\n"
+    out = "${out}    \"Unknown command: $${cmd}\"\n}\n\n"
+    out = "${out}pub fn main() -> u8 {\n    provide { std.sys.Host } {\n        let raw = std.os.args()\n"
+    out = "${out}${mcp_branch}"
+    out = "${out}        let out = dispatch(raw)\n        std.sys.Stdio.write_out(\"$${out}\\n\") ?? ()\n        0\n    }\n}\n"
+    out
+}
+
+fn emit_cli_mcp(pkg: str, slug: str) -> str {
+    let out = "namespace ${pkg}_cli\n\n"
+    out = "${out}@derive(std.Json)\nstruct RpcRequest {\n    pub jsonrpc: str = \"2.0\"\n    pub id: i64 = 0\n    pub method: str = \"\"\n}\n\n"
+    out = "${out}pub fn handle_mcp_line(line: str) -> str {\n"
+    out = "${out}    let trimmed = line.trim()\n    if trimmed.is_empty() { return \"\" }\n"
+    out = "${out}    let req = try { std.json.decode<RpcRequest>(trimmed)? } catch { std.json.Bad { .. } => return \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":0,\\\"error\\\":{\\\"code\\\":-32700,\\\"message\\\":\\\"Parse error\\\"}}\" }\n"
+    out = "${out}    if req.method == \"initialize\" {\n"
+    out = "${out}        return \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":$${req.id},\\\"result\\\":{\\\"protocolVersion\\\":\\\"2024-11-05\\\",\\\"capabilities\\\":{\\\"tools\\\":{}},\\\"serverInfo\\\":{\\\"name\\\":\\\"${slug}-mcp\\\",\\\"version\\\":\\\"0.1.0\\\"}}}\"\n"
+    out = "${out}    }\n"
+    out = "${out}    if req.method == \"tools/list\" {\n"
+    out = "${out}        return \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":$${req.id},\\\"result\\\":{\\\"tools\\\":[]}}\"\n"
+    out = "${out}    }\n"
+    out = "${out}    \"\"\n}\n\n"
+    out = "${out}pub fn run_mcp_stdio() needs { std.sys.Stdio } {\n"
+    out = "${out}    let buf = std.bytes.Bytes.new()\n    while true {\n        let n = try { std.sys.Stdio.read_in(mut buf)? } catch { std.sys.IoError { .. } => 0 }\n        if n == 0 { break }\n    }\n"
+    out = "${out}    let all = try { buf.to_str()? } catch { std.Malformed { .. } => \"\" }\n"
+    out = "${out}    for line in all.lines() {\n        let resp = handle_mcp_line(line)\n        if !resp.is_empty() { std.sys.Stdio.write_out(\"$${resp}\\n\") ?? () }\n    }\n}\n"
+    out
+}
+
+fn emit_cli_tests(pkg: str) -> str {
+    "namespace ${pkg}_cli\n\ntest \"cli version output\" {\n    let out = dispatch([\"--version\"])\n    assert out.contains(\"0.1.0\")\n}\n"
+}
+
+fn emit_gui_pkg(pkg: str) -> str {
+    "Package {\n    name: \"${pkg}_gui\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"${pkg}_gui.main\"\n    caps: [.Fs, .Clock, .Stdio, .Env]\n    test_caps: []\n    deps: [\n        Dep { name: \"${pkg}_core\", caps: [] }\n        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.9.14\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+}
+
+fn emit_gui_main(pkg: str, app_name: str) -> str {
+    let out = "namespace ${pkg}_gui\n\n"
+    out = "${out}pub fn build_window(state: ${pkg}_core.AppState) -> blood_swift_kit.Window {\n"
+    out = "${out}    blood_swift_kit.Window {\n"
+    out = "${out}        app_name: \"${app_name}\",\n"
+    out = "${out}        title: \"${app_name}\",\n"
+    out = "${out}        width: 720.0,\n"
+    out = "${out}        height: 460.0,\n"
+    out = "${out}        appearance: \"dark\",\n"
+    out = "${out}        root: blood_swift_kit.with_style(\n"
+    out = "${out}            blood_swift_kit.vstack(12.0, 20.0, [\n"
+    out = "${out}                blood_swift_kit.heading(\"${app_name}\"),\n"
+    out = "${out}                blood_swift_kit.badge(\"Count: $${state.count}\"),\n"
+    out = "${out}                blood_swift_kit.primary_button(\"Increment\", \"inc\", \"\"),\n"
+    out = "${out}            ]),\n"
+    out = "${out}            \"expand\"\n"
+    out = "${out}        ),\n"
+    out = "${out}    }\n}\n\n"
+    out = "${out}pub fn main() -> u8 {\n"
+    out = "${out}    provide { std.sys.Host, blood_swift_kit.Bridge } {\n"
+    out = "${out}        blood_swift_kit.prepare(\"${app_name}\", \".\")\n"
+    out = "${out}        let state = ${pkg}_core.AppState {}\n"
+    out = "${out}        blood_swift_kit.render(build_window(state))\n"
+    out = "${out}        loop {\n"
+    out = "${out}            match blood_swift_kit.next_event() {\n"
+    out = "${out}                .None => return 0,\n"
+    out = "${out}                .Some(e) => {\n"
+    out = "${out}                    if e.action == \"inc\" {\n"
+    out = "${out}                        state = ${pkg}_core.increment(state)\n"
+    out = "${out}                        blood_swift_kit.render(build_window(state))\n"
+    out = "${out}                    }\n"
+    out = "${out}                },\n"
+    out = "${out}            }\n"
+    out = "${out}        }\n"
+    out = "${out}    }\n}\n"
+    out
+}
+
+fn emit_gui_tests(pkg: str) -> str {
+    "namespace ${pkg}_gui\n\ntest \"gui window builds cleanly\" {\n    let w = build_window(${pkg}_core.AppState { count: 3 })\n    assert w.appearance == \"dark\"\n    assert std.json.encode(w).contains(\"Count: 3\")\n}\n"
+}
+
+fn emit_info_plist(app_name: str, slug: str, bundle_id: str) -> str {
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>CFBundleExecutable</key><string>${slug}</string>\n  <key>CFBundleIdentifier</key><string>${bundle_id}</string>\n  <key>CFBundleName</key><string>${app_name}</string>\n  <key>CFBundlePackageType</key><string>APPL</string>\n  <key>CFBundleShortVersionString</key><string>0.1.0</string>\n  <key>NSHighResolutionCapable</key><true/>\n</dict>\n</plist>\n"
+}
+
+fn emit_dist_sh() -> str {
+    "#!/usr/bin/env bash\nset -euo pipefail\nAPP_NAME=\"$${1:?APP_NAME required}\"\nCLI_BIN=\"$${2:?CLI_BIN required}\"\nINCLUDE_GUI=\"$${3:-no}\"\nROOT=\"$$(cd \"$$(dirname \"$$0\")/..\" && pwd)\"\ncd \"$$ROOT\"\nstrip \"dist/$${CLI_BIN}\"\ncodesign --force --sign - \"dist/$${CLI_BIN}\"\ncodesign --verify --strict \"dist/$${CLI_BIN}\"\nif [[ \"$$INCLUDE_GUI\" == \"yes\" ]]; then\n  STAGE=\"dist/.$${APP_NAME}.app.staging\"\n  rm -rf \"$$STAGE\" \"dist/$${APP_NAME}.app\"\n  mkdir -p \"$$STAGE/Contents/MacOS\" \"$$STAGE/Contents/Resources\"\n  cp \"dist/$${CLI_BIN}-gui\" \"$$STAGE/Contents/MacOS/$${CLI_BIN}\"\n  strip \"$$STAGE/Contents/MacOS/$${CLI_BIN}\"\n  cp \"macos/Info.plist\" \"$$STAGE/Contents/Info.plist\"\n  plutil -lint \"$$STAGE/Contents/Info.plist\" >/dev/null\n  codesign --force --sign - \"$$STAGE/Contents/MacOS/$${CLI_BIN}\"\n  codesign --force --sign - \"$$STAGE\"\n  codesign --verify --strict \"$$STAGE\"\n  mv \"$$STAGE\" \"dist/$${APP_NAME}.app\"\nfi\n"
+}
+
+fn emit_dist_verify_sh() -> str {
+    "#!/usr/bin/env bash\nset -euo pipefail\nAPP_NAME=\"$${1:?APP_NAME required}\"\nCLI_BIN=\"$${2:?CLI_BIN required}\"\nINCLUDE_GUI=\"$${3:-no}\"\nROOT=\"$$(cd \"$$(dirname \"$$0\")/..\" && pwd)\"\ncd \"$$ROOT\"\ncodesign --verify --strict \"dist/$${CLI_BIN}\"\nenv -i PATH=/usr/bin:/bin \"./dist/$${CLI_BIN}\" --version\nif [[ \"$$INCLUDE_GUI\" == \"yes\" ]]; then\n  codesign --verify --strict \"dist/$${APP_NAME}.app\"\nfi\n"
+}
+
+fn emit_security_check_sh() -> str {
+    "#!/usr/bin/env bash\nset -euo pipefail\nROOT=\"$$(cd \"$$(dirname \"$$0\")/..\" && pwd)\"\ncd \"$$ROOT\"\nBAD=\"$$(grep -rnE '\\bstd\\.Unsafe\\b|\\bunsafe\\s*\\{' pkg apps 2>/dev/null | grep -v '/ffi/' || true)\"\nif [[ -n \"$$BAD\" ]]; then echo \"FAIL: unsafe outside ffi/\" >&2; exit 1; fi\nNATIVE=\"$$(find pkg apps -type f \\( -name '*.swift' -o -name '*.m' -o -name '*.mm' \\) 2>/dev/null || true)\"\nif [[ -n \"$$NATIVE\" ]]; then echo \"FAIL: Swift/Obj-C found in pkg/ or apps/\" >&2; exit 1; fi\necho \"OK: security check clean\"\n"
+}
+
+/// Scaffold a complete Blood 0.0.25 CLI or GUI+CLI project directory with Makefile pipeline and app.vbf.json.
+pub fn scaffold_project(spec: NewProjectSpec) -> ScaffoldResult needs { std.sys.Fs } {
+    let validation = validate_new_project(spec)
+    if !validation.is_empty() {
+        return ScaffoldResult { ok: false, error: validation }
+    }
+    let slug = slugify_project(spec.name)
+    let pkg = pkg_prefix_of(slug)
+    let app_name = app_bundle_name_of(spec.name)
+    let include_gui = spec.kind != "cli"
+    let bundle_id = if spec.bundle_id.trim().is_empty() { default_bundle_id(slug) } else { spec.bundle_id.trim().clone() }
+    let root = join_project_dir(spec.parent_dir, slug)
+    let vbf_path = "${root}/app.vbf.json"
+
+    try {
+        std.sys.Fs.make_dir_all("${root}/pkg/core/src")?
+        std.sys.Fs.make_dir_all("${root}/apps/cli/src")?
+        std.sys.Fs.make_dir_all("${root}/scripts")?
+        if include_gui {
+            std.sys.Fs.make_dir_all("${root}/apps/gui/src")?
+            std.sys.Fs.make_dir_all("${root}/macos")?
+        }
+    } catch {
+        err => return ScaffoldResult { ok: false, project_dir: root, error: "mkdir failed: ${std.text.show(err)}" },
+    }
+
+    let proj = if include_gui {
+        let starter = default_starter_project()
+        starter.name = spec.name.trim().clone()
+        starter
+    } else {
+        Project {
+            name: spec.name.trim().clone(),
+            version: "0.1.0",
+            active_form: "",
+            forms: [],
+        }
+    }
+
+    let count: i64 = 0
+    let e = write_scaffold_file("${root}/workspace.blood", emit_workspace(include_gui), mut count)
+    if !e.is_empty() { return ScaffoldResult { ok: false, project_dir: root, error: e } }
+    e = write_scaffold_file("${root}/Makefile", emit_makefile(app_name, slug, pkg, include_gui), mut count)
+    if !e.is_empty() { return ScaffoldResult { ok: false, project_dir: root, error: e } }
+    e = write_scaffold_file(vbf_path, project_to_json(proj), mut count)
+    if !e.is_empty() { return ScaffoldResult { ok: false, project_dir: root, error: e } }
+    e = write_scaffold_file("${root}/pkg/core/package.blood", emit_core_pkg(pkg), mut count)
+    if !e.is_empty() { return ScaffoldResult { ok: false, project_dir: root, error: e } }
+    e = write_scaffold_file("${root}/pkg/core/src/lib.blood", emit_core_lib(pkg, app_name), mut count)
+    if !e.is_empty() { return ScaffoldResult { ok: false, project_dir: root, error: e } }
+    e = write_scaffold_file("${root}/pkg/core/src/lib_tests.blood", emit_core_tests(pkg), mut count)
+    if !e.is_empty() { return ScaffoldResult { ok: false, project_dir: root, error: e } }
+    e = write_scaffold_file("${root}/apps/cli/package.blood", emit_cli_pkg(pkg), mut count)
+    if !e.is_empty() { return ScaffoldResult { ok: false, project_dir: root, error: e } }
+    e = write_scaffold_file("${root}/apps/cli/src/main.blood", emit_cli_main(pkg, slug, spec.include_mcp), mut count)
+    if !e.is_empty() { return ScaffoldResult { ok: false, project_dir: root, error: e } }
+    e = write_scaffold_file("${root}/apps/cli/src/main_tests.blood", emit_cli_tests(pkg), mut count)
+    if !e.is_empty() { return ScaffoldResult { ok: false, project_dir: root, error: e } }
+    if spec.include_mcp {
+        e = write_scaffold_file("${root}/apps/cli/src/mcp.blood", emit_cli_mcp(pkg, slug), mut count)
+        if !e.is_empty() { return ScaffoldResult { ok: false, project_dir: root, error: e } }
+    }
+    if include_gui {
+        e = write_scaffold_file("${root}/apps/gui/package.blood", emit_gui_pkg(pkg), mut count)
+        if !e.is_empty() { return ScaffoldResult { ok: false, project_dir: root, error: e } }
+        e = write_scaffold_file("${root}/apps/gui/src/main.blood", emit_gui_main(pkg, app_name), mut count)
+        if !e.is_empty() { return ScaffoldResult { ok: false, project_dir: root, error: e } }
+        e = write_scaffold_file("${root}/apps/gui/src/main_tests.blood", emit_gui_tests(pkg), mut count)
+        if !e.is_empty() { return ScaffoldResult { ok: false, project_dir: root, error: e } }
+        e = write_scaffold_file("${root}/macos/Info.plist", emit_info_plist(app_name, slug, bundle_id), mut count)
+        if !e.is_empty() { return ScaffoldResult { ok: false, project_dir: root, error: e } }
+    }
+    e = write_scaffold_file("${root}/scripts/dist.sh", emit_dist_sh(), mut count)
+    if !e.is_empty() { return ScaffoldResult { ok: false, project_dir: root, error: e } }
+    e = write_scaffold_file("${root}/scripts/dist-verify.sh", emit_dist_verify_sh(), mut count)
+    if !e.is_empty() { return ScaffoldResult { ok: false, project_dir: root, error: e } }
+    e = write_scaffold_file("${root}/scripts/security-check.sh", emit_security_check_sh(), mut count)
+    if !e.is_empty() { return ScaffoldResult { ok: false, project_dir: root, error: e } }
+    e = write_scaffold_file("${root}/.gitignore", "dist/\nbuild/\ntarget/\n.blood/\n.DS_Store\n", mut count)
+    if !e.is_empty() { return ScaffoldResult { ok: false, project_dir: root, error: e } }
+    e = write_scaffold_file("${root}/.gitleaks.toml", "[extend]\nuseDefault = true\n", mut count)
+    if !e.is_empty() { return ScaffoldResult { ok: false, project_dir: root, error: e } }
+    e = write_scaffold_file("${root}/.mcp.json", "{\n  \"mcpServers\": {\n    \"blood\": { \"command\": \"blood-mcp\", \"args\": [] }\n  }\n}\n", mut count)
+    if !e.is_empty() { return ScaffoldResult { ok: false, project_dir: root, error: e } }
+    let kind_label = if include_gui { "Native macOS GUI + CLI" } else { "CLI" }
+    let readme = "# ${spec.name}\n\n${spec.description}\n\n- **Type:** ${kind_label} (Blood 0.0.25)\n- **Pipeline:** `make pipeline`\n- **Visual Blood Project:** `app.vbf.json`\n"
+    e = write_scaffold_file("${root}/README.md", readme, mut count)
+    if !e.is_empty() { return ScaffoldResult { ok: false, project_dir: root, error: e } }
+
+    ScaffoldResult {
+        ok: true,
+        project_dir: root,
+        vbf_path: vbf_path,
+        slug: slug,
+        pkg_prefix: pkg,
+        kind: if include_gui { "gui" } else { "cli" },
+        files_written: count,
+        error: "",
+    }
+}

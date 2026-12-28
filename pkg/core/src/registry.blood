@@ -1,0 +1,1223 @@
+namespace visual_blood_core
+
+// Extensible ComponentPackage Registry for Non-Visual Components (Phase 0 Core, Phase 1 Business/Boekhouden, Phase 2 Enterprise/Cloud/AI).
+// Single source of truth for:
+//   - Blood package dependency metadata (source, exact caps, auto-dep opt-in)
+//   - Default NonVisual IR properties (target, query, path, methods, auth, transport, port, sink)
+//   - Inspector UI mode & Code Editor autocomplete helper symbols
+// Zero-overhead opt-in: rad_build / rad_server only add Dep entries and runtime helpers for
+// components actually placed on a form in the project.
+
+@derive(Eq, std.Json)
+pub struct ComponentPackage {
+    pub kind: str
+    pub phase: i64 = 0
+    pub category: str = "Data"
+    pub label: str = ""
+    pub description: str = ""
+    pub dep_name: str = ""
+    pub extra_deps: Vec<str> = []
+    pub dep_source: str = ".Blood"
+    pub auto_dep: bool = false
+    pub required_caps: Vec<str> = []
+    pub default_target: str = ""
+    pub default_query: str = ""
+    pub default_path: str = ""
+    pub default_methods: str = "GET"
+    pub default_auth: str = "public"
+    pub default_transport: str = "stdio"
+    pub default_port: i64 = 0
+    pub default_sink: str = "file"
+    pub inspector_mode: str = ""
+    pub helpers: Vec<str> = []
+}
+
+pub fn component_registry() -> Vec<ComponentPackage> {
+    let reg: Vec<ComponentPackage> = []
+
+    // --- Phase 0: Core Data, Web/MCP, Auth, Observability ---
+    reg.push(ComponentPackage {
+        kind: "TSqliteConnection",
+        phase: 0,
+        category: "Data",
+        label: "SQLite 3",
+        description: "SQLite 3 connection (pkg/bsqlite + pkg/sql/sqlite · target = path to .db)",
+        dep_name: "bsqlite",
+        dep_source: ".Blood",
+        auto_dep: false,
+        required_caps: [".Fs", ".Process"],
+        default_target: "app.db",
+        helpers: ["sqlite_query_table", "sqlite_exec"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TPostgresConnection",
+        phase: 2,
+        category: "Data",
+        label: "PostgreSQL",
+        description: "PostgreSQL wire v3 connection (pkg/pg + pkg/sql/pg · port 5432, TLS 1.3)",
+        dep_name: "pg",
+        dep_source: ".Blood",
+        auto_dep: false,
+        required_caps: [".Clock", ".Fs", ".Net", ".Random"],
+        default_target: "postgres://postgres@127.0.0.1:5432/appdb",
+        default_query: "pool=8;sslmode=prefer",
+        default_transport: "plain",
+        default_port: 5432,
+        inspector_mode: "db_tls",
+        helpers: ["pg_query_table", "pg_exec"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TMysqlConnection",
+        phase: 2,
+        category: "Data",
+        label: "MariaDB / MySQL",
+        description: "MariaDB / MySQL connection (blood-mysql + pkg/sql · port 3306)",
+        dep_name: "blood_mysql",
+        dep_source: ".Path(\"/Users/dennisvriend/projects/blood-study/blood-mysql\")",
+        auto_dep: false,
+        required_caps: [".Net", ".Process"],
+        default_target: "mysql://root@127.0.0.1:3306/appdb",
+        default_query: "pool=8;charset=utf8mb4",
+        default_transport: "plain",
+        default_port: 3306,
+        inspector_mode: "db_tls",
+        helpers: ["mysql_query_table", "mysql_exec"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TMongoConnection",
+        phase: 2,
+        category: "Data",
+        label: "MongoDB",
+        description: "Pure-Blood MongoDB OP_MSG + BSON client (blood-mongo · port 27017, SCRAM-SHA-256, bindable to TDataGrid)",
+        dep_name: "mongo",
+        dep_source: ".Path(\"/Users/dennisvriend/projects/blood-study/blood-mongo/mongo\")",
+        auto_dep: false,
+        required_caps: [".Clock", ".Fs", ".Net", ".Random"],
+        default_target: "mongodb://127.0.0.1:27017/appdb",
+        default_query: "collection=items;filter={}",
+        default_transport: "plain",
+        default_port: 27017,
+        inspector_mode: "db_tls",
+        helpers: ["mongo_find_table", "mongo_insert_doc", "mongo_delete_doc"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TRedisConnection",
+        phase: 2,
+        category: "Data",
+        label: "Redis / Valkey",
+        description: "Redis / Valkey RESP2/RESP3 client + in-memory cache (pkg/redis + pkg/cache · port 6379)",
+        dep_name: "cache",
+        dep_source: ".Blood",
+        auto_dep: true,
+        required_caps: [],
+        default_target: "redis://127.0.0.1:6379/0",
+        default_query: "db=0;prefix=app:",
+        default_transport: "redis",
+        default_port: 6379,
+        inspector_mode: "redis_tls",
+        helpers: ["redis_cmd", "redis_get", "redis_set", "redis_del", "redis_publish"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TKvStore",
+        phase: 2,
+        category: "Data",
+        label: "Embedded KV",
+        description: "Embedded LSM key/value store (pkg/kv · WAL + SSTables, bindable to TDataGrid)",
+        dep_name: "kv",
+        dep_source: ".Blood",
+        auto_dep: true,
+        required_caps: [".Fs"],
+        default_target: "data/kv",
+        default_query: "sync=wal",
+        helpers: ["kv_put", "kv_get", "kv_delete", "kv_list_table"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TParquetStore",
+        phase: 2,
+        category: "Data",
+        label: "Parquet / Arrow",
+        description: "Columnar analytics store (pkg/parquet + pkg/arrow · bindable to TDataGrid/TChart)",
+        dep_name: "parquet",
+        dep_source: ".Blood",
+        auto_dep: true,
+        required_caps: [".Fs"],
+        default_target: "data/events.parquet",
+        default_query: "columns=*",
+        helpers: ["parquet_read_table"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TRestConnection",
+        phase: 2,
+        category: "Data",
+        label: "REST Connection",
+        description: "JSON REST webservice connection (base URL, auth, default headers & scripted vars for TRestQuery)",
+        dep_name: "",
+        auto_dep: false,
+        required_caps: [".Process"],
+        default_target: "https://jsonplaceholder.typicode.com",
+        default_query: "timeout_ms=15000;header.Accept=application/json",
+        default_auth: "public",
+        inspector_mode: "rest_connection",
+        helpers: ["rest_conn_set_var", "rest_conn_get_var", "rest_request_ex"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TRestQuery",
+        phase: 2,
+        category: "Data",
+        label: "REST Query",
+        description: "Parameterized JSON REST dataset query (target = TRestConnection, path = /users/:id/posts, root/fields/master/master_fields)",
+        dep_name: "",
+        auto_dep: false,
+        required_caps: [".Process"],
+        default_target: "rest_api",
+        default_path: "/users",
+        default_methods: "GET",
+        default_query: "root=;fields=id,name,email;auto_open=true",
+        inspector_mode: "rest_query",
+        helpers: ["rest_json_to_table", "rest_expand_template", "rest_query_table", "rest_set_var"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TQuery",
+        phase: 0,
+        category: "Data",
+        label: "SQL Query",
+        description: "SQL query bound to SQLite, PostgreSQL, or MariaDB/MySQL (target = conn id, query = SQL)",
+        dep_name: "",
+        auto_dep: false,
+        required_caps: [],
+    })
+    reg.push(ComponentPackage {
+        kind: "TDataSource",
+        phase: 0,
+        category: "Data",
+        label: "Data Source",
+        description: "Reactive binding bridge between TQuery or TRestQuery and TDataGrid/TFilterBar/child queries",
+        dep_name: "",
+        auto_dep: false,
+        required_caps: [],
+    })
+    reg.push(ComponentPackage {
+        kind: "TMainMenu",
+        phase: 0,
+        category: "macOS",
+        label: "Main Menu",
+        description: "Native macOS menu bar items (target = Menu Title, query = Item1 | Item2)",
+        dep_name: "",
+        auto_dep: false,
+        required_caps: [],
+    })
+    reg.push(ComponentPackage {
+        kind: "TMcpServer",
+        phase: 0,
+        category: "Web/MCP",
+        label: "MCP Server",
+        description: "Embedded agent-first MCP control plane (stdio or http + port)",
+        dep_name: "mcp",
+        dep_source: ".Blood",
+        auto_dep: false,
+        required_caps: [".Stdio"],
+        default_transport: "stdio",
+        default_port: 8765,
+        inspector_mode: "mcp",
+    })
+    reg.push(ComponentPackage {
+        kind: "THttpServer",
+        phase: 2,
+        category: "Web/MCP",
+        label: "HTTP Server",
+        description: "JSON REST HTTP server (pkg/http · host, port, CORS, /openapi.json, /health)",
+        dep_name: "http",
+        dep_source: ".Blood",
+        auto_dep: false,
+        required_caps: [".Clock", ".Fs", ".Net", ".Process", ".Random", ".Scheduler"],
+        default_target: "127.0.0.1",
+        default_query: "cors=true;openapi=true",
+        default_port: 8080,
+        inspector_mode: "http_server",
+        helpers: ["handle_http_request", "rest_table_to_json"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TRestEndpoint",
+        phase: 0,
+        category: "Web/MCP",
+        label: "REST Endpoint",
+        description: "JSON REST route bound to TDataSource, TQuery, or TUserStore (GET/POST/PUT/DELETE)",
+        dep_name: "",
+        auto_dep: false,
+        required_caps: [],
+        default_path: "/api/items",
+        default_methods: "CRUD",
+        default_auth: "public",
+        inspector_mode: "rest_endpoint",
+    })
+    reg.push(ComponentPackage {
+        kind: "TRestClient",
+        phase: 0,
+        category: "Web/MCP",
+        label: "REST Client",
+        description: "HTTP/JSON client with Bearer auth that binds remote REST APIs to GUI TDataGrid",
+        dep_name: "",
+        auto_dep: false,
+        required_caps: [".Process"],
+        default_target: "http://127.0.0.1:8080",
+        default_path: "/api/items",
+        default_auth: "bearer",
+        inspector_mode: "rest_client",
+        helpers: ["rest_request"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TUserStore",
+        phase: 0,
+        category: "Auth",
+        label: "User Store",
+        description: "SQLite-backed users & sessions store with salted hashes, roles, and TDataGrid binding",
+        dep_name: "",
+        auto_dep: false,
+        required_caps: [".Process"],
+        default_query: "admin | user",
+        helpers: ["user_store_init", "user_create", "user_verify_login", "user_verify_token", "user_list_table"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TAuthMiddleware",
+        phase: 0,
+        category: "Auth",
+        label: "Auth Middleware",
+        description: "Mounts /auth/login, /auth/register, /auth/me, /auth/logout and enforces Bearer/Role guards",
+        dep_name: "",
+        auto_dep: false,
+        required_caps: [".Process"],
+        default_query: "86400",
+    })
+    reg.push(ComponentPackage {
+        kind: "TLogger",
+        phase: 0,
+        category: "Observability",
+        label: "JSONL Logger",
+        description: "Loki-ready structured JSONL logger (file / stdout / stderr / otlp) & bindable to TDataGrid",
+        dep_name: "",
+        auto_dep: false,
+        required_caps: [".Fs", ".Clock", ".Stdio"],
+        default_target: "logs/app.jsonl",
+        default_query: "format=jsonl",
+        default_sink: "file+stdout",
+        inspector_mode: "logger",
+        helpers: ["log_debug", "log_info", "log_warn", "log_error"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TOtelExporter",
+        phase: 2,
+        category: "Observability",
+        label: "OTel Exporter",
+        description: "OpenTelemetry OTLP exporter (pkg/otel + maple-blood · /v1/logs, /v1/metrics, /v1/traces + GET /metrics)",
+        dep_name: "otel",
+        dep_source: ".Blood",
+        auto_dep: false,
+        required_caps: [".Clock", ".Env", ".Random"],
+        default_target: "http://127.0.0.1:4318",
+        default_query: "logs=true;metrics=true;traces=true",
+        default_transport: "http/json",
+        default_port: 4318,
+        inspector_mode: "otel",
+        helpers: ["metric_inc", "obs_start_span", "obs_render_prometheus_metrics"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TScheduler",
+        phase: 2,
+        category: "EnterpriseAI",
+        label: "Scheduler",
+        description: "Cron & budget-guarded task scheduler (pkg/schedule · target = cron expr, query = job command)",
+        dep_name: "schedule",
+        dep_source: ".Blood",
+        auto_dep: true,
+        required_caps: [".Clock"],
+        default_target: "*/15 * * * *",
+        default_query: "budget_ms=5000;retry=3",
+        default_transport: "cron",
+        inspector_mode: "scheduler",
+        helpers: ["schedule_parse_cron", "schedule_is_due", "schedule_next_run_desc", "schedule_run_guarded"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TSwarmBus",
+        phase: 0,
+        category: "EnterpriseAI",
+        label: "Swarm Bus",
+        description: "Multi-agent swarm coordinator & message bus",
+        dep_name: "",
+        auto_dep: false,
+        required_caps: [],
+    })
+
+    // --- Phase 1: Business & Boekhouden-Ready Components ---
+    reg.push(ComponentPackage {
+        kind: "TPdfDocument",
+        phase: 1,
+        category: "Business",
+        label: "PDF Document",
+        description: "Turn HTML/CSS into A4 PDFs with zero browser (blood-pdf + pkg/pdf · Balans & Jaarrekening export)",
+        dep_name: "pdf",
+        dep_source: ".Blood",
+        auto_dep: true,
+        required_caps: [".Fs"],
+        default_target: "export/report.pdf",
+        default_query: "page=A4;margin=18mm;orientation=portrait",
+        default_transport: "a4",
+        inspector_mode: "pdf",
+        helpers: ["pdf_write_html", "pdf_write_table_report", "pdf_page_count"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TCsvStore",
+        phase: 1,
+        category: "Business",
+        label: "CSV Store",
+        description: "Typed UTF-8 CSV import/export directly from/to TDataGrid (pkg/csv · comma or semicolon)",
+        dep_name: "csv",
+        dep_source: ".Blood",
+        auto_dep: true,
+        required_caps: [".Fs"],
+        default_target: "data/export.csv",
+        default_query: "delimiter=,;header=true;encoding=utf-8",
+        default_transport: "comma",
+        inspector_mode: "csv",
+        helpers: ["csv_read_table", "csv_write_table", "csv_escape_field"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TXmlParser",
+        phase: 1,
+        category: "Business",
+        label: "XML Parser",
+        description: "Pure-Blood XML parsing & camt.053 bank statement import (pkg/xml · bindable to TDataGrid)",
+        dep_name: "xml",
+        dep_source: ".Blood",
+        auto_dep: true,
+        required_caps: [".Fs"],
+        default_target: "imports/camt053.xml",
+        default_query: "root=Ntry;fields=Amt,BookgDt,NtryRef,Ustrd",
+        default_transport: "camt053",
+        inspector_mode: "xml",
+        helpers: ["xml_extract_tag", "xml_extract_all_tags", "xml_parse_camt053_table"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TDecimal",
+        phase: 1,
+        category: "Business",
+        label: "Decimal Math",
+        description: "Exact fixed-point currency math with zero float rounding (pkg/decimal · 1.250,00 EUR)",
+        dep_name: "decimal",
+        dep_source: ".Blood",
+        auto_dep: true,
+        required_caps: [],
+        default_target: "EUR",
+        default_query: "scale=2;rounding=half_even;locale=nl-NL",
+        default_transport: "nl-NL",
+        inspector_mode: "decimal",
+        helpers: ["dec_parse_cents", "dec_add", "dec_sub", "dec_mul_bps", "dec_vat_21", "dec_format_eur", "dec_format_us"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TBloodDB",
+        phase: 1,
+        category: "Data",
+        label: "BloodDB",
+        description: "Embedded versioned/branchable DB with 4.5 KiB snapshots & time-travel queries (BloodDB)",
+        dep_name: "blooddb",
+        dep_source: ".Path(\"/Users/dennisvriend/projects/blood-study/BloodDB\")",
+        auto_dep: false,
+        required_caps: [".Fs", ".Clock"],
+        default_target: "data/ledger.bdb",
+        default_query: "branch=main;snapshot_budget_kb=8",
+        default_transport: "main",
+        inspector_mode: "blooddb",
+        helpers: ["blooddb_put", "blooddb_get", "blooddb_snapshot", "blooddb_branch", "blooddb_list_table"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TFileWatcher",
+        phase: 1,
+        category: "Business",
+        label: "File Watcher",
+        description: "Watch folders/files and detect changes for auto-import workflows (pkg/watch)",
+        dep_name: "watch",
+        dep_source: ".Blood",
+        auto_dep: false,
+        required_caps: [".Clock", ".Env", ".Fs"],
+        default_target: "inbox/",
+        default_query: "glob=*.xml;interval_ms=1000",
+        default_transport: "recursive",
+        inspector_mode: "watch",
+        helpers: ["watch_scan_dir", "watch_diff_entries"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TArchive",
+        phase: 1,
+        category: "Business",
+        label: "Archive Bundle",
+        description: "Zip/tar backup & restore bundles (pkg/zip + pkg/tar + bld · camt.053 .zip + JSONL backups)",
+        dep_name: "zip",
+        extra_deps: ["tar"],
+        dep_source: ".Blood",
+        auto_dep: true,
+        required_caps: [".Fs", ".Process"],
+        default_target: "backups/boekhouden.zip",
+        default_query: "format=zip;compress=deflate",
+        default_transport: "zip",
+        inspector_mode: "archive",
+        helpers: ["archive_pack", "archive_unpack", "archive_list_entries"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TPrinter",
+        phase: 1,
+        category: "Business",
+        label: "Printer",
+        description: "Print text, forms, tables & PDFs directly to macOS CUPS printers (lp / lpstat)",
+        dep_name: "",
+        dep_source: ".Blood",
+        auto_dep: false,
+        required_caps: [".Fs", ".Process"],
+        default_target: "default",
+        default_query: "copies=1;media=A4;orientation=portrait",
+        default_transport: "A4",
+        inspector_mode: "printer",
+        helpers: ["printer_list", "printer_default", "printer_print_text", "printer_print_file", "printer_print_table", "printer_print_form"],
+    })
+
+    // --- Phase 2: Enterprise, Cloud & AI Components ---
+    reg.push(ComponentPackage {
+        kind: "TDataFrame",
+        phase: 2,
+        category: "Data",
+        label: "DataFrame",
+        description: "Polars-style CSV/Parquet analytics & aggregations feeding TDataGrid / TChart (platelet)",
+        dep_name: "platelet",
+        dep_source: ".Path(\"/Users/dennisvriend/projects/blood-study/platelet\")",
+        auto_dep: false,
+        required_caps: [".Fs"],
+        default_target: "data/ledger.csv",
+        default_query: "group_by=category;agg=sum:amount",
+        default_transport: "csv",
+        inspector_mode: "dataframe",
+        helpers: ["df_load_csv", "df_filter_eq", "df_group_sum", "df_to_chart_points"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TMailer",
+        phase: 2,
+        category: "EnterpriseAI",
+        label: "Mailer",
+        description: "Send HTML/text emails via SMTP or 11 cloud providers (blood-mail · Resend, SES, Postmark, SMTP)",
+        dep_name: "blood_mail",
+        dep_source: ".Path(\"/Users/dennisvriend/projects/blood-study/blood-mail\")",
+        auto_dep: false,
+        required_caps: [".Net", ".Env", ".Process"],
+        default_target: "smtp://127.0.0.1:587",
+        default_query: "from=noreply@example.com;tls=starttls",
+        default_transport: "smtp",
+        default_port: 587,
+        inspector_mode: "mailer",
+        helpers: ["mailer_send", "mailer_build_mime"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TAuthProvider",
+        phase: 2,
+        category: "Auth",
+        label: "Auth Provider",
+        description: "Sign-in, sessions, 2FA/TOTP, passkeys, orgs & API keys (blood-oath + blood-authkit)",
+        dep_name: "blood_oath",
+        dep_source: ".Path(\"/Users/dennisvriend/projects/blood-study/blood-oath\")",
+        auto_dep: false,
+        required_caps: [".Fs", ".Clock", ".Random"],
+        default_target: "auth.db",
+        default_query: "totp=true;passkeys=true;orgs=true",
+        default_auth: "totp+api_key",
+        default_transport: "local",
+        inspector_mode: "auth_provider",
+        helpers: ["auth_issue_api_key", "auth_verify_api_key", "auth_totp_code", "auth_verify_totp"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TAwsService",
+        phase: 2,
+        category: "AWS",
+        label: "AWS Service",
+        description: "Universal AWS SDK v1.5.0 client (S3, DynamoDB, SQS, SNS, Lambda+Extensions+OTel, Bedrock, EventBridge, CloudFront Signed URLs/Cookies, ElastiCache/MemoryDB IAM, IAM/STS)",
+        dep_name: "blood_aws",
+        dep_source: ".Path(\"/Users/dennisvriend/projects/blood-study/blood-aws/aws\")",
+        auto_dep: false,
+        required_caps: [".Net", ".Env", ".Process"],
+        default_target: "s3://my-bucket/prefix",
+        default_query: "region=eu-central-1;profile=default",
+        default_transport: "s3",
+        inspector_mode: "aws",
+        helpers: ["aws_s3_put", "aws_s3_get", "aws_s3_list_table", "aws_dynamodb_scan_table", "aws_dynamodb_put", "aws_sqs_send", "aws_sns_publish", "aws_lambda_invoke", "aws_lambda_extension_next", "aws_lambda_otel_init", "aws_eventbridge_put", "aws_bedrock_invoke", "aws_cloudfront_sign_url", "aws_cloudfront_sign_cookie", "aws_elasticache_iam_token", "aws_sts_identity", "aws_cli_json"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TAwsS3",
+        phase: 2,
+        category: "AWS",
+        label: "AWS S3",
+        description: "Pure-Blood Amazon S3 client (blood-aws/aws + aws.s3 · SigV4, S3Redirect, profiles, list buckets, browse folders, get/put/delete)",
+        dep_name: "aws.s3",
+        dep_source: ".Git { url: \"https://github.com/guizmaii-opensource/blood-aws.git\", tag: \"v1.5.0\", path: \"aws/s3\" }",
+        extra_deps: ["Dep { name: \"aws\", source: .Git { url: \"https://github.com/guizmaii-opensource/blood-aws.git\", tag: \"v1.5.0\", path: \"aws\" }, caps: [.Clock, .Env, .Random] }"],
+        auto_dep: true,
+        required_caps: [".Clock", ".Env", ".Random"],
+        default_target: "s3://my-bucket/",
+        default_query: "region=eu-central-1;prefix=",
+        default_transport: "s3",
+        helpers: ["aws_list_profiles", "aws_profile_region", "aws_s3_list_buckets_table", "aws_s3_browse_table", "aws_s3_download", "aws_s3_upload", "aws_s3_delete", "aws_s3_put", "aws_s3_get", "aws_s3_list_table"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TAwsDynamoDB",
+        phase: 2,
+        category: "AWS",
+        label: "AWS DynamoDB",
+        description: "Amazon DynamoDB NoSQL table client (blood-aws/aws/dynamodb · scan/put/get, bindable to TDataGrid)",
+        dep_name: "aws_dynamodb",
+        dep_source: ".Path(\"/Users/dennisvriend/projects/blood-study/blood-aws/aws/dynamodb\")",
+        auto_dep: false,
+        required_caps: [".Net", ".Env", ".Process"],
+        default_target: "my-table",
+        default_query: "region=eu-central-1;limit=100",
+        default_transport: "dynamodb",
+        helpers: ["aws_dynamodb_scan_table", "aws_dynamodb_put"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TAwsSqs",
+        phase: 2,
+        category: "AWS",
+        label: "AWS SQS",
+        description: "Amazon SQS message queue client (blood-aws/aws/sqs · send & receive messages)",
+        dep_name: "aws_sqs",
+        dep_source: ".Path(\"/Users/dennisvriend/projects/blood-study/blood-aws/aws/sqs\")",
+        auto_dep: false,
+        required_caps: [".Net", ".Env", ".Process"],
+        default_target: "https://sqs.eu-central-1.amazonaws.com/123456789012/my-queue",
+        default_query: "region=eu-central-1",
+        default_transport: "sqs",
+        helpers: ["aws_sqs_send"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TAwsSns",
+        phase: 2,
+        category: "AWS",
+        label: "AWS SNS",
+        description: "Amazon SNS pub/sub notifications client (blood-aws/aws/sns · publish alerts & events)",
+        dep_name: "aws_sns",
+        dep_source: ".Path(\"/Users/dennisvriend/projects/blood-study/blood-aws/aws/sns\")",
+        auto_dep: false,
+        required_caps: [".Net", ".Env", ".Process"],
+        default_target: "arn:aws:sns:eu-central-1:123456789012:my-topic",
+        default_query: "region=eu-central-1",
+        default_transport: "sns",
+        helpers: ["aws_sns_publish"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TAwsLambda",
+        phase: 2,
+        category: "AWS",
+        label: "AWS Lambda",
+        description: "AWS Lambda v1.5.0 invocation, Blood Lambda Extensions, typed events (SQS/SNS/S3/DDB/EB/ALB/API-GW) & baws add otel",
+        dep_name: "aws_lambda",
+        dep_source: ".Path(\"/Users/dennisvriend/projects/blood-study/blood-aws/aws/lambda\")",
+        auto_dep: false,
+        required_caps: [".Net", ".Env", ".Process"],
+        default_target: "my-function",
+        default_query: "region=eu-central-1;invocation=RequestResponse;otel=true",
+        default_transport: "lambda",
+        helpers: ["aws_lambda_invoke", "aws_lambda_extension_next", "aws_lambda_otel_init"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TAwsEventBridge",
+        phase: 2,
+        category: "AWS",
+        label: "AWS EventBridge",
+        description: "Amazon EventBridge & Scheduler client (blood-aws/aws/eventbridgev2 + scheduler)",
+        dep_name: "aws_eventbridge",
+        dep_source: ".Path(\"/Users/dennisvriend/projects/blood-study/blood-aws/aws/eventbridgev2\")",
+        auto_dep: false,
+        required_caps: [".Net", ".Env", ".Process"],
+        default_target: "default",
+        default_query: "source=visual.blood;detail_type=AppEvent",
+        default_transport: "eventbridge",
+        helpers: ["aws_eventbridge_put"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TAwsBedrock",
+        phase: 2,
+        category: "AWS",
+        label: "AWS Bedrock",
+        description: "Amazon Bedrock foundation model runtime client (blood-aws/aws/bedrockruntime)",
+        dep_name: "aws_bedrock",
+        dep_source: ".Path(\"/Users/dennisvriend/projects/blood-study/blood-aws/aws/bedrockruntime\")",
+        auto_dep: false,
+        required_caps: [".Net", ".Env", ".Fs", ".Process"],
+        default_target: "anthropic.claude-3-5-sonnet-20241022-v2:0",
+        default_query: "region=eu-central-1;max_tokens=1024",
+        default_transport: "bedrock",
+        helpers: ["aws_bedrock_invoke"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TAwsIamSts",
+        phase: 2,
+        category: "AWS",
+        label: "AWS IAM / STS",
+        description: "AWS IAM, STS AssumeRole & EC2 inventory client (blood-aws/aws/iam + sts + ec2)",
+        dep_name: "aws_sts",
+        dep_source: ".Path(\"/Users/dennisvriend/projects/blood-study/blood-aws/aws/sts\")",
+        auto_dep: false,
+        required_caps: [".Net", ".Env", ".Process"],
+        default_target: "default",
+        default_query: "region=eu-central-1",
+        default_transport: "sts",
+        helpers: ["aws_sts_identity", "aws_cli_json"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TAwsCloudFront",
+        phase: 3,
+        category: "AWS",
+        label: "AWS CloudFront",
+        description: "CloudFront signed URLs, signed cookies & cache invalidation (blood-aws 1.5.0)",
+        dep_name: "aws_cloudfront",
+        dep_source: ".Path(\"/Users/dennisvriend/projects/blood-study/blood-aws/aws/cloudfront\")",
+        auto_dep: false,
+        required_caps: [".Net", ".Env", ".Fs", ".Process"],
+        default_target: "https://d111111abcdef8.cloudfront.net/private/report.pdf",
+        default_query: "key_pair_id=K2JCJMDEHXQW5F;ttl_s=3600",
+        default_transport: "signed_url",
+        inspector_mode: "cloudfront",
+        helpers: ["aws_cloudfront_sign_url", "aws_cloudfront_sign_cookie", "aws_cloudfront_invalidate"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TAwsElastiCache",
+        phase: 3,
+        category: "AWS",
+        label: "AWS ElastiCache",
+        description: "ElastiCache & MemoryDB IAM auth token generator for Valkey/Redis TLS (blood-aws 1.5.0)",
+        dep_name: "aws_elasticache",
+        dep_source: ".Path(\"/Users/dennisvriend/projects/blood-study/blood-aws/aws/elasticache\")",
+        auto_dep: false,
+        required_caps: [".Net", ".Env", ".Process"],
+        default_target: "my-cluster.abcdef.ng.0001.euc1.cache.amazonaws.com",
+        default_query: "region=eu-central-1;user=app-iam;ttl_s=900",
+        default_transport: "elasticache",
+        default_port: 6379,
+        inspector_mode: "elasticache",
+        helpers: ["aws_elasticache_iam_token", "aws_memorydb_iam_token"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TLlmClient",
+        phase: 2,
+        category: "EnterpriseAI",
+        label: "LLM Client",
+        description: "Cloud LLM (OpenAI/Anthropic/Bedrock/Gemini) or local GGUF inference (blood-open-responses + llama.blood)",
+        dep_name: "blood_open_responses",
+        dep_source: ".Path(\"/Users/dennisvriend/projects/blood-study/blood-open-responses\")",
+        auto_dep: false,
+        required_caps: [".Net", ".Env", ".Process"],
+        default_target: "https://api.openai.com/v1/responses",
+        default_query: "model=gpt-4o-mini;temperature=0.2;max_tokens=1024",
+        default_transport: "openai",
+        inspector_mode: "llm",
+        helpers: ["llm_complete", "llm_chat_json", "llm_local_gguf"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TWebScraper",
+        phase: 2,
+        category: "Web/MCP",
+        label: "Web Scraper",
+        description: "Web extraction to clean Markdown, JSON & links (firecrawl-blood · bindable to TMarkdown/TDataGrid)",
+        dep_name: "firecrawl_blood",
+        dep_source: ".Path(\"/Users/dennisvriend/projects/blood-study/firecrawl-blood\")",
+        auto_dep: false,
+        required_caps: [".Net", ".Process"],
+        default_target: "https://example.com",
+        default_query: "format=markdown;only_main_content=true",
+        default_transport: "markdown",
+        inspector_mode: "scraper",
+        helpers: ["scrape_url_html", "scrape_html_to_text", "scrape_extract_links"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TBrowserBot",
+        phase: 2,
+        category: "Web/MCP",
+        label: "Browser Bot",
+        description: "Headless Chrome/CDP browser automation — navigate, click, extract, screenshot (thirtyfour-blood)",
+        dep_name: "thirtyfour_blood",
+        dep_source: ".Path(\"/Users/dennisvriend/projects/blood-study/thirtyfour-blood\")",
+        auto_dep: false,
+        required_caps: [".Net", ".Process"],
+        default_target: "http://127.0.0.1:9222",
+        default_query: "headless=true;viewport=1280x800",
+        default_transport: "cdp",
+        default_port: 9222,
+        inspector_mode: "browser",
+        helpers: ["browser_cdp_targets", "browser_dump_dom", "browser_screenshot"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TVoiceRecorder",
+        phase: 2,
+        category: "EnterpriseAI",
+        label: "Voice Recorder",
+        description: "Local audio recording + searchable transcription (Vein · bindable to TDataGrid/TMemo)",
+        dep_name: "vein",
+        dep_source: ".Path(\"/Users/dennisvriend/projects/blood-study/Vein\")",
+        auto_dep: false,
+        required_caps: [".Fs", ".Process"],
+        default_target: "recordings/",
+        default_query: "sample_rate=16000;lang=nl;model=base",
+        default_transport: "wav",
+        inspector_mode: "voice",
+        helpers: ["voice_record_clip", "voice_transcribe_file", "voice_search_transcripts"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TGrpcClient",
+        phase: 2,
+        category: "Web/MCP",
+        label: "gRPC Client",
+        description: "Pure-Blood HTTP/2 gRPC unary client with TLS (pkg/grpc · port 50051)",
+        dep_name: "grpc",
+        dep_source: ".Blood",
+        auto_dep: false,
+        required_caps: [".Clock", ".Fs", ".Net", ".Process", ".Random", ".Scheduler"],
+        default_target: "127.0.0.1:50051",
+        default_query: "service=app.v1.Service;method=Health",
+        default_path: "/app.v1.Service/Health",
+        default_transport: "tls",
+        default_port: 50051,
+        inspector_mode: "grpc",
+        helpers: ["grpc_call_unary", "grpc_health_check"],
+    })
+
+    // --- Phase 3: Workflows, Messaging/Realtime, Search/Vector/OLAP, Business Docs & Implicit-TLS SMTP ---
+    reg.push(ComponentPackage {
+        kind: "TJobQueue",
+        phase: 3,
+        category: "EnterpriseAI",
+        label: "Job Queue",
+        description: "SQLite-backed background job server with queues, retries, schedules & durable workflows (systole)",
+        dep_name: "systole",
+        dep_source: ".Path(\"/Users/dennisvriend/projects/blood-study/systole\")",
+        auto_dep: false,
+        required_caps: [".Fs", ".Net", ".Process"],
+        default_target: "http://127.0.0.1:8090",
+        default_query: "queue=default;max_retries=3;db=jobs.db",
+        default_transport: "sqlite",
+        default_port: 8090,
+        inspector_mode: "job_queue",
+        helpers: ["job_enqueue", "job_status", "job_list_table"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TWorkflowGraph",
+        phase: 3,
+        category: "EnterpriseAI",
+        label: "Workflow Graph",
+        description: "Crash-resilient typed workflow graph runtime with checkpoints (bloodgraph · LangGraph-style)",
+        dep_name: "bloodgraph",
+        dep_source: ".Git(\"https://github.com/oieduardorabelo/bloodgraph\")",
+        auto_dep: false,
+        required_caps: [".Fs", ".Clock"],
+        default_target: "data/workflow.db",
+        default_query: "graph=main;checkpoint=sqlite",
+        default_transport: "sqlite",
+        inspector_mode: "workflow",
+        helpers: ["workflow_run_node", "workflow_save_checkpoint", "workflow_load_checkpoint"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TAgentRunner",
+        phase: 3,
+        category: "EnterpriseAI",
+        label: "Agent Runner",
+        description: "Resumable AI agent engine with typed tools, human approval gates & SQLite recovery (dracula)",
+        dep_name: "dracula",
+        dep_source: ".Git(\"https://github.com/danieljvdm/dracula\")",
+        auto_dep: false,
+        required_caps: [".Fs", ".Clock"],
+        default_target: "data/agent_sessions.db",
+        default_query: "approval=required;max_steps=12",
+        default_transport: "approval",
+        inspector_mode: "agent_runner",
+        helpers: ["agent_start_session", "agent_request_approval", "agent_resume_session"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TSmtpMailer",
+        phase: 3,
+        category: "EnterpriseAI",
+        label: "SMTP TLS Mailer",
+        description: "Implicit-TLS SMTP mailer on port 465 with cert verification, RFC 2047 headers & in-memory outbox (jamesward/blood-smtp)",
+        dep_name: "smtp",
+        dep_source: ".Git(\"https://github.com/jamesward/blood-smtp\")",
+        auto_dep: false,
+        required_caps: [".Net", ".Env", ".Process"],
+        default_target: "smtp.gmail.com",
+        default_query: "from=noreply@example.com;outbox_cap=1000;timeout_ms=20000",
+        default_transport: "smtps",
+        default_port: 465,
+        inspector_mode: "smtp_tls",
+        helpers: ["smtp_tls_send", "smtp_is_address", "smtp_outbox_enqueue"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TNatsBroker",
+        phase: 3,
+        category: "Web/MCP",
+        label: "NATS Broker",
+        description: "Core NATS pub/sub messaging broker & client (nats-blood · port 4222)",
+        dep_name: "nats_blood",
+        dep_source: ".Git(\"https://github.com/pnocera/nats-blood\")",
+        auto_dep: false,
+        required_caps: [".Net", ".Process"],
+        default_target: "nats://127.0.0.1:4222",
+        default_query: "subject=app.events;queue=workers",
+        default_transport: "plain",
+        default_port: 4222,
+        inspector_mode: "nats",
+        helpers: ["nats_publish", "nats_request"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TMqttClient",
+        phase: 3,
+        category: "Web/MCP",
+        label: "MQTT Client",
+        description: "MQTT pub/sub broker client for IoT, home automation & telemetry (mqtt.blood · port 1883/8883)",
+        dep_name: "mqtt_blood",
+        dep_source: ".Git(\"https://github.com/infinitytmbots/mqtt.blood\")",
+        auto_dep: false,
+        required_caps: [".Net", ".Process"],
+        default_target: "mqtt://127.0.0.1:1883",
+        default_query: "topic=sensors/#;qos=1",
+        default_transport: "plain",
+        default_port: 1883,
+        inspector_mode: "mqtt",
+        helpers: ["mqtt_publish", "mqtt_subscribe_once"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TRabbitMqClient",
+        phase: 3,
+        category: "Web/MCP",
+        label: "RabbitMQ / AMQP",
+        description: "AMQP / RabbitMQ message queue client (amqp.blood · port 5672/5671)",
+        dep_name: "amqp_blood",
+        dep_source: ".Git(\"https://github.com/infinitytmbots/amqp.blood\")",
+        auto_dep: false,
+        required_caps: [".Net", ".Process"],
+        default_target: "amqp://guest:guest@127.0.0.1:5672/",
+        default_query: "exchange=app.events;routing_key=default",
+        default_transport: "plain",
+        default_port: 5672,
+        inspector_mode: "amqp",
+        helpers: ["amqp_publish", "amqp_declare_queue"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TGraphQlServer",
+        phase: 3,
+        category: "Web/MCP",
+        label: "GraphQL",
+        description: "Native GraphQL server & typed client with effect-based resolvers (graphql-blood + bloodgql)",
+        dep_name: "graphql_blood",
+        dep_source: ".Git(\"https://github.com/bl42/graphql-blood\")",
+        auto_dep: false,
+        required_caps: [".Net", ".Process"],
+        default_target: "http://127.0.0.1:8080/graphql",
+        default_query: "query { health }",
+        default_path: "/graphql",
+        default_transport: "http",
+        default_port: 8080,
+        inspector_mode: "graphql",
+        helpers: ["graphql_execute", "graphql_query_http"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TSignalRHub",
+        phase: 3,
+        category: "Web/MCP",
+        label: "SignalR Hub",
+        description: "Pure-Blood SignalR realtime hub & client for bidirectional push (BSignalR)",
+        dep_name: "bsignalr",
+        dep_source: ".Git(\"https://github.com/six-tech/BSignalR\")",
+        auto_dep: false,
+        required_caps: [".Net", ".Process"],
+        default_target: "http://127.0.0.1:8080/hubs/app",
+        default_query: "hub=app;keepalive_s=15",
+        default_path: "/hubs/app",
+        default_transport: "websocket",
+        default_port: 8080,
+        inspector_mode: "signalr",
+        helpers: ["signalr_broadcast", "signalr_negotiate"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TVectorIndex",
+        phase: 3,
+        category: "Data",
+        label: "Vector Index",
+        description: "SIMD-accelerated HNSW approximate nearest neighbor index for local RAG & semantic search (hnsw)",
+        dep_name: "hnsw",
+        dep_source: ".Git(\"https://github.com/superintelligenceco/hnsw\")",
+        auto_dep: false,
+        required_caps: [".Fs"],
+        default_target: "data/vectors.hnsw",
+        default_query: "dim=768;metric=cosine;k=10",
+        default_transport: "cosine",
+        inspector_mode: "vector_index",
+        helpers: ["vector_upsert", "vector_search_table", "vector_cosine_sim"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TSearchEngine",
+        phase: 3,
+        category: "Data",
+        label: "Search Engine",
+        description: "Meilisearch-compatible full-text, vector & hybrid search engine (sic · bindable to TDataGrid)",
+        dep_name: "sic",
+        dep_source: ".Git(\"https://github.com/sickerine/sic\")",
+        auto_dep: false,
+        required_caps: [".Net", ".Process"],
+        default_target: "http://127.0.0.1:7700",
+        default_query: "index=items;mode=hybrid;limit=25",
+        default_transport: "hybrid",
+        default_port: 7700,
+        inspector_mode: "search_engine",
+        helpers: ["search_index_doc", "search_query_table"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TClickHouseConnection",
+        phase: 3,
+        category: "Data",
+        label: "ClickHouse",
+        description: "Native ClickHouse OLAP client (slaughterhouse · port 8123/9000, bindable to TDataGrid)",
+        dep_name: "slaughterhouse",
+        dep_source: ".Git(\"https://github.com/oorestisime/slaughterhouse\")",
+        auto_dep: false,
+        required_caps: [".Net", ".Process"],
+        default_target: "http://127.0.0.1:8123",
+        default_query: "SELECT 1 FORMAT TabSeparatedWithNames",
+        default_transport: "http",
+        default_port: 8123,
+        inspector_mode: "clickhouse",
+        helpers: ["clickhouse_query_table", "clickhouse_exec"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TOlapEngine",
+        phase: 3,
+        category: "Data",
+        label: "OLAP Engine",
+        description: "Embedded vectorized columnar SQL OLAP over Parquet/Iceberg (duckblood + iceblood · bindable to TDataGrid/TChart)",
+        dep_name: "duckblood",
+        dep_source: ".Git(\"https://github.com/adonm/duckblood\")",
+        auto_dep: false,
+        required_caps: [".Fs", ".Process"],
+        default_target: "data/warehouse.parquet",
+        default_query: "SELECT * FROM parquet_scan LIMIT 100",
+        default_transport: "parquet",
+        inspector_mode: "olap",
+        helpers: ["olap_query_table", "olap_aggregate_chart"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TGeoSpatial",
+        phase: 3,
+        category: "Data",
+        label: "GeoSpatial",
+        description: "Pure-Blood (caps: []) GeoJSON, WKB/WKT, R-Tree, PROJ & H3 geospatial engine (blood-geo)",
+        dep_name: "blood_geo",
+        dep_source: ".Git(\"https://github.com/adonm/blood-geo\")",
+        auto_dep: false,
+        required_caps: [".Fs"],
+        default_target: "data/places.geojson",
+        default_query: "crs=EPSG:4326;radius_km=10",
+        default_transport: "geojson",
+        inspector_mode: "geospatial",
+        helpers: ["geo_haversine_km", "geo_bbox_contains", "geo_load_features_table"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TOfficeDocument",
+        phase: 3,
+        category: "Business",
+        label: "Office Document",
+        description: "Native DOCX, XLSX & PPTX document and spreadsheet engine (Blood-Office · bindable to TDataGrid)",
+        dep_name: "blood_office",
+        dep_source: ".Path(\"/Users/dennisvriend/projects/blood-study/Blood-Office\")",
+        auto_dep: false,
+        required_caps: [".Fs"],
+        default_target: "docs/report.xlsx",
+        default_query: "sheet=Sheet1;format=xlsx",
+        default_transport: "xlsx",
+        inspector_mode: "office_doc",
+        helpers: ["office_read_sheet_table", "office_write_sheet_tsv", "office_write_docx_xml"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TTemplateEngine",
+        phase: 3,
+        category: "Business",
+        label: "Template Engine",
+        description: "Jinja2-compatible template engine for HTML invoices, PDFs & emails (btmpl)",
+        dep_name: "btmpl",
+        dep_source: ".Git(\"https://github.com/Markgatcha/btmpl\")",
+        auto_dep: false,
+        required_caps: [".Fs"],
+        default_target: "templates/invoice.html",
+        default_query: "autoescape=true",
+        default_transport: "html",
+        inspector_mode: "template",
+        helpers: ["tmpl_render", "tmpl_render_file"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TScriptSandbox",
+        phase: 3,
+        category: "Business",
+        label: "Script Sandbox",
+        description: "Zero-capability sandboxed Python-subset evaluator for formulas & scoring rules (blood-pyeval)",
+        dep_name: "blood_pyeval",
+        dep_source: ".Git(\"https://github.com/NusretOzates/blood-pyeval\")",
+        auto_dep: false,
+        required_caps: [],
+        default_target: "amount * 1.21",
+        default_query: "timeout_ms=50;caps=none",
+        default_transport: "expr",
+        inspector_mode: "script_sandbox",
+        helpers: ["sandbox_eval_expr", "sandbox_eval_rule"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TRssFeed",
+        phase: 3,
+        category: "Business",
+        label: "RSS / HTML Feed",
+        description: "RSS/Atom feed & broken-HTML/XML parser (blood-feed + bsoup · bindable to TDataGrid)",
+        dep_name: "blood_feed",
+        dep_source: ".Git(\"https://github.com/jamesward/blood-feed\")",
+        auto_dep: false,
+        required_caps: [".Net", ".Process"],
+        default_target: "https://hnrss.org/frontpage",
+        default_query: "format=rss;limit=25",
+        default_transport: "rss",
+        inspector_mode: "rss_feed",
+        helpers: ["rss_fetch_table", "rss_parse_xml_table"],
+    })
+    reg.push(ComponentPackage {
+        kind: "TSecretScanner",
+        phase: 3,
+        category: "Observability",
+        label: "Secret Scanner",
+        description: "Zero-exfiltration, zero-echo secret sniffer (scent-of-blood · reports only line/kind/col, bindable to TDataGrid)",
+        dep_name: "scent_of_blood",
+        dep_source: ".Git(\"https://github.com/blood-grimoire/scent-of-blood\")",
+        auto_dep: false,
+        required_caps: [".Stdio", ".Fs"],
+        default_target: "src/",
+        default_query: "detectors=all;zero_echo=true",
+        default_transport: "strict",
+        inspector_mode: "secret_scanner",
+        helpers: ["secret_scan_text", "secret_scan_file_table", "secret_is_clean"],
+    })
+
+    reg
+}
+
+pub fn registry_find(kind: str) -> Option<ComponentPackage> {
+    let reg = component_registry()
+    for item in reg {
+        if item.kind == kind {
+            return .Some(item.clone())
+        }
+    }
+    .None
+}
+
+pub fn registry_for_phase(phase: i64) -> Vec<ComponentPackage> {
+    let out: Vec<ComponentPackage> = []
+    for item in component_registry() {
+        if item.phase == phase {
+            out.push(item.clone())
+        }
+    }
+    out
+}
+
+/// Return the deduplicated list of registered ComponentPackages actually used by `p`.
+pub fn project_used_packages(p: Project) -> Vec<ComponentPackage> {
+    let out: Vec<ComponentPackage> = []
+    let seen: Vec<str> = []
+    for f in p.forms {
+        for nv in f.non_visuals {
+            let dup = false
+            for s in seen { if s == nv.kind { dup = true } }
+            if dup { continue }
+            match registry_find(nv.kind) {
+                .Some(pkg) => {
+                    seen.push(nv.kind.clone())
+                    out.push(pkg)
+                },
+                .None => (),
+            }
+        }
+    }
+    out
+}
+
+fn push_unique_str(mut list: Vec<str>, item: str) {
+    if item.is_empty() { return }
+    for existing in list {
+        if existing == item { return }
+    }
+    list.push(item.clone())
+}
+
+/// Compute the minimal capability ceiling required by `base_caps` plus all auto-dep components used in `p`.
+pub fn project_required_caps(p: Project, base_caps: Vec<str>) -> Vec<str> {
+    let caps: Vec<str> = []
+    for c in base_caps {
+        push_unique_str(mut caps, c)
+    }
+    for pkg in project_used_packages(p) {
+        if pkg.auto_dep {
+            for rc in pkg.required_caps {
+                push_unique_str(mut caps, rc)
+            }
+        }
+    }
+    caps
+}
+
+/// Format the `caps: [...]` array for `package.blood`.
+pub fn emit_package_blood_caps(p: Project, base_caps: Vec<str>) -> str {
+    let caps = project_required_caps(p, base_caps)
+    let out = "["
+    let i: u64 = 0
+    while i < caps.len() {
+        if i > 0 { out = "${out}, " }
+        out = "${out}${caps[i]}"
+        i = i + 1
+    }
+    "${out}]"
+}
+
+fn format_caps_list(caps: Vec<str>) -> str {
+    let out = "["
+    let i: u64 = 0
+    while i < caps.len() {
+        if i > 0 { out = "${out}, " }
+        out = "${out}${caps[i]}"
+        i = i + 1
+    }
+    "${out}]"
+}
+
+/// Emit `Dep { ... }` entries for `package.blood` ONLY for verified built-in `.Blood` packages
+/// whose components are actually placed on a form in `p`. Zero components -> empty string!
+pub fn emit_package_blood_deps(p: Project) -> str {
+    let out = ""
+    let emitted: Vec<str> = []
+    for pkg in project_used_packages(p) {
+        if !pkg.auto_dep || pkg.dep_name.is_empty() { continue }
+        let dup = false
+        for e in emitted { if e == pkg.dep_name { dup = true } }
+        if !dup {
+            emitted.push(pkg.dep_name.clone())
+            let caps_str = format_caps_list(pkg.required_caps.clone())
+            out = "${out}        Dep { name: \"${pkg.dep_name}\", source: ${pkg.dep_source}, caps: ${caps_str} }\n"
+        }
+        for ex in pkg.extra_deps {
+            let ex_dup = false
+            for e in emitted { if e == ex { ex_dup = true } }
+            if !ex_dup {
+                emitted.push(ex.clone())
+                if ex.starts_with("Dep {") {
+                    out = "${out}        ${ex}\n"
+                } else {
+                    out = "${out}        Dep { name: \"${ex}\", source: .Blood, caps: [] }\n"
+                }
+            }
+        }
+    }
+    out
+}

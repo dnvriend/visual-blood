@@ -1,0 +1,329 @@
+namespace visual_blood_gui
+
+// Pure-Blood Binary Split-Tree Docking Engine (Blood / VS Code / Blender model).
+// Zero overlap, 100% proportional fill on any screen size, drag-and-snap to Left/Right/Top/Bottom/Center-Tab,
+// and automatic JSON persistence in .vb-config.json.
+
+@derive(std.Json, Eq)
+pub struct DockNode {
+    pub kind: str = "leaf"
+    pub id: str = "leaf_center"
+    pub axis: str = "h"
+    pub ratio: i64 = 500
+    pub tabs: Vec<str> = []
+    pub active: str = ""
+    pub show_add: bool = false
+    pub children: Vec<DockNode> = []
+}
+
+pub fn default_dock_tree(forms: Vec<visual_blood_core.Form>, active_form_id: str) -> DockNode {
+    let center_tabs: Vec<str> = ["welcome"]
+    let active_tab = "welcome"
+    for f in forms {
+        let tid = "form:${f.id}"
+        center_tabs.push(tid.clone())
+        if f.id == active_form_id || active_tab == "welcome" {
+            active_tab = tid
+        }
+    }
+    DockNode {
+        kind: "split",
+        id: "split_root",
+        axis: "h",
+        ratio: 185,
+        children: [
+            DockNode {
+                kind: "split",
+                id: "split_left",
+                axis: "v",
+                ratio: 420,
+                children: [
+                    DockNode { kind: "leaf", id: "leaf_structure", tabs: ["structure"], active: "structure" },
+                    DockNode { kind: "leaf", id: "leaf_inspector", tabs: ["inspector"], active: "inspector" },
+                ],
+            },
+            DockNode {
+                kind: "split",
+                id: "split_mid",
+                axis: "h",
+                ratio: 755,
+                children: [
+                    DockNode {
+                        kind: "leaf",
+                        id: "leaf_center",
+                        tabs: center_tabs,
+                        active: active_tab,
+                        show_add: true,
+                    },
+                    DockNode {
+                        kind: "split",
+                        id: "split_right",
+                        axis: "v",
+                        ratio: 450,
+                        children: [
+                            DockNode { kind: "leaf", id: "leaf_project", tabs: ["project"], active: "project" },
+                            DockNode { kind: "leaf", id: "leaf_palette", tabs: ["palette"], active: "palette" },
+                        ],
+                    },
+                ],
+            },
+        ],
+    }
+}
+
+pub fn dock_contains(node: DockNode, pane_id: str) -> bool {
+    if node.kind == "leaf" {
+        for t in node.tabs {
+            if t == pane_id { return true }
+        }
+        return false
+    }
+    for ch in node.children {
+        if dock_contains(ch, pane_id) { return true }
+    }
+    false
+}
+
+pub fn dock_resize(node: DockNode, split_id: str, ratio_pm: i64) -> DockNode {
+    let clamped = if ratio_pm < 120 { 120 } else if ratio_pm > 880 { 880 } else { ratio_pm }
+    let out = node.clone()
+    if out.kind == "split" && out.id == split_id {
+        out.ratio = clamped
+        return out
+    }
+    let next_children: Vec<DockNode> = []
+    for ch in out.children {
+        next_children.push(dock_resize(ch, split_id, clamped))
+    }
+    out.children = next_children
+    out
+}
+
+pub fn dock_select(node: DockNode, leaf_id: str, pane_id: str) -> DockNode {
+    let out = node.clone()
+    if out.kind == "leaf" && out.id == leaf_id {
+        out.active = pane_id.clone()
+        return out
+    }
+    let next_children: Vec<DockNode> = []
+    for ch in out.children {
+        next_children.push(dock_select(ch, leaf_id, pane_id))
+    }
+    out.children = next_children
+    out
+}
+
+pub fn dock_activate_pane(node: DockNode, pane_id: str) -> DockNode {
+    let out = node.clone()
+    if out.kind == "leaf" {
+        for t in out.tabs {
+            if t == pane_id {
+                out.active = pane_id.clone()
+                return out
+            }
+        }
+        return out
+    }
+    let next_children: Vec<DockNode> = []
+    for ch in out.children {
+        next_children.push(dock_activate_pane(ch, pane_id))
+    }
+    out.children = next_children
+    out
+}
+
+/// Remove `pane_id` from the tree, collapsing any split whose child becomes empty.
+pub fn dock_remove(node: DockNode, pane_id: str) -> Option<DockNode> {
+    if node.kind == "leaf" {
+        let kept: Vec<str> = []
+        for t in node.tabs {
+            if t != pane_id {
+                kept.push(t.clone())
+            }
+        }
+        if kept.is_empty() {
+            return .None
+        }
+        let out = node.clone()
+        out.tabs = kept.clone()
+        if out.active == pane_id {
+            out.active = kept[0].clone()
+        }
+        return .Some(out)
+    }
+    if node.children.len() < 2 {
+        return .Some(node.clone())
+    }
+    let left = dock_remove(node.children[0].clone(), pane_id)
+    let right = dock_remove(node.children[1].clone(), pane_id)
+    match left {
+        .None => right,
+        .Some(l) => match right {
+            .None => .Some(l),
+            .Some(r) => {
+                let out = node.clone()
+                out.children = [l, r]
+                .Some(out)
+            },
+        },
+    }
+}
+
+fn dock_insert(node: DockNode, target_leaf_id: str, pane_id: str, zone: str, seq: i64) -> DockNode {
+    if node.kind == "leaf" && node.id == target_leaf_id {
+        if zone == "center" {
+            let out = node.clone()
+            let has = false
+            for t in out.tabs { if t == pane_id { has = true } }
+            if !has {
+                out.tabs.push(pane_id.clone())
+            }
+            out.active = pane_id.clone()
+            return out
+        }
+        let new_leaf = DockNode {
+            kind: "leaf",
+            id: "leaf_dyn_${seq}",
+            tabs: [pane_id.clone()],
+            active: pane_id.clone(),
+        }
+        let axis = if zone == "top" || zone == "bottom" { "v" } else { "h" }
+        let first_is_new = zone == "left" || zone == "top"
+        let children: Vec<DockNode> = if first_is_new { [new_leaf, node.clone()] } else { [node.clone(), new_leaf] }
+        return DockNode {
+            kind: "split",
+            id: "split_dyn_${seq}",
+            axis: axis,
+            ratio: 500,
+            children: children,
+        }
+    }
+    let out = node.clone()
+    let next_children: Vec<DockNode> = []
+    for ch in out.children {
+        next_children.push(dock_insert(ch, target_leaf_id, pane_id, zone, seq))
+    }
+    out.children = next_children
+    out
+}
+
+/// Drag-and-snap `pane_id` onto `target_leaf_id` in `zone` (`"left" | "right" | "top" | "bottom" | "center"`).
+pub fn dock_move(tree: DockNode, pane_id: str, target_leaf_id: str, zone: str, seq: i64) -> DockNode {
+    if pane_id.is_empty() || target_leaf_id.is_empty() {
+        return tree.clone()
+    }
+    // If dropping onto the same leaf that only has this single pane, no-op.
+    if tree.kind == "leaf" && tree.id == target_leaf_id && tree.tabs.len() <= 1 {
+        return tree.clone()
+    }
+    let pruned = match dock_remove(tree.clone(), pane_id) {
+        .Some(t) => t,
+        .None => return tree.clone(),
+    }
+    if !dock_has_leaf(pruned.clone(), target_leaf_id) {
+        // Target leaf was collapsed when removing the pane from itself; restore original.
+        return tree.clone()
+    }
+    dock_insert(pruned, target_leaf_id, pane_id, zone, seq)
+}
+
+fn dock_has_leaf(node: DockNode, leaf_id: str) -> bool {
+    if node.kind == "leaf" {
+        return node.id == leaf_id
+    }
+    for ch in node.children {
+        if dock_has_leaf(ch, leaf_id) { return true }
+    }
+    false
+}
+
+/// Ensure all forms in the active project appear as tabs in the document leaf (`leaf_center` or first `show_add` leaf).
+pub fn dock_sync_forms(node: DockNode, forms: Vec<visual_blood_core.Form>, active_form_id: str) -> DockNode {
+    let valid_ids: Vec<str> = []
+    for f in forms {
+        valid_ids.push("form:${f.id}")
+    }
+    let cleaned = dock_prune_stale_forms(node, valid_ids.clone())
+    let added = cleaned.clone()
+    for fid in valid_ids {
+        if !dock_contains(added.clone(), fid) {
+            added = dock_append_to_doc_leaf(added, fid)
+        }
+    }
+    if !active_form_id.is_empty() {
+        added = dock_activate_pane(added, "form:${active_form_id}")
+    } else {
+        added = dock_activate_pane(added, "welcome")
+    }
+    added
+}
+
+fn dock_prune_stale_forms(node: DockNode, valid_form_tabs: Vec<str>) -> DockNode {
+    if node.kind == "leaf" {
+        let kept: Vec<str> = []
+        for t in node.tabs {
+            if !t.starts_with("form:") {
+                kept.push(t.clone())
+            } else {
+                let ok = false
+                for v in valid_form_tabs { if v == t { ok = true } }
+                if ok { kept.push(t.clone()) }
+            }
+        }
+        let out = node.clone()
+        out.tabs = kept.clone()
+        if !kept.is_empty() {
+            let active_ok = false
+            for t in kept { if t == out.active { active_ok = true } }
+            if !active_ok { out.active = kept[0].clone() }
+        }
+        return out
+    }
+    let out = node.clone()
+    let next_children: Vec<DockNode> = []
+    for ch in out.children {
+        next_children.push(dock_prune_stale_forms(ch, valid_form_tabs.clone()))
+    }
+    out.children = next_children
+    out
+}
+
+fn dock_append_to_doc_leaf(node: DockNode, pane_id: str) -> DockNode {
+    if node.kind == "leaf" && (node.show_add || node.id == "leaf_center") {
+        let out = node.clone()
+        out.tabs.push(pane_id.clone())
+        out.active = pane_id.clone()
+        return out
+    }
+    let out = node.clone()
+    let next_children: Vec<DockNode> = []
+    for ch in out.children {
+        next_children.push(dock_append_to_doc_leaf(ch, pane_id))
+    }
+    out.children = next_children
+    out
+}
+
+/// Re-open a closed pane by docking it cleanly into the workbench.
+pub fn dock_restore_pane(tree: DockNode, pane_id: str, seq: i64) -> DockNode {
+    if dock_contains(tree.clone(), pane_id) {
+        return dock_activate_pane(tree, pane_id)
+    }
+    let zone = if pane_id == "output" { "bottom" } else if pane_id == "structure" || pane_id == "inspector" { "left" } else { "right" }
+    let new_leaf = DockNode {
+        kind: "leaf",
+        id: "leaf_restored_${seq}",
+        tabs: [pane_id.clone()],
+        active: pane_id.clone(),
+    }
+    let axis = if zone == "bottom" { "v" } else { "h" }
+    let ratio = if zone == "bottom" { 760 } else if zone == "left" { 200 } else { 780 }
+    let children: Vec<DockNode> = if zone == "left" { [new_leaf, tree.clone()] } else { [tree.clone(), new_leaf] }
+    DockNode {
+        kind: "split",
+        id: "split_restored_${seq}",
+        axis: axis,
+        ratio: ratio,
+        children: children,
+    }
+}

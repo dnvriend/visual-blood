@@ -1,0 +1,227 @@
+namespace visual_blood_gui
+
+// Live Build & Debug Output telemetry publisher and MCP command bridge.
+// Publishes structured JSON snapshots to /tmp/bsk-apps/visual-blood.output.json
+// (and /tmp/bsk-apps/<unit>.output.json) and polls /tmp/bsk-apps/visual-blood.cmd.req
+// so MCP clients can inspect build/debug output and drive build/run/debug sessions live.
+
+const IDE_SLUG: str = "visual-blood"
+
+pub fn debug_job_name(job: DebugJob) -> str {
+    match job {
+        .Idle => "idle",
+        .Running => "running",
+        .Debugging => "debugging",
+        .Paused => "paused",
+    }
+}
+
+pub fn build_output_snapshot(s: IdeState, sess: RuntimeSession) -> visual_blood_core.AppOutputSnapshot {
+    visual_blood_core.AppOutputSnapshot {
+        app_slug: IDE_SLUG.clone(),
+        project_name: s.project.name.clone(),
+        project_path: s.project_path.clone(),
+        active_form: s.project.active_form.clone(),
+        unit_name: sess.unit_name.clone(),
+        app_path: sess.last_app_path.clone(),
+        binary_path: sess.last_binary_path.clone(),
+        source_path: sess.source_path.clone(),
+        debug_state: debug_job_name(s.debug_job),
+        status: s.status.clone(),
+        active_debug_line: s.active_debug_line,
+        breakpoints: s.breakpoints.clone(),
+        build_ok: s.last_build_ok,
+        build_log: s.last_build_log.clone(),
+        console_log: s.console_log.clone(),
+        editor_code: active_unit_code(s),
+        editor_line: if s.cursor_line > 0 { s.cursor_line } else { 1 },
+        diagnostics: s.diagnostics.clone(),
+        updated_seq: s.telemetry_seq,
+    }
+}
+
+pub fn publish_app_output(mut s: IdeState, sess: RuntimeSession) needs { std.sys.Fs } {
+    s.telemetry_seq = s.telemetry_seq + 1
+    let dir = visual_blood_core.BSK_APPS_DIR
+    try { std.sys.Fs.make_dir_all(dir)? } catch { _ => return }
+
+    let snap = build_output_snapshot(s, sess)
+    let ide_json = std.json.encode(snap)
+    try { std.sys.write_text("${dir}/${IDE_SLUG}.output.json", ide_json)? } catch { _ => () }
+
+    if !sess.unit_name.is_empty() && sess.unit_name != IDE_SLUG {
+        let unit_snap = snap.clone()
+        unit_snap.app_slug = sess.unit_name.clone()
+        try {
+            std.sys.write_text("${dir}/${sess.unit_name}.output.json", std.json.encode(unit_snap))?
+        } catch {
+            _ => (),
+        }
+    }
+}
+
+fn execute_ide_command(mut sess: RuntimeSession, mut s: IdeState, req: visual_blood_core.IdeCommandRequest) -> visual_blood_core.IdeCommandResponse needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let cmd = req.command.trim()
+    let ok = true
+    let err_msg = ""
+    let cmd_out = ""
+
+    if cmd == "build" {
+        s.show_console = true
+        let res = build_standalone_app(s, false)
+        s.last_build_ok = res.ok
+        s.last_build_log = res.log.clone()
+        s.console_log = "${s.console_log}${res.log}"
+        sess.last_app_path = res.app_path.clone()
+        sess.last_binary_path = res.binary_path.clone()
+        sess.source_path = res.source_path.clone()
+        sess.unit_name = res.unit_name.clone()
+        s.status = if res.ok { "Built ${res.app_path}" } else { "Build failed — see Output" }
+        ok = res.ok
+        cmd_out = res.log
+        if !res.ok { err_msg = "Build failed" }
+    } else if cmd == "run" {
+        session_launch_run(mut sess, mut s)
+        ok = s.last_build_ok
+        cmd_out = s.last_build_log.clone()
+        if !ok { err_msg = s.status.clone() }
+    } else if cmd == "debug" {
+        session_launch_debug(mut sess, mut s)
+        ok = s.last_build_ok
+        cmd_out = s.last_build_log.clone()
+        if !ok { err_msg = s.status.clone() }
+    } else if cmd == "stop" {
+        session_stop(mut sess, mut s)
+        cmd_out = s.status.clone()
+    } else if cmd == "pause" {
+        session_debug_command(mut sess, mut s, "pause")
+        cmd_out = s.status.clone()
+    } else if cmd == "continue" {
+        session_debug_command(mut sess, mut s, "continue")
+        cmd_out = s.status.clone()
+    } else if cmd == "step_over" {
+        session_debug_command(mut sess, mut s, "next")
+        cmd_out = s.status.clone()
+    } else if cmd == "step_into" {
+        session_debug_command(mut sess, mut s, "stepIn")
+        cmd_out = s.status.clone()
+    } else if cmd == "toggle_breakpoint" {
+        let line = if req.line > 0 { req.line } else { 1 }
+        on_pure(mut s, move Msg.ToggleBreakpoint(line))
+        dap_sync_breakpoints(mut sess, s)
+        cmd_out = s.status.clone()
+    } else if cmd == "clear_output" {
+        s.console_log = ""
+        s.last_build_log = ""
+        s.status = "Cleared Build & Debug Output"
+        cmd_out = s.status.clone()
+    } else if cmd == "check_code" {
+        let diags = run_blood_check_on_unit(mut s)
+        ok = diags.is_empty()
+        cmd_out = std.json.encode(diags)
+        if !ok { err_msg = "blood check found ${diags.len()} error(s)" }
+    } else if cmd == "run_server" {
+        session_launch_server(mut sess, mut s)
+        ok = s.last_build_ok
+        cmd_out = s.status.clone()
+        if !ok { err_msg = "CLI server launch failed" }
+    } else if cmd == "build_server" {
+        let res = build_cli_server_bundle(s, false)
+        s.last_build_ok = res.ok
+        s.last_build_log = res.log.clone()
+        s.console_log = "${s.console_log}${res.log}"
+        sess.last_binary_path = res.binary_path.clone()
+        ok = res.ok
+        cmd_out = res.log.clone()
+        if !ok { err_msg = "CLI server build failed" }
+    } else if cmd == "run_tests" {
+        let (tok, tout) = run_blood_tests_on_project(mut s)
+        ok = tok
+        cmd_out = tout
+        if !ok { err_msg = "blood test --guard failed" }
+    } else if cmd == "set_code" {
+        s.code_override = req.value.clone()
+        s.dirty = true
+        let diags = run_blood_check_on_unit(mut s)
+        ok = diags.is_empty()
+        cmd_out = std.json.encode(diags)
+        if !ok { err_msg = "${diags.len()} diagnostic(s)" }
+    } else if cmd == "wire_event" {
+        let (hname, ln) = wire_component_event(mut s, req.value.clone(), "")
+        if hname.is_empty() {
+            ok = false
+            err_msg = "Component '${req.value}' not found on active form"
+        } else {
+            cmd_out = "${hname}:${ln}"
+        }
+    } else if cmd == "debug_stack" {
+        if sess.dap_thread > 0 {
+            let _ = dap_send(mut sess, "stackTrace", "{\"threadId\":${sess.dap_thread},\"levels\":16}")
+        }
+        cmd_out = if sess.dap_last_stack.is_empty() { "{\"frames\":[],\"state\":\"${debug_job_name(s.debug_job)}\"}" } else { sess.dap_last_stack.clone() }
+    } else if cmd == "debug_vars" {
+        if sess.dap_vars_ref > 0 {
+            let _ = dap_send(mut sess, "variables", "{\"variablesReference\":${sess.dap_vars_ref}}")
+        }
+        cmd_out = if sess.dap_last_vars.is_empty() { "{\"variables\":[],\"state\":\"${debug_job_name(s.debug_job)}\"}" } else { sess.dap_last_vars.clone() }
+    } else if cmd == "debug_eval" {
+        let expr_esc = escape_blood_str(req.value.clone())
+        let frame_part = if sess.dap_top_frame > 0 { ",\"frameId\":${sess.dap_top_frame}" } else { "" }
+        let _ = dap_send(mut sess, "evaluate", "{\"expression\":\"${expr_esc}\"${frame_part},\"context\":\"repl\"}")
+        cmd_out = if sess.dap_last_eval.is_empty() { "{\"queued\":true,\"expression\":\"${expr_esc}\"}" } else { sess.dap_last_eval.clone() }
+    } else if cmd == "get_generated_code" {
+        let target = req.value.trim()
+        let unit_ns = project_unit_ns(s.project)
+        if target == "server" {
+            cmd_out = emit_cli_server_main("${unit_ns}_server", s.project)
+        } else if target == "package" {
+            let eff_caps = visual_blood_core.emit_package_blood_caps(s.project, [".Fs", ".Clock", ".Stdio", ".Env", ".Process"])
+            let extra_deps = visual_blood_core.emit_package_blood_deps(s.project)
+            cmd_out = "Package {\n    name: \"${unit_ns}\"\n    caps: ${eff_caps}\n    deps: [\n${extra_deps}    ]\n}\n"
+        } else {
+            cmd_out = emit_project_main(unit_ns, s.project, s.appearance)
+        }
+    } else {
+        ok = false
+        err_msg = "Unknown IDE command '${cmd}'"
+    }
+
+    visual_blood_core.IdeCommandResponse {
+        ok: ok,
+        command: cmd,
+        status: s.status.clone(),
+        debug_state: debug_job_name(s.debug_job),
+        app_path: sess.last_app_path.clone(),
+        binary_path: sess.last_binary_path.clone(),
+        source_path: sess.source_path.clone(),
+        active_debug_line: s.active_debug_line,
+        build_ok: s.last_build_ok,
+        output: cmd_out,
+        error: err_msg,
+    }
+}
+
+pub fn poll_ide_command(mut sess: RuntimeSession, mut s: IdeState) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let dir = visual_blood_core.BSK_APPS_DIR
+    let req_path = "${dir}/${IDE_SLUG}.cmd.req"
+    let done_path = "${dir}/${IDE_SLUG}.cmd.done"
+    let exists = try { std.sys.Fs.exists(req_path)? } catch { _ => false }
+    if !exists {
+        return false
+    }
+    let raw = try { std.sys.Fs.read_text(req_path)? } catch { _ => "" }
+    try { std.sys.Fs.remove(req_path)? } catch { _ => () }
+
+    let resp = try {
+        let req = std.json.decode<visual_blood_core.IdeCommandRequest>(raw.trim())?
+        execute_ide_command(mut sess, mut s, req)
+    } catch {
+        std.json.Bad { .. } => visual_blood_core.IdeCommandResponse {
+            ok: false,
+            error: "Malformed IDE command JSON",
+        },
+    }
+    publish_app_output(mut s, sess)
+    try { std.sys.write_text(done_path, std.json.encode(resp))? } catch { _ => () }
+    true
+}

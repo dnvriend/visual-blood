@@ -1,133 +1,288 @@
 namespace visual_blood_gui
 
-const DEFAULT_PROJECT_PATH: str = "projects/visual-boekhouden-sks/app.vbf.json"
-const DEFAULT_SKS_DB: str = "projects/visual-boekhouden-sks/sks-copy.db"
+const DEFAULT_PROJECT_PATH: str = "app.vbf.json"
+const ACTIVE_PROJECT_POINTER: str = ".vb-active-project"
+const CONFIG_PATH: str = ".vb-config.json"
 
 @derive(Copy, Eq)
 pub enum Mode {
+    Welcome
     Design
-    Run
+    Code
+    History
 }
 
 @derive(Copy, Eq)
 pub enum InspectorTab {
     Properties
     Events
-    Code
+}
+
+@derive(Copy, Eq)
+pub enum ManagerTab {
+    Project
+    Model
+    DataExplorer
+}
+
+@derive(Copy, Eq)
+pub enum DebugJob {
+    Idle
+    Running
+    Debugging
+    Paused
+}
+
+@derive(std.Json, Eq)
+pub struct IdeConfig {
+    pub appearance: str = "dark"
+    pub layout: str = "Default Layout"
+    pub window_w: i64 = 1460
+    pub window_h: i64 = 920
+    pub show_structure: bool = true
+    pub show_inspector: bool = true
+    pub show_project: bool = true
+    pub show_palette: bool = true
+    pub show_console: bool = false
+    pub show_grid: bool = true
+    pub zoom_pct: i64 = 90
+    pub last_project: str = ""
+    pub recent_projects: Vec<str> = []
+    pub dock_tree: Option<DockNode> = .None
 }
 
 pub enum Msg {
     SetMode(Mode)
+    SetAppearance(str)
+    SetLayout(str)
+    SetWindowSize(i64, i64)
+    ClearRecent
+    DockResize(str, i64)
+    DockSelect(str, str)
+    DockMove(str, str, str)
+    DockClose(str)
+    DockRestore(str)
+    ResetDockLayout
+    SetManagerTab(ManagerTab)
+    ToggleDock(str)
+    ToggleFloatDock(str)
+    NewForm
+    SetMainForm(str)
+    ProjectEdit(str)
+    OpenProject(str)
+    CloseProject
+    SelectForm(str)
+    WidgetAction(str, str)
     SetInspectorTab(InspectorTab)
+    SetInspectorFilter(str)
+    SetPaletteFilter(str)
     SelectComponent(str)
     AddFromPalette(str)
     NudgeSelected(i64, i64)
     ResizeSelected(i64, i64)
+    CanvasMove(str, i64, i64)
+    CanvasResize(str, i64, i64)
     DeleteSelected
     EditLabel(str)
     EditText(str)
     EditBinding(str)
+    EditParent(str)
+    EditServiceProp(str, str)
+    EditFormProp(str, str)
     EditOnClick(str)
     EditOnChange(str)
+    EditCoord(str, str)
+    JumpHandler(str)
+    Undo
+    Redo
+    RestoreRevision(i64)
+    ToggleGrid
+    SetZoom(i64)
+    ToggleConsole
+    ToggleBreakpoint(i64)
+    EditCode(str)
+    BuildUnit
+    DebugRun
+    DebugStart
+    DebugPause
+    DebugStop
+    DebugStepOver
+    DebugStepInto
+    DebugContinue
     SaveProject
     ReloadProject
     PollMcp
-    FilterChanged(str)
-    RefreshData
-    SelectPost(i64)
 }
 
 pub struct IdeState {
     pub project_path: str
     pub project: visual_blood_core.Project
     pub last_disk_json: str = ""
+    pub dirty: bool = false
+    pub appearance: str = "dark"
+    pub layout: str = "Default Layout"
     pub mode: Mode = .Design
     pub inspector_tab: InspectorTab = .Properties
-    pub selected_id: str = "grd_journaal"
+    pub manager_tab: ManagerTab = .Project
+    pub debug_job: DebugJob = .Idle
+    pub selected_id: str = "lbl_title"
     pub next_seq: i64 = 1
     pub mcp_sync_count: i64 = 0
-    pub status: str = "Ready — Design Mode (MCP live-sync active)"
-    pub filter_text: str = ""
-    pub rows: Vec<visual_blood_data.JournaalRow> = []
-    pub selected_post_id: i64 = 0
-    pub selected_regels: Vec<visual_blood_data.JournaalRegelRow> = []
-    pub db_error: str = ""
-}
-
-pub fn active_db_path(p: visual_blood_core.Project) -> str {
-    if p.forms.len() == 0 {
-        return DEFAULT_SKS_DB.clone()
-    }
-    let fi = visual_blood_core.active_form_index(p)
-    let i: u64 = 0
-    while i < p.forms[fi].non_visuals.len() {
-        if p.forms[fi].non_visuals[i].kind == "TSqliteConnection" {
-            let t = p.forms[fi].non_visuals[i].target.clone()
-            if !t.is_empty() {
-                return t
-            }
-        }
-        i = i + 1
-    }
-    DEFAULT_SKS_DB.clone()
+    pub status: str = "Ready — Visual Blood RAD IDE"
+    pub inspector_filter: str = ""
+    pub palette_filter: str = ""
+    pub undo_stack: Vec<visual_blood_core.Project> = []
+    pub redo_stack: Vec<visual_blood_core.Project> = []
+    pub show_grid: bool = true
+    pub zoom_pct: i64 = 90
+    pub window_w: i64 = 1460
+    pub window_h: i64 = 920
+    pub recent_projects: Vec<str> = []
+    pub dock_tree: DockNode = DockNode {}
+    pub dock_seq: i64 = 1
+    pub show_console: bool = false
+    pub show_structure: bool = true
+    pub show_inspector: bool = true
+    pub show_project: bool = true
+    pub show_palette: bool = true
+    pub float_console: bool = false
+    pub console_log: str = "Visual Blood RAD Console ready.\n"
+    pub last_build_ok: bool = true
+    pub last_build_log: str = ""
+    pub telemetry_seq: i64 = 0
+    pub breakpoints: Vec<i64> = []
+    pub active_debug_line: i64 = 0
+    pub cursor_line: i64 = 0
+    pub code_override: str = ""
+    pub diagnostics: Vec<visual_blood_core.CodeDiagnostic> = []
+    pub active_dialog: ActiveDialog = .None
+    pub new_project: NewProjectDraft = NewProjectDraft {}
+    pub project_options: ProjectOptionsDraft = ProjectOptionsDraft {}
 }
 
 pub fn new_state_in_memory() -> IdeState {
-    let p = visual_blood_core.default_boekhouden_project(DEFAULT_SKS_DB)
+    let p = visual_blood_core.default_starter_project()
     let json = visual_blood_core.project_to_json(p)
+    let tree = default_dock_tree(p.forms.clone(), p.active_form.clone())
     IdeState {
         project_path: DEFAULT_PROJECT_PATH.clone(),
         project: p,
         last_disk_json: json,
+        dock_tree: tree,
+    }
+}
+
+fn load_config() -> IdeConfig needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read_text(CONFIG_PATH)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+    if raw.is_empty() {
+        return IdeConfig {}
+    }
+    try {
+        std.json.decode<IdeConfig>(raw)?
+    } catch {
+        std.json.Bad { .. } => IdeConfig {},
+    }
+}
+
+fn save_config(s: IdeState) needs { std.sys.Fs } {
+    let cfg = IdeConfig {
+        appearance: s.appearance.clone(),
+        layout: s.layout.clone(),
+        window_w: s.window_w,
+        window_h: s.window_h,
+        show_structure: s.show_structure,
+        show_inspector: s.show_inspector,
+        show_project: s.show_project,
+        show_palette: s.show_palette,
+        show_console: s.show_console,
+        show_grid: s.show_grid,
+        zoom_pct: s.zoom_pct,
+        last_project: s.project_path.clone(),
+        recent_projects: s.recent_projects.clone(),
+        dock_tree: .Some(s.dock_tree.clone()),
+    }
+    try { std.sys.write_text(CONFIG_PATH, std.json.encode(cfg))? } catch { std.sys.IoError { .. } => () }
+}
+
+pub fn add_recent_project(mut list: Vec<str>, path: str) -> Vec<str> {
+    let trimmed = path.trim()
+    if trimmed.is_empty() {
+        return list.clone()
+    }
+    let next: Vec<str> = [trimmed.clone()]
+    for item in list {
+        if item != trimmed && next.len() < 10 {
+            next.push(item.clone())
+        }
+    }
+    next
+}
+
+fn empty_project() -> visual_blood_core.Project {
+    visual_blood_core.Project {
+        name: "",
+        version: "0.1.0",
+        active_form: "",
+        forms: [],
     }
 }
 
 fn load_state_from_disk(path: str) -> IdeState needs { std.sys.Fs, std.sys.Clock } {
-    let raw = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
-    let p = if raw.is_empty() {
-        let def = visual_blood_core.default_boekhouden_project(DEFAULT_SKS_DB)
-        let encoded = visual_blood_core.project_to_json(def)
-        try { std.sys.write_text(path, encoded)? } catch { std.sys.IoError { .. } => () }
-        def
+    let cfg = load_config()
+    let target = if !path.is_empty() {
+        path.clone()
+    } else if !cfg.last_project.is_empty() {
+        cfg.last_project.clone()
+    } else {
+        ""
+    }
+    let raw = if target.is_empty() {
+        ""
+    } else {
+        try { std.sys.Fs.read_text(target)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+    }
+    let loaded_ok = !raw.is_empty()
+    let p = if !loaded_ok {
+        empty_project()
     } else {
         try {
             visual_blood_core.project_from_json(raw)?
         } catch {
-            std.json.Bad { .. } => visual_blood_core.default_boekhouden_project(DEFAULT_SKS_DB),
+            std.json.Bad { .. } => empty_project(),
         }
     }
-    let disk_json = visual_blood_core.project_to_json(p)
-    let st = IdeState {
-        project_path: path.clone(),
-        project: p,
-        last_disk_json: disk_json,
-    }
-    refresh_sqlite_data(mut st)
-    st
-}
-
-fn refresh_sqlite_data(mut s: IdeState) needs { std.sys.Fs, std.sys.Clock } {
-    let db = active_db_path(s.project)
-    let res = try {
-        visual_blood_data.query_journaal(db, s.filter_text, 40)?
-    } catch {
-        _ => {
-            s.db_error = "Could not query SQLite DB: ${db}"
-            return
-        },
-    }
-    s.db_error = ""
-    s.rows = res
-    if s.rows.len() > 0 {
-        let pick_id = if s.selected_post_id == 0 { s.rows[0].id } else { s.selected_post_id }
-        s.selected_post_id = pick_id
-        s.selected_regels = try {
-            visual_blood_data.query_regels(db, pick_id)?
-        } catch {
-            _ => [],
-        }
+    let effective_path = if p.forms.is_empty() { "" } else { target.clone() }
+    let disk_json = if p.forms.is_empty() { "" } else if raw.is_empty() { visual_blood_core.project_to_json(p) } else { raw }
+    let first_sel = if !p.forms.is_empty() && !p.forms[visual_blood_core.active_form_index(p)].components.is_empty() {
+        p.forms[visual_blood_core.active_form_index(p)].components[0].id.clone()
+    } else if !p.forms.is_empty() {
+        p.forms[visual_blood_core.active_form_index(p)].id.clone()
     } else {
-        s.selected_regels = []
+        ""
+    }
+    let tree = match cfg.dock_tree {
+        .Some(saved) => dock_sync_forms(saved, p.forms.clone(), p.active_form.clone()),
+        .None => default_dock_tree(p.forms.clone(), p.active_form.clone()),
+    }
+    IdeState {
+        project_path: effective_path,
+        project: p.clone(),
+        last_disk_json: disk_json,
+        mode: if p.forms.is_empty() { .Welcome } else { .Design },
+        selected_id: first_sel,
+        appearance: cfg.appearance,
+        layout: cfg.layout,
+        window_w: if cfg.window_w >= 990 { cfg.window_w } else { 1460 },
+        window_h: if cfg.window_h >= 540 { cfg.window_h } else { 920 },
+        show_structure: cfg.show_structure,
+        show_inspector: cfg.show_inspector,
+        show_project: cfg.show_project,
+        show_palette: cfg.show_palette,
+        show_console: cfg.show_console,
+        show_grid: cfg.show_grid,
+        zoom_pct: if cfg.zoom_pct >= 40 && cfg.zoom_pct <= 180 { cfg.zoom_pct } else { 90 },
+        recent_projects: cfg.recent_projects,
+        dock_tree: tree,
     }
 }
 
@@ -146,70 +301,602 @@ pub fn find_selected(s: IdeState) -> Option<visual_blood_core.Component> {
     .None
 }
 
+pub fn find_selected_service(s: IdeState) -> Option<visual_blood_core.NonVisual> {
+    if s.project.forms.len() == 0 {
+        return .None
+    }
+    let fi = visual_blood_core.active_form_index(s.project)
+    let i: u64 = 0
+    while i < s.project.forms[fi].non_visuals.len() {
+        if s.project.forms[fi].non_visuals[i].id == s.selected_id {
+            return .Some(s.project.forms[fi].non_visuals[i].clone())
+        }
+        i = i + 1
+    }
+    .None
+}
+
+fn push_undo(mut s: IdeState) {
+    s.undo_stack.push(s.project.clone())
+    s.redo_stack = []
+    s.dirty = true
+    s.code_override = ""
+}
+
+fn set_component_pos(mut p: visual_blood_core.Project, id: str, x: i64, y: i64) {
+    if p.forms.is_empty() { return }
+    let fi = visual_blood_core.active_form_index(p)
+    let grid = p.forms[fi].grid_size
+    let i: u64 = 0
+    while i < p.forms[fi].components.len() {
+        if p.forms[fi].components[i].id == id {
+            p.forms[fi].components[i].x = visual_blood_core.snap(x, grid)
+            p.forms[fi].components[i].y = visual_blood_core.snap(y, grid)
+            return
+        }
+        i = i + 1
+    }
+}
+
+fn set_component_size(mut p: visual_blood_core.Project, id: str, w: i64, h: i64) {
+    if p.forms.is_empty() { return }
+    let fi = visual_blood_core.active_form_index(p)
+    let grid = p.forms[fi].grid_size
+    let i: u64 = 0
+    while i < p.forms[fi].components.len() {
+        if p.forms[fi].components[i].id == id {
+            let nw = visual_blood_core.snap(w, grid)
+            let nh = visual_blood_core.snap(h, grid)
+            p.forms[fi].components[i].w = if nw < 32 { 32 } else { nw }
+            p.forms[fi].components[i].h = if nh < 24 { 24 } else { nh }
+            return
+        }
+        i = i + 1
+    }
+}
+
+pub fn breakpoints_csv(bps: Vec<i64>) -> str {
+    let out = ""
+    for bp in bps {
+        if out.is_empty() {
+            out = "${bp}"
+        } else {
+            out = "${out},${bp}"
+        }
+    }
+    out
+}
+
+pub fn debug_job_label(job: DebugJob) -> str {
+    match job {
+        .Idle => "Idle",
+        .Running => "Running",
+        .Debugging => "Debugging",
+        .Paused => "Paused",
+    }
+}
+
 pub fn on_pure(mut s: IdeState, move msg: Msg) {
     match move msg {
         .SetMode(m) => {
             s.mode = m
             s.status = match m {
-                .Design => "Design Mode — edit visually or via visual-blood-mcp",
-                .Run => "Live Run Mode — visual-boekhouden-sks on SQLite",
+                .Welcome => "Welcome — Visual Blood RAD IDE",
+                .Design => "Design Mode — drag controls to move, corner handle to resize",
+                .Code => "Code Mode — click gutter line numbers to set LLDB breakpoints",
+                .History => "Session History — ${s.undo_stack.len()} revisions",
             }
         },
+        .SetAppearance(mode) => {
+            let norm = if mode == "light" { "light" } else if mode == "system" { "system" } else { "dark" }
+            s.appearance = norm.clone()
+            s.status = "Appearance set to ${norm}"
+        },
+        .SetLayout(name) => {
+            s.layout = name.clone()
+            s.show_structure = true
+            s.show_inspector = true
+            s.show_project = true
+            s.show_palette = true
+            s.show_console = name == "Debug Layout"
+            s.status = "Layout: ${name}"
+        },
+        .SetWindowSize(w, h) => {
+            if w >= 990 { s.window_w = w }
+            if h >= 540 { s.window_h = h }
+        },
+        .ClearRecent => {
+            s.recent_projects = []
+            s.status = "Cleared recently opened projects"
+        },
+        .DockResize(split_id, ratio_pm) => {
+            s.dock_tree = dock_resize(s.dock_tree.clone(), split_id, ratio_pm)
+        },
+        .DockSelect(leaf_id, pane_id) => {
+            s.dock_tree = dock_select(s.dock_tree.clone(), leaf_id, pane_id.clone())
+            if pane_id == "welcome" {
+                s.mode = .Welcome
+            } else if pane_id.starts_with("form:") && pane_id.len() > 5 {
+                let fid = pane_id[5..pane_id.len()].clone()
+                if fid != s.project.active_form {
+                    s.project.active_form = fid.clone()
+                    s.code_override = ""
+                    let fi = visual_blood_core.active_form_index(s.project)
+                    if !s.project.forms.is_empty() && !s.project.forms[fi].components.is_empty() {
+                        s.selected_id = s.project.forms[fi].components[0].id.clone()
+                    } else {
+                        s.selected_id = fid
+                    }
+                }
+                if s.mode == .Welcome {
+                    s.mode = .Design
+                }
+            }
+        },
+        .DockMove(pane_id, target_leaf_id, zone) => {
+            s.dock_seq = s.dock_seq + 1
+            s.dock_tree = dock_move(s.dock_tree.clone(), pane_id.clone(), target_leaf_id, zone.clone(), s.dock_seq)
+            s.status = "Docked ${pane_id} (${zone})"
+        },
+        .DockClose(pane_id) => {
+            match dock_remove(s.dock_tree.clone(), pane_id.clone()) {
+                .Some(next) => {
+                    s.dock_tree = next
+                    if pane_id == "output" { s.show_console = false }
+                    s.status = "Closed pane ${pane_id}"
+                },
+                .None => (),
+            }
+        },
+        .DockRestore(pane_id) => {
+            s.dock_seq = s.dock_seq + 1
+            s.dock_tree = dock_restore_pane(s.dock_tree.clone(), pane_id.clone(), s.dock_seq)
+            if pane_id == "output" { s.show_console = true }
+            s.status = "Restored pane ${pane_id}"
+        },
+        .ResetDockLayout => {
+            s.dock_tree = default_dock_tree(s.project.forms.clone(), s.project.active_form.clone())
+            s.show_console = false
+            s.status = "Reset workbench to Default Blood Layout"
+        },
+        .SetManagerTab(t) => s.manager_tab = t,
+        .ToggleDock(dock) => {
+            match dock {
+                "structure" => s.show_structure = !s.show_structure,
+                "inspector" => s.show_inspector = !s.show_inspector,
+                "project" => s.show_project = !s.show_project,
+                "palette" => s.show_palette = !s.show_palette,
+                _ => (),
+            }
+        },
+        .ToggleFloatDock(dock) => {
+            if dock == "console" {
+                s.float_console = !s.float_console
+                s.show_console = true
+            }
+        },
+        .NewForm => {
+            push_undo(mut s)
+            if s.project.name.is_empty() {
+                s.project.name = "Project1"
+            }
+            let idx = s.project.forms.len() + 1
+            let fid = "Form${idx}"
+            s.project.forms.push(visual_blood_core.Form {
+                id: fid.clone(),
+                title: fid.clone(),
+                width: 640,
+                height: 420,
+                grid_size: 8,
+            })
+            if s.project.forms.len() == 1 {
+                s.project.main_form = fid.clone()
+            }
+            s.project.active_form = fid.clone()
+            s.code_override = ""
+            s.selected_id = fid.clone()
+            s.mode = .Design
+            s.dock_tree = dock_sync_forms(s.dock_tree.clone(), s.project.forms.clone(), fid.clone())
+            s.status = "Created subform ${fid}"
+            s.console_log = "${s.console_log}[form] Added ${fid} (640×420)\n"
+        },
+        .SetMainForm(fid) => {
+            let target = if fid.is_empty() { s.project.active_form.clone() } else { fid.clone() }
+            push_undo(mut s)
+            visual_blood_core.set_main_form(mut s.project, target.clone())
+            s.status = "Main Form set to ${target}"
+            s.console_log = "${s.console_log}[form] Main Form set to ${target}\n"
+        },
+        .ProjectEdit(raw) => {
+            try {
+                let next = visual_blood_core.project_from_json(raw)?
+                push_undo(mut s)
+                s.project = next
+                s.status = "Updated ${s.project.name}"
+            } catch {
+                std.json.Bad { .. } => s.status = "Ignored invalid project JSON",
+            }
+        },
+        .OpenProject(_) => (),
+        .CloseProject => {
+            s.project = empty_project()
+            s.project_path = ""
+            s.last_disk_json = ""
+            s.dirty = false
+            s.selected_id = ""
+            s.code_override = ""
+            s.undo_stack = []
+            s.redo_stack = []
+            s.mode = .Welcome
+            s.dock_tree = dock_sync_forms(s.dock_tree.clone(), [], "")
+            s.status = "Project closed — Welcome Page"
+            s.console_log = "${s.console_log}[project] Closed active project\n"
+        },
         .SetInspectorTab(t) => s.inspector_tab = t,
+        .SetInspectorFilter(v) => s.inspector_filter = v,
+        .SetPaletteFilter(v) => s.palette_filter = v,
         .SelectComponent(id) => {
             s.selected_id = id.clone()
             s.status = "Selected ${id}"
         },
         .AddFromPalette(kind) => {
+            push_undo(mut s)
             let spec = visual_blood_core.palette_find(kind)
             let new_id = "${kind}_${s.next_seq}"
             s.next_seq = s.next_seq + 1
             if spec.is_non_visual {
                 visual_blood_core.add_non_visual(mut s.project, kind, new_id, "configured", "")
+                s.selected_id = new_id.clone()
                 s.status = "Added non-visual ${kind} (${new_id})"
             } else {
-                let y = 120 + (s.next_seq * 24)
+                let y = 96 + (s.next_seq * 24)
                 visual_blood_core.add_component(mut s.project, kind, new_id, spec.label, 32, y)
                 s.selected_id = new_id.clone()
+                s.mode = .Design
                 s.status = "Dropped ${kind} (${new_id}) snapped to grid"
             }
         },
         .NudgeSelected(dx, dy) => {
+            push_undo(mut s)
             visual_blood_core.move_component(mut s.project, s.selected_id, dx, dy)
             s.status = "Moved ${s.selected_id} (${dx}, ${dy})"
         },
         .ResizeSelected(dw, dh) => {
+            push_undo(mut s)
             visual_blood_core.resize_component(mut s.project, s.selected_id, dw, dh)
             s.status = "Resized ${s.selected_id} (${dw}, ${dh})"
         },
+        .CanvasMove(id, x, y) => {
+            push_undo(mut s)
+            s.selected_id = id.clone()
+            set_component_pos(mut s.project, id, x, y)
+            s.status = "Moved ${id} -> (${x}, ${y})"
+        },
+        .CanvasResize(id, w, h) => {
+            push_undo(mut s)
+            s.selected_id = id.clone()
+            set_component_size(mut s.project, id, w, h)
+            s.status = "Resized ${id} -> ${w}×${h}"
+        },
         .DeleteSelected => {
+            let form = active_form(s)
+            if s.selected_id.is_empty() || s.selected_id == form.id {
+                return
+            }
+            push_undo(mut s)
             let target = s.selected_id.clone()
             visual_blood_core.delete_component(mut s.project, target)
-            s.selected_id = ""
+            s.selected_id = form.id.clone()
             s.status = "Deleted ${target}"
         },
-        .EditLabel(v) => visual_blood_core.set_component_prop(mut s.project, s.selected_id, "label", v),
-        .EditText(v) => visual_blood_core.set_component_prop(mut s.project, s.selected_id, "text", v),
-        .EditBinding(v) => visual_blood_core.set_component_prop(mut s.project, s.selected_id, "binding", v),
-        .EditOnClick(v) => visual_blood_core.set_component_prop(mut s.project, s.selected_id, "on_click", v),
-        .EditOnChange(v) => visual_blood_core.set_component_prop(mut s.project, s.selected_id, "on_change", v),
-        .FilterChanged(v) => s.filter_text = v,
-        .SelectPost(pid) => s.selected_post_id = pid,
+        .EditLabel(v) => {
+            s.dirty = true
+            visual_blood_core.set_component_prop(mut s.project, s.selected_id, "label", v)
+        },
+        .EditText(v) => {
+            s.dirty = true
+            visual_blood_core.set_component_prop(mut s.project, s.selected_id, "text", v)
+        },
+        .EditBinding(v) => {
+            s.dirty = true
+            visual_blood_core.set_component_prop(mut s.project, s.selected_id, "binding", v)
+        },
+        .EditParent(v) => {
+            s.dirty = true
+            visual_blood_core.set_component_prop(mut s.project, s.selected_id, "parent", v)
+        },
+        .EditServiceProp(prop, v) => {
+            s.dirty = true
+            visual_blood_core.set_non_visual_prop(mut s.project, s.selected_id, prop, v)
+        },
+        .EditFormProp(prop, v) => {
+            s.dirty = true
+            visual_blood_core.set_form_prop(mut s.project, prop, v)
+        },
+        .EditOnClick(v) => {
+            s.dirty = true
+            visual_blood_core.set_component_prop(mut s.project, s.selected_id, "on_click", v)
+        },
+        .EditOnChange(v) => {
+            s.dirty = true
+            visual_blood_core.set_component_prop(mut s.project, s.selected_id, "on_change", v)
+        },
+        .EditCoord(axis, raw) => {
+            let n = parse_int_or(raw, -1)
+            if n < 0 { return }
+            if find_selected(s) is .Some(c) {
+                push_undo(mut s)
+                match axis {
+                    "x" => set_component_pos(mut s.project, c.id, n, c.y),
+                    "y" => set_component_pos(mut s.project, c.id, c.x, n),
+                    "w" => set_component_size(mut s.project, c.id, n, c.h),
+                    "h" => set_component_size(mut s.project, c.id, c.w, n),
+                    _ => (),
+                }
+            }
+        },
+        .JumpHandler(event_key) => {
+            if find_selected(s) is .Some(c) {
+                let _ = wire_component_event(mut s, c.id, event_key)
+            }
+        },
+        .Undo => {
+            if !s.undo_stack.is_empty() {
+                let idx = s.undo_stack.len() - 1
+                let prev = s.undo_stack[idx].clone()
+                let trimmed: Vec<visual_blood_core.Project> = []
+                let i: u64 = 0
+                while i < idx {
+                    trimmed.push(s.undo_stack[i].clone())
+                    i = i + 1
+                }
+                s.redo_stack.push(s.project.clone())
+                s.undo_stack = trimmed
+                s.project = prev
+                s.dirty = true
+                s.status = "Undo (${s.undo_stack.len()} left)"
+            }
+        },
+        .Redo => {
+            if !s.redo_stack.is_empty() {
+                let idx = s.redo_stack.len() - 1
+                let next = s.redo_stack[idx].clone()
+                let trimmed: Vec<visual_blood_core.Project> = []
+                let i: u64 = 0
+                while i < idx {
+                    trimmed.push(s.redo_stack[i].clone())
+                    i = i + 1
+                }
+                s.undo_stack.push(s.project.clone())
+                s.redo_stack = trimmed
+                s.project = next
+                s.dirty = true
+                s.status = "Redo (${s.redo_stack.len()} left)"
+            }
+        },
+        .RestoreRevision(rev) => {
+            if rev >= 0 && rev.to_u64() < s.undo_stack.len() {
+                let target = s.undo_stack[rev.to_u64()].clone()
+                push_undo(mut s)
+                s.project = target
+                s.mode = .Design
+                s.status = "Restored revision #${rev + 1}"
+            }
+        },
+        .ToggleGrid => {
+            s.show_grid = !s.show_grid
+            s.status = if s.show_grid { "Snap-to-grid enabled" } else { "Snap-to-grid hidden" }
+        },
+        .SetZoom(pct) => {
+            let clamped = if pct < 40 { 40 } else if pct > 180 { 180 } else { pct }
+            s.zoom_pct = clamped
+            s.status = "Zoom ${clamped}%"
+        },
+        .ToggleConsole => {
+            s.show_console = !s.show_console
+        },
+        .ToggleBreakpoint(line) => {
+            let target = if line > 0 { line } else { 1 }
+            let next: Vec<i64> = []
+            let found = false
+            for bp in s.breakpoints {
+                if bp == target {
+                    found = true
+                } else {
+                    next.push(bp)
+                }
+            }
+            if !found {
+                next.push(target)
+                s.status = "Breakpoint set at line ${target}"
+            } else {
+                s.status = "Breakpoint cleared at line ${target}"
+            }
+            s.breakpoints = next
+        },
+        .EditCode(src) => {
+            s.code_override = src.clone()
+            visual_blood_core.set_form_code(mut s.project, s.project.active_form, src.clone())
+            s.dirty = true
+            s.diagnostics = visual_blood_core.check_blood_syntax(src)
+            s.status = if s.diagnostics.is_empty() {
+                "Edited unit (syntax ok)"
+            } else {
+                "Syntax: ${s.diagnostics.len()} issue(s) — hover squiggle for details"
+            }
+        },
+        .BuildUnit => (),
+        .DebugRun => {
+            s.debug_job = .Running
+            s.show_console = true
+            s.status = "Compiling & launching ${active_form(s).id} in standalone process..."
+        },
+        .DebugStart => {
+            s.debug_job = .Debugging
+            s.show_console = true
+            s.status = "Compiling with debug symbols & launching under lldb-dap..."
+        },
+        .DebugPause => {
+            if s.debug_job == .Debugging || s.debug_job == .Running {
+                s.debug_job = .Paused
+                s.status = "Pause requested"
+            }
+        },
+        .DebugStop => {
+            s.debug_job = .Idle
+            s.active_debug_line = 0
+            s.status = "Stopped"
+        },
+        .DebugStepOver => {
+            if s.debug_job == .Paused {
+                s.status = "Step over requested"
+            }
+        },
+        .DebugStepInto => {
+            if s.debug_job == .Paused {
+                s.status = "Step into requested"
+            }
+        },
+        .DebugContinue => {
+            if s.debug_job == .Paused {
+                s.debug_job = .Debugging
+                s.active_debug_line = 0
+                s.status = "Continuing execution..."
+            }
+        },
+        .SelectForm(fid) => {
+            s.project.active_form = fid.clone()
+            s.code_override = ""
+            let fi = visual_blood_core.active_form_index(s.project)
+            if !s.project.forms.is_empty() && !s.project.forms[fi].components.is_empty() {
+                s.selected_id = s.project.forms[fi].components[0].id.clone()
+            } else {
+                s.selected_id = fid.clone()
+            }
+            if s.mode == .Welcome {
+                s.mode = .Design
+            }
+            s.dock_tree = dock_sync_forms(s.dock_tree.clone(), s.project.forms.clone(), fid.clone())
+            s.status = "Switched to form ${fid}"
+        },
+        .WidgetAction(id, val) => {
+            s.status = "Live event · ${id}: ${val}"
+            s.console_log = "${s.console_log}[run] ${id} => ${val}\n"
+        },
         .SaveProject => (),
         .ReloadProject => (),
         .PollMcp => (),
-        .RefreshData => (),
     }
 }
 
-fn on_live(mut s: IdeState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Clock } {
+fn on_live(mut s: IdeState, move msg: Msg) needs { std.sys.Fs, std.sys.Clock } {
     match move msg {
+        .SetAppearance(mode) => {
+            on_pure(mut s, move Msg.SetAppearance(mode))
+            save_config(s)
+        },
+        .SetLayout(name) => {
+            on_pure(mut s, move Msg.SetLayout(name))
+            save_config(s)
+        },
+        .SetWindowSize(w, h) => {
+            on_pure(mut s, move Msg.SetWindowSize(w, h))
+            save_config(s)
+        },
+        .ToggleDock(d) => {
+            on_pure(mut s, move Msg.ToggleDock(d))
+            save_config(s)
+        },
+        .ToggleGrid => {
+            on_pure(mut s, move Msg.ToggleGrid)
+            save_config(s)
+        },
+        .ToggleConsole => {
+            on_pure(mut s, move Msg.ToggleConsole)
+            save_config(s)
+        },
+        .SetZoom(z) => {
+            on_pure(mut s, move Msg.SetZoom(z))
+            save_config(s)
+        },
+        .ClearRecent => {
+            on_pure(mut s, move Msg.ClearRecent)
+            save_config(s)
+        },
+        .DockResize(sid, r) => {
+            on_pure(mut s, move Msg.DockResize(sid, r))
+            save_config(s)
+        },
+        .DockSelect(lid, pid) => {
+            on_pure(mut s, move Msg.DockSelect(lid, pid))
+            save_config(s)
+        },
+        .DockMove(pid, lid, zone) => {
+            on_pure(mut s, move Msg.DockMove(pid, lid, zone))
+            save_config(s)
+        },
+        .DockClose(pid) => {
+            on_pure(mut s, move Msg.DockClose(pid))
+            save_config(s)
+        },
+        .DockRestore(pid) => {
+            on_pure(mut s, move Msg.DockRestore(pid))
+            save_config(s)
+        },
+        .ResetDockLayout => {
+            on_pure(mut s, move Msg.ResetDockLayout)
+            save_config(s)
+        },
+        .CloseProject => {
+            on_pure(mut s, move Msg.CloseProject)
+            save_config(s)
+        },
+        .OpenProject(path) => {
+            let loaded = load_state_from_disk(path)
+            s.project = loaded.project
+            s.project_path = loaded.project_path
+            s.last_disk_json = loaded.last_disk_json
+            s.dirty = false
+            s.code_override = ""
+            s.dock_tree = dock_sync_forms(s.dock_tree.clone(), s.project.forms.clone(), s.project.active_form.clone())
+            s.recent_projects = add_recent_project(mut s.recent_projects, path)
+            save_config(s)
+            let fi = visual_blood_core.active_form_index(s.project)
+            if !s.project.forms.is_empty() && !s.project.forms[fi].components.is_empty() {
+                s.selected_id = s.project.forms[fi].components[0].id.clone()
+            } else {
+                s.selected_id = active_form(s).id
+            }
+            s.status = "Opened ${s.project.name} (${path})"
+            s.console_log = "${s.console_log}[open] ${s.project.name} (${s.project.forms.len()} forms)\n"
+        },
+        .BuildUnit => {
+            let form = active_form(s)
+            let code = if s.code_override.is_empty() { visual_blood_core.emit_blood_unit(form) } else { s.code_override.clone() }
+            let out_path = "${form.id}_unit.generated.blood"
+            try {
+                std.sys.write_text(out_path, code)?
+                s.show_console = true
+                s.status = "Built ${out_path} (${form.components.len()} components)"
+                s.console_log = "${s.console_log}[build] Emitted ${out_path} (${code.len()} bytes, ${form.components.len()} visual, ${form.non_visuals.len()} services)\n"
+            } catch {
+                std.sys.IoError { .. } => {
+                    s.status = "Build error writing ${out_path}"
+                    s.console_log = "${s.console_log}[build] ERROR writing ${out_path}\n"
+                },
+            }
+        },
+        .DebugRun => {
+            on_pure(mut s, move Msg.DebugRun)
+        },
         .SaveProject => {
             let json = visual_blood_core.project_to_json(s.project)
             try {
                 std.sys.write_text(s.project_path, json)?
                 s.last_disk_json = json
+                s.dirty = false
                 s.status = "Saved ${s.project_path}"
+                s.console_log = "${s.console_log}[save] ${s.project_path}\n"
             } catch {
                 std.sys.IoError { .. } => s.status = "Error saving ${s.project_path}",
             }
@@ -220,6 +907,7 @@ fn on_live(mut s: IdeState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
                 try {
                     s.project = visual_blood_core.project_from_json(raw)?
                     s.last_disk_json = raw
+                    s.dirty = false
                     s.status = "Reloaded ${s.project_path}"
                 } catch {
                     std.json.Bad { .. } => s.status = "Invalid JSON in ${s.project_path}",
@@ -227,251 +915,36 @@ fn on_live(mut s: IdeState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
             }
         },
         .PollMcp => {
+            let ptr = try { std.sys.Fs.read_text(ACTIVE_PROJECT_POINTER)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+            let target = ptr.trim()
+            if !target.is_empty() && target != s.project_path {
+                let loaded = load_state_from_disk(target)
+                s.project = loaded.project
+                s.project_path = loaded.project_path
+                s.last_disk_json = loaded.last_disk_json
+                s.dirty = false
+                s.mcp_sync_count = s.mcp_sync_count + 1
+                s.status = "MCP switched project -> ${s.project.name}"
+                return
+            }
             let raw = try { std.sys.Fs.read_text(s.project_path)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
             if !raw.is_empty() && raw != s.last_disk_json {
                 try {
                     s.project = visual_blood_core.project_from_json(raw)?
                     s.last_disk_json = raw
+                    s.dirty = false
                     s.mcp_sync_count = s.mcp_sync_count + 1
                     s.status = "Live MCP sync #${s.mcp_sync_count} applied from ${s.project_path}"
                 } catch {
                     std.json.Bad { .. } => (),
                 }
             }
-            cmds.after(std.time.millis(300), move Msg.PollMcp)
-        },
-        .RefreshData => {
-            refresh_sqlite_data(mut s)
-            s.status = "SQLite refreshed (${s.rows.len()} rows)"
-        },
-        .FilterChanged(v) => {
-            s.filter_text = v
-            refresh_sqlite_data(mut s)
-        },
-        .SelectPost(pid) => {
-            s.selected_post_id = pid
-            let db = active_db_path(s.project)
-            s.selected_regels = try {
-                visual_blood_data.query_regels(db, pid)?
-            } catch {
-                _ => [],
-            }
         },
         .SetMode(m) => {
             on_pure(mut s, move Msg.SetMode(m))
-            if m == .Run {
-                refresh_sqlite_data(mut s)
-            }
         },
         other => {
             on_pure(mut s, move other)
         },
-    }
-}
-
-fn draw_toolbar(s: IdeState, mut v: ui.View<Msg>) {
-    let header_style = v.style(ui.Style { bg: .Some(ui.Color.srgb(24u8, 28u8, 36u8, 1.0)), pad: ui.Insets.xy(12.0, 8.0), radius: 6.0 })
-    let title_style = v.style(ui.Style { color: .Some(ui.Color.srgb(240u8, 244u8, 255u8, 1.0)) })
-    let sub_style = v.style(ui.Style { color: .Some(ui.Color.srgb(150u8, 165u8, 190u8, 1.0)) })
-    v.row("toolbar", ui.Box { gap: 10.0, style: header_style }) { mut v =>
-        v.text("brand", "VISUAL-BLOOD RAD IDE", title_style)
-        v.text("proj", "[${s.project.name}]", sub_style)
-        v.button("mode_design", if s.mode == .Design { "* Design" } else { "Design" }, Msg.SetMode(.Design))
-        v.button("mode_run", if s.mode == .Run { "* Live Run" } else { "Live Run" }, Msg.SetMode(.Run))
-        v.button("btn_save", "Save .vbf", Msg.SaveProject)
-        v.button("btn_reload", "Reload", Msg.ReloadProject)
-        v.text("mcp_badge", "MCP Live Sync: ${s.mcp_sync_count}", sub_style)
-    }
-}
-
-fn draw_design_mode(s: IdeState, mut v: ui.View<Msg>) {
-    let panel_style = v.style(ui.Style { bg: .Some(ui.Color.srgb(28u8, 32u8, 42u8, 1.0)), pad: ui.Insets.all(10.0), radius: 6.0 })
-    let canvas_style = v.style(ui.Style { bg: .Some(ui.Color.srgb(18u8, 22u8, 30u8, 1.0)), pad: ui.Insets.all(12.0), radius: 6.0 })
-    let card_style = v.style(ui.Style { bg: .Some(ui.Color.srgb(38u8, 44u8, 58u8, 1.0)), pad: ui.Insets.all(8.0), radius: 4.0 })
-    let sel_style = v.style(ui.Style { bg: .Some(ui.Color.srgb(48u8, 76u8, 128u8, 1.0)), pad: ui.Insets.all(8.0), radius: 4.0 })
-    let tray_style = v.style(ui.Style { bg: .Some(ui.Color.srgb(34u8, 30u8, 48u8, 1.0)), pad: ui.Insets.all(8.0), radius: 4.0 })
-    let hdr_style = v.style(ui.Style { color: .Some(ui.Color.srgb(235u8, 240u8, 255u8, 1.0)) })
-    let dim_style = v.style(ui.Style { color: .Some(ui.Color.srgb(160u8, 172u8, 196u8, 1.0)) })
-
-    let fi = visual_blood_core.active_form_index(s.project)
-    let form = s.project.forms[fi].clone()
-
-    v.row("ide_split", ui.Box { gap: 10.0, h: .Fill }) { mut v =>
-        // LEFT: Component Box / Toolbox
-        v.scroll("palette_scroll", ui.Box { w: .Fixed(210.0), h: .Fill, style: panel_style }) { mut v =>
-            v.col("palette_col", ui.Box { gap: 6.0 }) { mut v =>
-                v.text("pal_hdr", "COMPONENT BOX", hdr_style)
-                let items = visual_blood_core.default_palette()
-                let i: u64 = 0
-                while i < items.len() {
-                    let it = items[i].clone()
-                    let tag = if it.is_non_visual { "[NV]" } else { "[UI]" }
-                    v.button("pal_${i}", "${tag} ${it.kind}", Msg.AddFromPalette(it.kind.clone()))
-                    i = i + 1
-                }
-            }
-        }
-
-        // CENTER: Form Designer Canvas + Non-Visual Tray
-        v.col("center_col", ui.Box { gap: 10.0, w: .Fill, h: .Fill }) { mut v =>
-            v.scroll("canvas_scroll", ui.Box { w: .Fill, h: .Fill, style: canvas_style }) { mut v =>
-                v.col("canvas_inner", ui.Box { gap: 8.0 }) { mut v =>
-                    v.text("frm_hdr", "FORM: ${form.id} — ${form.title} (${form.width}x${form.height}, grid ${form.grid_size}px)", hdr_style)
-                    v.row("nudge_bar", ui.Box { gap: 6.0 }) { mut v =>
-                        v.button("n_left", "<- 8", Msg.NudgeSelected(-8, 0))
-                        v.button("n_right", "-> 8", Msg.NudgeSelected(8, 0))
-                        v.button("n_up", "^ 8", Msg.NudgeSelected(0, -8))
-                        v.button("n_down", "v 8", Msg.NudgeSelected(0, 8))
-                        v.button("n_w", "W+16", Msg.ResizeSelected(16, 0))
-                        v.button("n_h", "H+16", Msg.ResizeSelected(0, 16))
-                        v.button("n_del", "Delete", Msg.DeleteSelected)
-                    }
-                    let ci: u64 = 0
-                    while ci < form.components.len() {
-                        let c = form.components[ci].clone()
-                        let is_sel = c.id == s.selected_id
-                        let st = if is_sel { sel_style } else { card_style }
-                        v.col("comp_${ci}", ui.Box { gap: 2.0, style: st }) { mut v =>
-                            v.button("sel_${ci}", "[${c.kind}] ${c.id}: ${c.label}", Msg.SelectComponent(c.id.clone()))
-                            v.text("geo_${ci}", "pos=(${c.x}, ${c.y}) size=(${c.w}x${c.h}) bind='${c.binding}' onClick='${c.on_click}'", dim_style)
-                        }
-                        ci = ci + 1
-                    }
-                }
-            }
-
-            // Bottom Non-Visual DataModule Tray
-            v.col("nv_tray", ui.Box { gap: 6.0, style: tray_style }) { mut v =>
-                v.text("nv_hdr", "NON-VISUAL TRAY (DataModule & Capabilities)", hdr_style)
-                v.row("nv_row", ui.Box { gap: 8.0 }) { mut v =>
-                    let ni: u64 = 0
-                    while ni < form.non_visuals.len() {
-                        let nv = form.non_visuals[ni].clone()
-                        v.text("nv_${ni}", "[${nv.kind}] ${nv.id}", dim_style)
-                        ni = ni + 1
-                    }
-                }
-            }
-        }
-
-        // RIGHT: Object Inspector & Code Editor
-        v.scroll("inspector_scroll", ui.Box { w: .Fixed(340.0), h: .Fill, style: panel_style }) { mut v =>
-            v.col("inspector_col", ui.Box { gap: 8.0 }) { mut v =>
-                v.text("insp_hdr", "OBJECT INSPECTOR", hdr_style)
-                v.row("insp_tabs", ui.Box { gap: 6.0 }) { mut v =>
-                    v.button("tab_props", if s.inspector_tab == .Properties { "* Props" } else { "Props" }, Msg.SetInspectorTab(.Properties))
-                    v.button("tab_events", if s.inspector_tab == .Events { "* Events" } else { "Events" }, Msg.SetInspectorTab(.Events))
-                    v.button("tab_code", if s.inspector_tab == .Code { "* Code" } else { "Code" }, Msg.SetInspectorTab(.Code))
-                }
-                match s.inspector_tab {
-                    .Properties => {
-                        match find_selected(s) {
-                            .Some(c) => {
-                                v.text("sel_id", "ID: ${c.id} (${c.kind})", hdr_style)
-                                v.text("sel_xy", "Rect: x=${c.x} y=${c.y} w=${c.w} h=${c.h}", dim_style)
-                                v.field("prop_label", "Label", c.label, ui.FieldSpec {}, |move v: str| Msg.EditLabel(v))
-                                v.field("prop_text", "Text", c.text, ui.FieldSpec {}, |move v: str| Msg.EditText(v))
-                                v.field("prop_bind", "Data Binding", c.binding, ui.FieldSpec {}, |move v: str| Msg.EditBinding(v))
-                            },
-                            .None => v.text("no_sel", "Click a component on the form to inspect it.", dim_style),
-                        }
-                    },
-                    .Events => {
-                        match find_selected(s) {
-                            .Some(c) => {
-                                v.text("ev_id", "Events for ${c.id}", hdr_style)
-                                v.field("ev_click", "on_click", c.on_click, ui.FieldSpec {}, |move v: str| Msg.EditOnClick(v))
-                                v.field("ev_change", "on_change", c.on_change, ui.FieldSpec {}, |move v: str| Msg.EditOnChange(v))
-                            },
-                            .None => v.text("no_ev", "Select a component to wire events.", dim_style),
-                        }
-                    },
-                    .Code => {
-                        v.text("code_hdr", "Generated Blood Unit (${form.id}_unit):", hdr_style)
-                        v.text("code_body", visual_blood_core.emit_blood_unit(form), dim_style)
-                    },
-                }
-            }
-        }
-    }
-}
-
-fn draw_run_mode(s: IdeState, mut v: ui.View<Msg>) {
-    let panel_style = v.style(ui.Style { bg: .Some(ui.Color.srgb(24u8, 28u8, 38u8, 1.0)), pad: ui.Insets.all(12.0), radius: 6.0 })
-    let row_style = v.style(ui.Style { bg: .Some(ui.Color.srgb(34u8, 40u8, 52u8, 1.0)), pad: ui.Insets.xy(8.0, 5.0), radius: 4.0 })
-    let sel_style = v.style(ui.Style { bg: .Some(ui.Color.srgb(48u8, 82u8, 134u8, 1.0)), pad: ui.Insets.xy(8.0, 5.0), radius: 4.0 })
-    let hdr_style = v.style(ui.Style { color: .Some(ui.Color.srgb(240u8, 244u8, 255u8, 1.0)) })
-    let dim_style = v.style(ui.Style { color: .Some(ui.Color.srgb(165u8, 178u8, 200u8, 1.0)) })
-
-    v.col("run_root", ui.Box { gap: 10.0, h: .Fill }) { mut v =>
-        // Filter Bar + Refresh + Count
-        v.row("run_bar", ui.Box { gap: 10.0, style: panel_style }) { mut v =>
-            v.text("sks_hdr", "visual-boekhouden-sks — Journaal (SQLite)", hdr_style)
-            v.field("sks_filter", "Filter (omschrijving / status / datum)", s.filter_text, ui.FieldSpec {}, |move v: str| Msg.FilterChanged(v))
-            v.button("sks_refresh", "Ververs", Msg.RefreshData)
-            v.text("sks_cnt", "${s.rows.len()} posten", dim_style)
-        }
-
-        if !s.db_error.is_empty() {
-            v.text("db_err", s.db_error, hdr_style)
-        }
-
-        // Journaal TDataGrid
-        v.scroll("grid_scroll", ui.Box { w: .Fill, h: .Fill, style: panel_style }) { mut v =>
-            v.col("grid_col", ui.Box { gap: 4.0 }) { mut v =>
-                v.text("grid_hdr", "ID | Datum | Status | Bron | Bedrag | Omschrijving", hdr_style)
-                let i: u64 = 0
-                while i < s.rows.len() {
-                    let r = s.rows[i].clone()
-                    let st = if r.id == s.selected_post_id { sel_style } else { row_style }
-                    let amt = visual_blood_core.format_euro_cents(r.totaal_centen)
-                    v.row("jrow_${i}", ui.Box { gap: 8.0, style: st }) { mut v =>
-                        v.button("jbtn_${i}", "#${r.id} | ${r.datum} | ${r.status} | ${amt} | ${r.omschrijving}", Msg.SelectPost(r.id))
-                    }
-                    i = i + 1
-                }
-            }
-        }
-
-        // Post Detail Regels Card
-        v.col("detail_card", ui.Box { gap: 4.0, style: panel_style }) { mut v =>
-            v.text("det_hdr", "Post #${s.selected_post_id} — Journaalregels (Debet / Credit)", hdr_style)
-            let ri: u64 = 0
-            while ri < s.selected_regels.len() {
-                let rg = s.selected_regels[ri].clone()
-                let deb = visual_blood_core.format_euro_cents(rg.debet)
-                let cred = visual_blood_core.format_euro_cents(rg.credit)
-                v.text("rg_${ri}", "${rg.rekening_code} ${rg.rekening_naam}  |  Debet: ${deb}  |  Credit: ${cred}", dim_style)
-                ri = ri + 1
-            }
-        }
-    }
-}
-
-pub fn draw(s: IdeState, mut v: ui.View<Msg>) {
-    let status_style = v.style(ui.Style { color: .Some(ui.Color.srgb(150u8, 170u8, 195u8, 1.0)) })
-    v.col("root", ui.Box { gap: 8.0, pad: ui.Insets.all(12.0), h: .Fill }) { mut v =>
-        draw_toolbar(s, mut v)
-        match s.mode {
-            .Design => draw_design_mode(s, mut v),
-            .Run => draw_run_mode(s, mut v),
-        }
-        v.text("status_bar", s.status, status_style)
-    }
-}
-
-pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost } {
-        let initial = load_state_from_disk(DEFAULT_PROJECT_PATH)
-        ui.app.run(
-            "Visual Blood RAD IDE — visual-boekhouden-sks",
-            1280.0,
-            820.0,
-            move initial,
-            draw,
-            |mut s: IdeState, move msg: Msg, mut cmds: ui.Cmds<Msg>| {
-                on_live(mut s, move msg, mut cmds)
-            },
-        )
     }
 }

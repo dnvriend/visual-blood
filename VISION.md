@@ -1,6 +1,6 @@
 # Visual-Blood — Vision & Goals
 
-**Visual-Blood** is a full **Borland Delphi / Visual Basic-inspired Visual RAD IDE** and **enterprise-AI application engine** built in [Blood](https://blood-lang.org) for native macOS applications — **agent-first, human-second, with realtime live updates**.
+**Visual-Blood** is a full **Blood Visual RAD IDE** and **enterprise-AI application engine** built in [Blood](https://blood-lang.org) for native macOS applications — **agent-first, human-second, with realtime live updates**.
 
 ## Core Experience (Human + AI Together)
 
@@ -27,7 +27,7 @@ We eat our own dogfood immediately: our first real Visual-Blood application is a
 | `FEAT-1` | Epic | Core Form IR, Component SDK & Capability Wiring |
 | `FEAT-2` | Epic | Agent-First Control Plane & MCP Server (`visual-blood-mcp`) with Realtime IDE Updates |
 | `FEAT-3` | Epic | Native macOS Visual RAD IDE (Form Designer, Component Box, Object Inspector, Code Editor) |
-| `FEAT-4` | Epic | Database Drivers (SQLite #1, MySQL #2) & Delphi-Style Data-Binding Components |
+| `FEAT-4` | Epic | Database Drivers (SQLite #1, MySQL #2) & Blood Data-Binding Components |
 | `FEAT-5` | Epic | Web, Observability, Metrics & MCP Platform Components |
 | `FEAT-6` | Epic | Enterprise-AI Engine — Schedulers, Swarms & Agentic Patterns |
 | `FEAT-7` | Epic | Dogfood #1: Port `boekhouden-sks-app` to Visual-Blood (SQLite) & Multi-Project Reuse |
