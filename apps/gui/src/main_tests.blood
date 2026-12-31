@@ -1784,7 +1784,79 @@ test "Audacity DAW components: live IDE previews, zero-overhead opt-in deps, TFr
         assert ws_txt.contains("\"audio_dsp\"")
         assert ws_txt.contains("\"audio_io\"")
         assert !ws_txt.contains("\"audio_ui\"")
-        let pkg_manifest = "Package {\n    name: \"audacity_studio_unit\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"audacity_studio_unit.main\"\n    caps: [.Fs, .Clock, .Random, .Stdio, .Env, .Process, .Scheduler]\n    deps: [\n${emit_daw_pkg_deps(s.project)}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.10.3\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+        let pkg_manifest = "Package {\n    name: \"audacity_studio_unit\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"audacity_studio_unit.main\"\n    caps: [.Fs, .Clock, .Random, .Stdio, .Env, .Process, .Scheduler]\n    deps: [\n${emit_daw_pkg_deps(s.project)}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.11.1\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
         std.sys.write_text("${stage_dir}/package.blood", pkg_manifest)?
     }
+}
+
+test "Menu-bar companion app codegen: TPieChart, TStatusBarIcon, TTimer, TProcessRunner, and LSUIElement" {
+    let f = visual_blood_core.Form {
+        id: "frmPlasma",
+        title: "Plasma GPU",
+        width: 400,
+        height: 540,
+        components: [
+            visual_blood_core.Component {
+                id: "pie_jobs",
+                kind: "TPieChart",
+                label: "Scheduled Jobs",
+                text: "Running:1:#38BDF8 | Succeeded:12:#22C55E | Failed:5:#EF4444 | Cancelled:5:#F59E0B",
+            },
+            visual_blood_core.Component { id: "btn_refresh", kind: "TButton", label: "Refresh", on_click: "on_refresh" },
+        ],
+        non_visuals: [
+            visual_blood_core.NonVisual {
+                id: "tray_plasma",
+                kind: "TStatusBarIcon",
+                target: "popover",
+                query: "title=43 · L4;width=400;height=540;menu_bar_only=true;donut=false",
+            },
+            visual_blood_core.NonVisual {
+                id: "poll_plasma",
+                kind: "TTimer",
+                target: "3000",
+                query: "enabled=true",
+            },
+            visual_blood_core.NonVisual {
+                id: "cli_plasma",
+                kind: "TProcessRunner",
+                target: "plasma",
+                query: "status --json",
+            },
+        ],
+    }
+    let p = visual_blood_core.Project {
+        name: "PlasmaUI",
+        main_form: "frmPlasma",
+        active_form: "frmPlasma",
+        options: visual_blood_core.ProjectOptions {
+            app_name: "PlasmaUI",
+            bundle_id: "dev.dennisvriend.plasma-ui",
+            menu_bar_only: true,
+        },
+        forms: [f],
+    }
+    assert project_is_menu_bar_only(p)
+    let src = emit_project_main("plasma_ui_unit", p, "dark")
+    assert src.contains("pub struct TPieChart")
+    assert src.contains("pub struct TStatusBarIcon")
+    assert src.contains("pub fn rad_find_bin")
+    assert src.contains("pub fn rad_exec_cli")
+    assert src.contains("menu_bar_only: true")
+    assert src.contains("status_item_popover(")
+    assert src.contains("blood_swift_kit.set_poll_ms(3000u64)")
+    assert src.contains("on_form_event(mut app, \"app_start\", \"\")")
+    assert src.contains("on_form_event(mut app, \"timer_tick\", \"poll_plasma\")")
+    assert src.contains("\"status_icon_click\" =>")
+    assert src.contains("\"status_quit\" => close_app(mut app)")
+    assert src.contains("[\"#38BDF8\"]") || src.contains("\"Running\", \"1\", \"#38BDF8\"")
+
+    let plist = emit_info_plist_ex("PlasmaUI", "PlasmaUI", "dev.dennisvriend.plasma-ui", "0.1.0", "1", "15.0", "", true)
+    assert plist.contains("<key>LSUIElement</key><true/>")
+
+    let s = new_state_in_memory()
+    s.project = p
+    let win = build_window(s)
+    let win_json = std.json.encode(win)
+    assert win_json.contains("Scheduled Jobs")
 }

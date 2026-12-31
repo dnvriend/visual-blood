@@ -4,9 +4,9 @@
 
 # Visual Blood
 
-**Agent-first, 100% pure Blood native macOS visual RAD IDE and application builder** — **151 built-in components** across **16 categories**, zero Swift/Objective-C in `apps/` or `pkg/`, zero Homebrew runtime dependencies, and realtime AI parity over MCP.
+**Agent-first, 100% pure Blood native macOS visual RAD IDE and application builder** — **155 built-in components** across **16 categories**, zero Swift/Objective-C in `apps/` or `pkg/`, zero Homebrew runtime dependencies, and realtime AI parity over MCP.
 
-Built with **[Blood `0.0.28`](https://github.com/anomalyco/blood)** · Powered by **[`blood-swift-kit` `v0.10.3`](https://github.com/dnvriend/blood-swift-kit)** · **[`blood-aws 1.5.0`](https://github.com/guizmaii-opensource/blood-aws)**
+Built with **[Blood `0.0.28`](https://github.com/anomalyco/blood)** · Powered by **[`blood-swift-kit` `v0.11.1`](https://github.com/dnvriend/blood-swift-kit)** · **[`blood-aws 1.5.0`](https://github.com/guizmaii-opensource/blood-aws)**
 
 ---
 
@@ -18,7 +18,7 @@ Built with **[Blood `0.0.28`](https://github.com/anomalyco/blood)** · Powered b
 
 ---
 
-## Architecture, Workspace & 151-Component Palette
+## Architecture, Workspace & 155-Component Palette
 
 | Architecture | Visual RAD Workspace |
 |---|---|
@@ -32,13 +32,13 @@ Built with **[Blood `0.0.28`](https://github.com/anomalyco/blood)** · Powered b
 
 ---
 
-## Component Palette at a Glance (151 Components)
+## Component Palette at a Glance (155 Components)
 
-Visual Blood ships **75 native macOS visual controls** ([`pkg/core/src/palette.blood`](pkg/core/src/palette.blood)) and **76 non-visual capability components** ([`pkg/core/src/registry.blood`](pkg/core/src/registry.blood)) with **zero-overhead opt-in codegen** — dependencies, Blood capability ceilings (`caps: [...]`), and runtime helpers are emitted only for components actually placed on a form.
+Visual Blood ships **76 native macOS visual controls** ([`pkg/core/src/palette.blood`](pkg/core/src/palette.blood)) and **79 non-visual capability components** ([`pkg/core/src/registry.blood`](pkg/core/src/registry.blood)) with **zero-overhead opt-in codegen** — dependencies, Blood capability ceilings (`caps: [...]`), and runtime helpers are emitted only for components actually placed on a form.
 
 | Category | Count | Highlights |
 |---|---:|---|
-| **Visual Controls (Core)** | **42** | `TDataGrid`, `TChart`, `TMarkdown`, `TFormBuilder`, `TChatView`, `TFrame` (recursive visual composition), `TSplitView`, `TDropZone`, `TFilterBar`, `TOutlineList`, `TDatePicker`, `TColorPicker`, `TGauge` |
+| **Visual Controls (Core)** | **43** | `TDataGrid`, `TChart`, `TPieChart` (Swift Charts pie/donut), `TMarkdown`, `TFormBuilder`, `TChatView`, `TFrame` (recursive visual composition), `TSplitView`, `TDropZone`, `TFilterBar`, `TOutlineList`, `TDatePicker`, `TColorPicker`, `TGauge` |
 | **Timeline & Media / 3D & Scene** | **9** | **6 Visual**: `TTimeline`, `TDirectorTimeline` (`visual_blood_timeline_ui`), `TViewport3D` (Metal 3 `MTKView`, 4x MSAA, GPU Pick ID, gizmos), `TMetalSurface`, `TBgpuViewport`, `TAssetBrowser3D` · **3 Non-Visual**: `TScene3DDirector`, `TGlbLoader` (`visual_blood_scene3d`), `TAudioTimelineSync` (`AVAudioPlayer`) |
 | **Audio & DAW Visual Controls** | **27** | **Audacity DAW (8)**: `TAudacityTransport`, `TTrackHeaderRail`, `TWaveformTimeline`, `TDualLevelMeters`, `TEffectRackPanel`, `TSpectrumPlotter`, `TUndoHistoryPanel`, `TAudacityWorkbench` · **Takt Groovebox (19)**: `TTaktWorkbench`, `TTransportBar`, `TAudioTimeline`, `TStereoMeterScope`, `TParamFaderDeck` & 13 atomic controls |
 | **Audio & DAW Engines (Non-Visual)** | **5** | `TAudioProject` (`visual_blood_audio_store` SQLite `.vba` NLE + mipmaps + CoW undo), `TAudioDspRack` (`visual_blood_audio_dsp` `caps: []` FFT/STFT + 27 effects), `TAudioIoEngine` & `TAudioRecorder` (`visual_blood_audio_io` CoreAudio + WAV/FLAC/AIFF/CAF/M4A/MP3), `TAudioEngine` (Takt synth/sequencer) |
@@ -47,7 +47,7 @@ Visual Blood ships **75 native macOS visual controls** ([`pkg/core/src/palette.b
 | **AWS SDK v1.5.0** | **11** | `TAwsService`, `TAwsS3`, `TAwsDynamoDB`, `TAwsSqs`, `TAwsSns`, `TAwsLambda` (Extensions + typed events + `baws add otel`), `TAwsEventBridge`, `TAwsBedrock`, `TAwsIamSts`, `TAwsCloudFront` (signed URLs & cookies), `TAwsElastiCache` (ElastiCache & MemoryDB IAM tokens) |
 | **Business & Documents** | **11** | `TPdfDocument`, `TOfficeDocument` (DOCX/XLSX/PPTX), `TTemplateEngine`, `TScriptSandbox` (`caps: []`), `TRssFeed`, `TCsvStore`, `TXmlParser` (`camt.053`), `TDecimal`, `TFileWatcher`, `TArchive`, `TPrinter` (CUPS) |
 | **EnterpriseAI** | **9** | `TJobQueue`, `TWorkflowGraph`, `TAgentRunner` (approval gates), `TSmtpMailer` (port 465 implicit TLS + outbox), `TLlmClient`, `TMailer`, `TVoiceRecorder`, `TScheduler`, `TSwarmBus` |
-| **Auth, Observability & macOS** | **7** | `TUserStore`, `TAuthMiddleware`, `TAuthProvider`, `TLogger` (JSONL), `TOtelExporter`, `TSecretScanner` (zero-echo sniffer), `TMainMenu` |
+| **Auth, Observability & macOS** | **10** | `TUserStore`, `TAuthMiddleware`, `TAuthProvider`, `TLogger` (JSONL), `TOtelExporter`, `TSecretScanner` (zero-echo sniffer), `TMainMenu`, `TStatusBarIcon` (`NSStatusItem` Retina pie + `NSPopover` + `LSUIElement`), `TTimer`, `TProcessRunner` |
 
 > **Standalone Reusable Packages:** Both the 4 Audacity DAW packages (`visual_blood_audio_store`, `visual_blood_audio_dsp`, `visual_blood_audio_io`, `visual_blood_daw_ui`) and the pure-Blood 3D/Timeline packages (`visual_blood_timeline_ui`, `visual_blood_scene3d`) have zero circular dependencies and can be imported individually into any external Blood `0.0.28` project — see **[`docs/components.md`](docs/components.md)**, **[`projects/audacity-studio/README.md`](projects/audacity-studio/README.md)**, and **[`projects/scene3d-studio/README.md`](projects/scene3d-studio/README.md)**.
 
@@ -80,7 +80,7 @@ More details in **[`docs/examples.md`](docs/examples.md)**.
 
 ## Documentation
 
-- **[Component Catalog (`docs/components.md`)](docs/components.md)** — all 151 visual & non-visual components + Standalone Package Reusability Guide
+- **[Component Catalog (`docs/components.md`)](docs/components.md)** — all 155 visual & non-visual components + Standalone Package Reusability Guide
 - **[Example Projects (`docs/examples.md`)](docs/examples.md)** — walkthrough of all 12 included `.vbf.json` demos
 - **[Architecture (`docs/architecture.md`)](docs/architecture.md)** — workspace layout, zero-overhead opt-in codegen, and MCP parity
 - **[Vision & Roadmap (`VISION.md`)](VISION.md)** — long-term goals and epics
@@ -91,7 +91,7 @@ More details in **[`docs/examples.md`](docs/examples.md)**.
 
 ```sh
 make build        # compile release CLI, drivers staticlib, and native macOS GUI
-make test         # run all 111 Blood unit, core, CLI, and headless GUI tests
+make test         # run all 112 Blood unit, core, CLI, and headless GUI tests
 make dist         # sign and package dist/visual-blood and dist/VisualBlood.app
 make run-gui      # launch native macOS VisualBlood.app
 make media-stills # regenerate canonical Bloodshot hero, architecture, workspace, palette & OG PNGs

@@ -61,6 +61,7 @@ pub struct ProjectOptionsDraft {
     pub obs_trace_ui: bool = true
     pub obs_trace_http: bool = true
     pub obs_trace_db: bool = true
+    pub menu_bar_only: bool = false
 }
 
 pub fn options_draft_from_project(p: visual_blood_core.Project) -> ProjectOptionsDraft {
@@ -80,6 +81,7 @@ pub fn options_draft_from_project(p: visual_blood_core.Project) -> ProjectOption
         obs_trace_ui: p.options.obs_trace_ui,
         obs_trace_http: p.options.obs_trace_http,
         obs_trace_db: p.options.obs_trace_db,
+        menu_bar_only: p.options.menu_bar_only,
     }
 }
 
@@ -99,6 +101,7 @@ pub fn apply_options_draft(mut p: visual_blood_core.Project, d: ProjectOptionsDr
         obs_trace_ui: d.obs_trace_ui,
         obs_trace_http: d.obs_trace_http,
         obs_trace_db: d.obs_trace_db,
+        menu_bar_only: d.menu_bar_only,
     }
     visual_blood_core.set_main_form(mut p, d.main_form.clone())
 }
@@ -188,6 +191,9 @@ pub fn build_project_options_sheet(s: IdeState) -> blood_swift_kit.Node {
                 blood_swift_kit.text_field("Path to AppIcon.icns", d.icon_path, "po_icon_path"),
                 blood_swift_kit.button("Browse…", "po_browse_icon", ""),
             ]),
+        ]),
+        blood_swift_kit.hstack(12.0, 0.0, [
+            blood_swift_kit.toggle("Menu Bar Only (LSUIElement · No Dock Icon)", d.menu_bar_only, "po_menu_bar_only"),
         ]),
         blood_swift_kit.card("Output Bundle", "${d.output_dir}/${eff_name}.app  ·  ${eff_bid}  ·  v${d.short_version} (${d.build_number})", []),
         blood_swift_kit.disclosure_group("Observability (OpenTelemetry & JSONL Auto-Instrumentation)", false, [

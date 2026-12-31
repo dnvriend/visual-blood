@@ -20,7 +20,9 @@ fn parse_chart_points(text: str) -> Vec<Vec<str>> {
         let trimmed = part.trim()
         if !trimmed.is_empty() {
             let pair = trimmed.split(":")
-            if pair.len() >= 2 {
+            if pair.len() >= 3 {
+                pts.push([pair[0].trim(), pair[1].trim(), pair[2].trim()])
+            } else if pair.len() >= 2 {
                 pts.push([pair[0].trim(), pair[1].trim()])
             }
         }
@@ -78,6 +80,7 @@ fn render_component_node(c: visual_blood_core.Component, action_prefix: str) -> 
         "TCard" => blood_swift_kit.card(c.label, c.text, []),
         "TToast" => blood_swift_kit.toast(c.label, if c.text.is_empty() { "checkmark.circle.fill" } else { c.text }, "ok"),
         "TChart" => blood_swift_kit.chart(c.label, "bar", parse_chart_points(c.text)),
+        "TPieChart" => blood_swift_kit.pie_chart(c.label, "donut", parse_chart_points(c.text)),
         "TMenuButton" => {
             let mitems: Vec<blood_swift_kit.MenuItem> = []
             for label in split_pipe(c.text) {

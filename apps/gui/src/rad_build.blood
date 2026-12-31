@@ -131,6 +131,7 @@ pub fn control_props_for_kind(kind: str) -> Vec<str> {
         | "TDualLevelMeters" | "TEffectRackPanel" | "TSpectrumPlotter"
         | "TUndoHistoryPanel" | "TAudacityWorkbench" => ["caption", "visible"],
         "TChart" => ["caption", "style", "points", "visible"],
+        "TPieChart" => ["caption", "style", "center_label", "points", "visible"],
         "TViewport3D" => ["caption", "viewport_id", "camera_mode", "model_path", "wireframe", "show_gizmos", "show_grid", "fov_deg", "time_sec", "selected_pick_id", "visible"],
         "TMetalSurface" | "TBgpuViewport" => ["caption", "surface_id", "tick_fps", "visible"],
         "TAssetBrowser3D" => ["caption", "root_dir", "filter_kind", "show_presets", "selected_asset", "visible"],
@@ -189,6 +190,7 @@ fn control_struct_type(kind: str) -> str {
         | "TDualLevelMeters" | "TEffectRackPanel" | "TSpectrumPlotter"
         | "TUndoHistoryPanel" | "TAudacityWorkbench" => "TDawControl",
         "TChart" => "TChart",
+        "TPieChart" => "TPieChart",
         "TViewport3D" => "TViewport3D",
         "TMetalSurface" | "TBgpuViewport" => "TMetalSurface",
         "TAssetBrowser3D" => "TAssetBrowser3D",
@@ -280,7 +282,15 @@ pub fn emit_handler_unit_for(unit_ns: str, form: visual_blood_core.Form, is_main
         }
     }
     if is_main {
-        out = "${out}\npub fn on_form_event(mut app: App, action: str, value: str) {\n    app.${fname}.status = \"Event $${action}: $${value}\"\n}\n"
+        let has_sb_or_tm = false
+        for nv in form.non_visuals {
+            if nv.kind == "TStatusBarIcon" || nv.kind == "TTimer" { has_sb_or_tm = true }
+        }
+        if has_sb_or_tm {
+            out = "${out}\npub fn on_form_event(mut app: App, action: str, value: str) {\n    match action {\n        \"app_start\" | \"timer_tick\" | \"status_icon_click\" | \"status_refresh\" => {\n            app.${fname}.status = \"Updated\"\n        },\n        _ => app.${fname}.status = \"Event $${action}: $${value}\",\n    }\n}\n"
+        } else {
+            out = "${out}\npub fn on_form_event(mut app: App, action: str, value: str) {\n    app.${fname}.status = \"Event $${action}: $${value}\"\n}\n"
+        }
     } else {
         out = "${out}\npub fn on_${fname}_closed(mut app: App, result: ModalResult) {\n    if result == .Ok {\n        app.${fname}.status = \"Confirmed\"\n    }\n}\n"
     }
@@ -330,7 +340,12 @@ fn emit_chart_points_literal(pipe_text: str) -> str {
         let k = if kv.len() > 0 { escape_blood_str(kv[0].trim()) } else { "Item" }
         let v = if kv.len() > 1 { escape_blood_str(kv[1].trim()) } else { "0" }
         if !first { out = "${out}, " }
-        out = "${out}[\"${k}\", \"${v}\"]"
+        if kv.len() >= 3 && !kv[2].trim().is_empty() {
+            let col = escape_blood_str(kv[2].trim())
+            out = "${out}[\"${k}\", \"${v}\", \"${col}\"]"
+        } else {
+            out = "${out}[\"${k}\", \"${v}\"]"
+        }
         first = false
     }
     "${out}]"
@@ -379,6 +394,7 @@ fn emit_control_expr_with_children(project: visual_blood_core.Project, form: vis
         "THStack" => "blood_swift_kit.hstack(8.0, 4.0, ${children_expr})",
         "TSplitView" => "blood_swift_kit.hsplit(${children_expr})",
         "TChart" => "blood_swift_kit.chart(form.${fid}.caption.clone(), form.${fid}.style.clone(), form.${fid}.points.clone())",
+        "TPieChart" => "blood_swift_kit.Node { kind: \"chart\", label: form.${fid}.caption.clone(), style: form.${fid}.style.clone(), value: form.${fid}.center_label.clone(), rows: form.${fid}.points.clone() }",
         "TViewport3D" => "blood_swift_kit.metal_viewport(form.${fid}.viewport_id.clone(), \"${ev}\")",
         "TMetalSurface" | "TBgpuViewport" => "blood_swift_kit.metal_surface(form.${fid}.surface_id.clone(), \"${ev}\")",
         "TAssetBrowser3D" => "rad_asset_browser3d_node(form.${fid}, \"${ev}\")",
@@ -465,6 +481,10 @@ fn emit_control_init(f: visual_blood_core.Form, c: visual_blood_core.Component) 
         "TChart" => {
             let pts_lit = emit_chart_points_literal(c.text)
             "TChart { caption: \"${lbl}\", style: \"bar\", points: ${pts_lit}, visible: true }"
+        },
+        "TPieChart" => {
+            let pts_lit = emit_chart_points_literal(c.text)
+            "TPieChart { caption: \"${lbl}\", style: \"donut\", center_label: \"total\", points: ${pts_lit}, visible: true }"
         },
         "TViewport3D" => {
             let vid = if txt.is_empty() { "main" } else { txt }
@@ -637,12 +657,122 @@ pub fn expand_form_frames(project: visual_blood_core.Project, raw_f: visual_bloo
     f
 }
 
+fn rad_query_kv(query: str, key: str, fallback: str) -> str {
+    let prefix = "${key}="
+    for part in query.split(";") {
+        let p = part.trim()
+        if p.starts_with(prefix) {
+            return p[prefix.len()..p.len()].trim().clone()
+        }
+    }
+    fallback.clone()
+}
+
+fn project_has_nv_kind_rad(project: visual_blood_core.Project, kind: str) -> bool {
+    for f in project.forms {
+        for nv in f.non_visuals {
+            if nv.kind == kind && nv.enabled { return true }
+        }
+    }
+    false
+}
+
+fn project_primary_status_bar(project: visual_blood_core.Project) -> (str, str, visual_blood_core.NonVisual) {
+    let empty_nv = visual_blood_core.NonVisual { id: "", kind: "" }
+    for f in project.forms {
+        for nv in f.non_visuals {
+            if nv.kind == "TStatusBarIcon" && nv.enabled {
+                return (form_field_name(f.id), safe_ident(nv.id), nv.clone())
+            }
+        }
+    }
+    ("", "", empty_nv)
+}
+
+fn project_primary_timer(project: visual_blood_core.Project) -> (str, str, str, u64) {
+    for f in project.forms {
+        for nv in f.non_visuals {
+            if nv.kind == "TTimer" && nv.enabled {
+                let raw_ms = try { std.text.parse_i64(nv.target.trim())? } catch { _ => 3000 }
+                let clamped = if raw_ms < 100 { 100 } else if raw_ms > 3600000 { 3600000 } else { raw_ms }
+                return (form_field_name(f.id), safe_ident(nv.id), nv.id.clone(), clamped.to_u64())
+            }
+        }
+    }
+    ("", "", "", 0u64)
+}
+
+pub fn project_is_menu_bar_only(project: visual_blood_core.Project) -> bool {
+    if project.options.menu_bar_only { return true }
+    let (sb_fname, _, sb_nv) = project_primary_status_bar(project)
+    if !sb_fname.is_empty() {
+        let mb = rad_query_kv(sb_nv.query, "menu_bar_only", "true")
+        return mb == "true" || mb == "1"
+    }
+    false
+}
+
+fn emit_process_runner_helpers(has_proc: bool) -> str {
+    if !has_proc { return "" }
+    let out = "// --- Local CLI Process Runner Helpers (TProcessRunner) ---\n"
+    out = "${out}pub fn rad_find_bin(name: str) -> str needs { std.sys.Env, std.sys.Fs } {\n"
+    out = "${out}    if name.starts_with(\"/\") {\n"
+    out = "${out}        return name.clone()\n"
+    out = "${out}    }\n"
+    out = "${out}    let home = match std.sys.Env.var(\"HOME\") {\n"
+    out = "${out}        .Some(h) => h,\n"
+    out = "${out}        .None => \"/Users/dennisvriend\",\n"
+    out = "${out}    }\n"
+    out = "${out}    let candidates: Vec<str> = [\n"
+    out = "${out}        \"$${home}/.local/bin/$${name}\",\n"
+    out = "${out}        \"$${home}/.blood/bin/$${name}\",\n"
+    out = "${out}        \"/opt/homebrew/bin/$${name}\",\n"
+    out = "${out}        \"/usr/local/bin/$${name}\",\n"
+    out = "${out}        \"/usr/bin/$${name}\",\n"
+    out = "${out}    ]\n"
+    out = "${out}    for c in candidates {\n"
+    out = "${out}        let ok = try { std.sys.Fs.exists(c)? } catch { std.sys.IoError { .. } => false }\n"
+    out = "${out}        if ok { return c.clone() }\n"
+    out = "${out}    }\n"
+    out = "${out}    name.clone()\n"
+    out = "${out}}\n\n"
+    out = "${out}pub fn rad_exec_cli(program: str, args: Vec<str>, timeout_ms: u64) -> (bool, str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {\n"
+    out = "${out}    let bin = rad_find_bin(program)\n"
+    out = "${out}    let t_ns = if timeout_ms == 0u64 { 10000000000u64 } else { timeout_ms * 1000000u64 }\n"
+    out = "${out}    let cmd = std.sys.Command {\n"
+    out = "${out}        program: bin,\n"
+    out = "${out}        args: args.clone(),\n"
+    out = "${out}        cwd: \"\",\n"
+    out = "${out}        stdout: std.sys.Stream.Capture,\n"
+    out = "${out}        stderr: std.sys.Stream.MergeStdout,\n"
+    out = "${out}        timeout_ns: t_ns,\n"
+    out = "${out}    }\n"
+    out = "${out}    try {\n"
+    out = "${out}        let out = std.sys.Process.run_status(cmd)?\n"
+    out = "${out}        let ok = match out.status {\n"
+    out = "${out}            .Code { code } => code == 0,\n"
+    out = "${out}            _ => false,\n"
+    out = "${out}        }\n"
+    out = "${out}        (ok, out.stdout)\n"
+    out = "${out}    } catch {\n"
+    out = "${out}        err => (false, \"Process error: $${std.text.show(err)}\"),\n"
+    out = "${out}    }\n"
+    out = "${out}}\n\n"
+    out
+}
+
 /// Generate multi-form `main.blood` with `App`, `ModalResult`, per-form typed structs,
-/// hierarchical layouts, native macOS dialogs, `TMainMenu`, `TSqliteConnection`/`TQuery`/`TDataSource`
-/// data-binding helpers, `Window.sheet` (modal), and `Window.panels` (modeless) rendering.
+/// hierarchical layouts, native macOS dialogs, `TMainMenu`, `TStatusBarIcon`, `TTimer`, `TProcessRunner`,
+/// `TSqliteConnection`/`TQuery`/`TDataSource` data-binding helpers, `Window.sheet` (modal), and `Window.panels` (modeless) rendering.
 pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appearance: str) -> str {
     let main_id = visual_blood_core.main_form_id(project)
     let main_fname = form_field_name(main_id)
+    let (sb_fname, sb_nvid, _) = project_primary_status_bar(project)
+    let has_status_bar = !sb_fname.is_empty()
+    let (tm_fname, tm_nvid, tm_raw_id, tm_ms) = project_primary_timer(project)
+    let has_timer = !tm_fname.is_empty()
+    let has_proc_runner = project_has_nv_kind_rad(project, "TProcessRunner")
+    let is_menu_bar_only = project_is_menu_bar_only(project)
     let app_name = escape_blood_str(if project.name.is_empty() { main_id.clone() } else { project.name.clone() })
     let app_theme = escape_blood_str(appearance)
 
@@ -822,6 +952,18 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
             if nv.kind == "TAudioEngine" {
                 c_fields = "${c_fields}    pub ${nvid}_state: visual_blood_audio_ui.StudioState\n"
                 c_inits = "${c_inits}                ${nvid}_state: visual_blood_audio_ui.default_studio_state(),\n"
+            }
+            if nv.kind == "TStatusBarIcon" {
+                let sb_sym = escape_blood_str(rad_query_kv(nv.query, "symbol", "chart.pie.fill"))
+                let sb_title = escape_blood_str(rad_query_kv(nv.query, "title", ""))
+                let sb_tip = escape_blood_str(rad_query_kv(nv.query, "tooltip", project.name.clone()))
+                let sb_w = try { std.text.parse_i64(rad_query_kv(nv.query, "width", "380"))? } catch { _ => 380 }
+                let sb_h = try { std.text.parse_i64(rad_query_kv(nv.query, "height", "520"))? } catch { _ => 520 }
+                let sb_pop = if nv.target.trim() == "menu" { "false" } else { "true" }
+                let sb_donut = if rad_query_kv(nv.query, "donut", "false") == "true" { "true" } else { "false" }
+                let sb_mbo = if rad_query_kv(nv.query, "menu_bar_only", "true") == "false" { "false" } else { "true" }
+                c_fields = "${c_fields}    pub ${nvid}_icon: TStatusBarIcon\n"
+                c_inits = "${c_inits}                ${nvid}_icon: TStatusBarIcon { symbol: \"${sb_sym}\", title: \"${sb_title}\", tooltip: \"${sb_tip}\", pie_slices: [], pie_donut: ${sb_donut}, popover_mode: ${sb_pop}, popover_w: ${sb_w}.0, popover_h: ${sb_h}.0, menu_bar_only: ${sb_mbo}, enabled: ${nv_en} },\n"
             }
 
             if nv.kind == "TMainMenu" {
@@ -1266,6 +1408,10 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
     out = "${out}pub struct ChatMessage { pub role: str, pub content: str }\n"
     out = "${out}pub struct TChatView { pub caption: str, pub system_prompt: str = \"\", pub placeholder: str = \"Ask anything... (Press Enter to send)\", pub draft: str = \"\", pub binding: str = \"\", pub profiles: Vec<str> = [], pub profile: str = \"\", pub selected_profile_index: i64 = 0, pub models: Vec<str> = [], pub model: str = \"\", pub selected_model_index: i64 = 0, pub show_system: bool = true, pub enter_to_submit: bool = true, pub auto_scroll: bool = true, pub messages: Vec<ChatMessage> = [], pub streaming: bool = false, pub token_count: i64 = 0, pub visible: bool = true }\n"
     out = "${out}pub struct TChart { pub caption: str, pub style: str = \"bar\", pub points: Vec<Vec<str>>, pub visible: bool = true }\n"
+    out = "${out}pub struct TPieChart { pub caption: str, pub style: str = \"donut\", pub center_label: str = \"total\", pub points: Vec<Vec<str>>, pub visible: bool = true }\n"
+    if has_status_bar {
+        out = "${out}pub struct TStatusBarIcon { pub symbol: str = \"\", pub title: str = \"\", pub tooltip: str = \"\", pub pie_slices: Vec<blood_swift_kit.PieSlice> = [], pub pie_donut: bool = false, pub popover_mode: bool = true, pub popover_w: f64 = 380.0, pub popover_h: f64 = 520.0, pub menu_bar_only: bool = true, pub enabled: bool = true }\n"
+    }
     if project_has_visual_kind(project, "TViewport3D") {
         out = "${out}pub struct TViewport3D { pub caption: str, pub viewport_id: str = \"main\", pub camera_mode: str = \"free\", pub model_path: str = \"\", pub wireframe: bool = false, pub show_gizmos: bool = true, pub show_grid: bool = true, pub fov_deg: f64 = 42.0, pub time_sec: f64 = 0.0, pub selected_pick_id: u32 = 0u32, pub visible: bool = true }\n"
     }
@@ -1292,6 +1438,7 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
     out = "${out}${emit_rest_runtime_helpers(project)}"
     out = "${out}${emit_rest_dataset_helpers(project)}"
     out = "${out}${emit_obs_runtime_helpers(project)}"
+    out = "${out}${emit_process_runner_helpers(has_proc_runner)}"
     out = "${out}${form_structs}"
     let obs_field = if has_obs { "    pub obs: ObsContext = ObsContext {}\n" } else { "" }
     out = "${out}pub struct App {\n    pub running: bool = true\n    pub active_modal: str = \"\"\n${obs_field}${app_fields}}\n\n"
@@ -1308,6 +1455,39 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
     out = "${out}    let modal_sheet = Option<blood_swift_kit.Node>.None\n"
     out = "${out}${modal_checks}${audio_sheet_checks}"
     let cap_keys_lit = if has_audio || has_audio_eng || has_daw_ui { "true" } else { "false" }
+    let mbo_lit = if is_menu_bar_only { "true" } else { "false" }
+    out = "${out}    let status_item_opt = Option<blood_swift_kit.StatusItem>.None\n"
+    if has_status_bar {
+        out = "${out}    if app.${sb_fname}.${sb_nvid}_icon.enabled {\n"
+        out = "${out}        let sb = app.${sb_fname}.${sb_nvid}_icon\n"
+        out = "${out}        let sb_menu: Vec<blood_swift_kit.MenuItem> = [\n"
+        out = "${out}            blood_swift_kit.menu_item(\"Refresh Now\", \"status_refresh\", \"r\"),\n"
+        out = "${out}            blood_swift_kit.menu_separator(),\n"
+        out = "${out}            blood_swift_kit.menu_item(\"Quit ${app_name}\", \"status_quit\", \"q\"),\n"
+        out = "${out}        ]\n"
+        out = "${out}        if sb.popover_mode {\n"
+        out = "${out}            status_item_opt = .Some(blood_swift_kit.status_item_popover(\n"
+        out = "${out}                sb.symbol.clone(),\n"
+        out = "${out}                sb.title.clone(),\n"
+        out = "${out}                sb.tooltip.clone(),\n"
+        out = "${out}                sb.pie_slices.clone(),\n"
+        out = "${out}                sb.pie_donut,\n"
+        out = "${out}                render_${main_fname}_body(app.${main_fname}),\n"
+        out = "${out}                sb.popover_w,\n"
+        out = "${out}                sb.popover_h,\n"
+        out = "${out}                \"status_icon_click\",\n"
+        out = "${out}                sb_menu\n"
+        out = "${out}            ))\n"
+        out = "${out}        } else {\n"
+        out = "${out}            status_item_opt = .Some(blood_swift_kit.status_item(\n"
+        out = "${out}                sb.symbol.clone(),\n"
+        out = "${out}                sb.title.clone(),\n"
+        out = "${out}                sb.tooltip.clone(),\n"
+        out = "${out}                sb_menu\n"
+        out = "${out}            ))\n"
+        out = "${out}        }\n"
+        out = "${out}    }\n"
+    }
     out = "${out}    blood_swift_kit.Window {\n"
     out = "${out}        app_name: \"${app_name}\",\n"
     out = "${out}        title: app.${main_fname}.title.clone(),\n"
@@ -1318,7 +1498,9 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
     out = "${out}        appearance: \"${app_theme}\",\n"
     out = "${out}        control_size: \"small\",\n"
     out = "${out}        capture_keys: ${cap_keys_lit},\n"
+    out = "${out}        menu_bar_only: ${mbo_lit},\n"
     out = "${out}        menus: menus,\n"
+    out = "${out}        status_item: status_item_opt,\n"
     out = "${out}        sheet: modal_sheet,\n"
     out = "${out}        panels: panels,\n"
     out = "${out}        root: render_${main_fname}_body(app.${main_fname}),\n"
@@ -1347,6 +1529,8 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
         out = "${out}        let chat_pool = ChatStreamPool {}\n"
     } else if has_audio || has_audio_eng || has_daw_any {
         out = "${out}        blood_swift_kit.set_poll_ms(33u64)\n"
+    } else if has_timer {
+        out = "${out}        blood_swift_kit.set_poll_ms(${tm_ms}u64)\n"
     }
     out = "${out}        let app = App {\n"
     out = "${out}            running: true,\n"
@@ -1398,6 +1582,9 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
     if has_daw_live {
         out = "${out}${emit_daw_fork_in_scope(daw_fname, daw_caps)}"
     }
+    if has_timer || has_status_bar {
+        out = "${out}        on_form_event(mut app, \"app_start\", \"\")\n"
+    }
     out = "${out}        blood_swift_kit.render(render_app(app))\n"
     out = "${out}        loop {\n"
     out = "${out}            if !app.running {\n"
@@ -1435,10 +1622,25 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
         out = "${out}                        }\n"
         out = "${out}                        continue\n"
         out = "${out}                    }\n"
+    } else if has_timer {
+        let esc_tm = escape_blood_str(tm_raw_id)
+        out = "${out}                    if e.action == \"poll\" {\n"
+        out = "${out}                        if app.${tm_fname}.${tm_nvid}.enabled {\n"
+        out = "${out}                            on_form_event(mut app, \"timer_tick\", \"${esc_tm}\")\n"
+        out = "${out}                            blood_swift_kit.render(render_app(app))\n"
+        out = "${out}                        }\n"
+        out = "${out}                        continue\n"
+        out = "${out}                    }\n"
     } else {
         out = "${out}                    if e.action == \"poll\" { continue }\n"
     }
     out = "${out}${ui_trace_stmt}"
+    if has_status_bar {
+        dispatch_cases = "${dispatch_cases}                        \"status_icon_click\" => on_form_event(mut app, \"status_icon_click\", e.value.clone()),\n"
+        dispatch_cases = "${dispatch_cases}                        \"status_refresh\" => on_form_event(mut app, \"status_refresh\", \"\"),\n"
+        dispatch_cases = "${dispatch_cases}                        \"status_show_window\" => blood_swift_kit.show_window(),\n"
+        dispatch_cases = "${dispatch_cases}                        \"status_quit\" => close_app(mut app),\n"
+    }
     out = "${out}                    match e.action {\n"
     out = "${out}                        \"sheet_dismiss\" => match app.active_modal {\n"
     out = "${out}${sheet_dismiss_cases}"
@@ -1495,13 +1697,18 @@ pub fn emit_standalone_main(unit_ns: str, project_name: str, form: visual_blood_
     emit_project_main(unit_ns, p, appearance)
 }
 
-fn emit_info_plist_ex(app_name: str, exe_name: str, bundle_id: str, short_ver: str, build_num: str, min_macos: str, icon_file: str) -> str {
+fn emit_info_plist_ex(app_name: str, exe_name: str, bundle_id: str, short_ver: str, build_num: str, min_macos: str, icon_file: str, menu_bar_only: bool) -> str {
     let icon_xml = if icon_file.is_empty() {
         ""
     } else {
         "  <key>CFBundleIconFile</key><string>${icon_file}</string>\n"
     }
-    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>CFBundleExecutable</key><string>${exe_name}</string>\n  <key>CFBundleIdentifier</key><string>${bundle_id}</string>\n  <key>CFBundleName</key><string>${app_name}</string>\n  <key>CFBundlePackageType</key><string>APPL</string>\n  <key>CFBundleShortVersionString</key><string>${short_ver}</string>\n  <key>CFBundleVersion</key><string>${build_num}</string>\n  <key>LSMinimumSystemVersion</key><string>${min_macos}</string>\n${icon_xml}  <key>NSHighResolutionCapable</key><true/>\n</dict>\n</plist>\n"
+    let agent_xml = if menu_bar_only {
+        "  <key>LSUIElement</key><true/>\n"
+    } else {
+        ""
+    }
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>CFBundleExecutable</key><string>${exe_name}</string>\n  <key>CFBundleIdentifier</key><string>${bundle_id}</string>\n  <key>CFBundleName</key><string>${app_name}</string>\n  <key>CFBundlePackageType</key><string>APPL</string>\n  <key>CFBundleShortVersionString</key><string>${short_ver}</string>\n  <key>CFBundleVersion</key><string>${build_num}</string>\n  <key>LSMinimumSystemVersion</key><string>${min_macos}</string>\n${icon_xml}${agent_xml}  <key>NSHighResolutionCapable</key><true/>\n</dict>\n</plist>\n"
 }
 
 fn dir_of_path(path: str) -> str {
@@ -1610,7 +1817,7 @@ pub fn ensure_staged_pkg_ready(blood_bin: str, root: str) -> (bool, str) needs {
     let lock_path = "${root}/package.lock"
     let lock_body = try { std.sys.Fs.read_text(lock_path)? } catch { _ => "" }
     let blood_deps_ok = !lock_body.contains("anomalyco/blood.git") || lock_body.contains("refs/tags/v0.0.28")
-    if !lock_body.is_empty() && lock_body.contains("v0.10.3") && blood_deps_ok {
+    if !lock_body.is_empty() && lock_body.contains("v0.11.1") && blood_deps_ok {
         let (fetch_ok, _) = run_step(blood_bin, ["pkg", "fetch"], root)
         if fetch_ok {
             return (true, "")
@@ -1662,6 +1869,33 @@ pub fn build_standalone_app(s: IdeState, debug_mode: bool) -> BuildResult needs 
     build_project_bundle(s, debug_mode, false, false)
 }
 
+fn stage_project_core_workspace(proj_dir: str, root: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if proj_dir.is_empty() || !file_exists("${proj_dir}/pkg/core/package.blood") {
+        return true
+    }
+    let dst = "${root}/core"
+    let _ = run_step("/bin/rm", ["-rf", dst.clone()], "/")
+    let (cp_ok, _) = run_step("/bin/cp", ["-R", "${proj_dir}/pkg/core", dst.clone()], "/")
+    if !cp_ok {
+        return false
+    }
+    let ws_path = "${root}/workspace.blood"
+    let ws_body = try { std.sys.Fs.read_text(ws_path)? } catch { _ => "" }
+    let next_ws = if ws_body.is_empty() {
+        "Workspace {\n    toolchain: \"0.0.28\"\n    members: [\".\", \"core\"]\n}\n"
+    } else if ws_body.contains("\"core\"") {
+        ws_body
+    } else {
+        ws_body.replace("\".\"", "\".\", \"core\"")
+    }
+    try {
+        std.sys.write_text(ws_path, next_ws)?
+        true
+    } catch {
+        _ => false,
+    }
+}
+
 /// Full Blood macOS `.app` builder supporting Debug, Release (`--release --opt 2 --lto thin`),
 /// Clean rebuild, Project Options (`Info.plist`, custom `.icns`, output dir, codesign identity), and strict verification.
 pub fn build_project_bundle(s: IdeState, debug_mode: bool, force_release: bool, clean_build: bool) -> BuildResult needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
@@ -1697,7 +1931,7 @@ pub fn build_project_bundle(s: IdeState, debug_mode: bool, force_release: bool, 
 
     if clean_build {
         log = "${log}[build] Clean rebuild requested — clearing staged build cache\n"
-        let _ = run_step("/bin/rm", ["-rf", src_dir.clone(), "${root}/package.lock", app_path.clone()], "/")
+        let _ = run_step("/bin/rm", ["-rf", src_dir.clone(), "${root}/core", "${root}/workspace.blood", "${root}/package.lock", app_path.clone()], "/")
     }
 
     try {
@@ -1720,7 +1954,7 @@ pub fn build_project_bundle(s: IdeState, debug_mode: bool, force_release: bool, 
                 if !rest.is_empty() { core_name = rest }
             }
         }
-        core_dep = "        Dep {\n            name: \"${core_name}\"\n            source: .Path(\"${proj_dir}/pkg/core\")\n            caps: []\n        }\n"
+        core_dep = "        Dep {\n            name: \"${core_name}\"\n            caps: []\n        }\n"
     }
     let base_caps: Vec<str> = [".Fs", ".Clock", ".Stdio", ".Env", ".Process"]
     if project_has_audio_engine(s.project) || project_has_daw_io(s.project) {
@@ -1731,7 +1965,7 @@ pub fn build_project_bundle(s: IdeState, debug_mode: bool, force_release: bool, 
     }
     let eff_caps = visual_blood_core.emit_package_blood_caps(s.project, base_caps)
     let extra_deps = "${visual_blood_core.emit_package_blood_deps(s.project)}${emit_audio_ui_pkg_dep(s.project)}${emit_daw_pkg_deps(s.project)}${emit_timeline_scene3d_pkg_deps(s.project)}"
-    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"${short_ver}\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    deps: [\n${core_dep}${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.10.3\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"${short_ver}\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    deps: [\n${core_dep}${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.11.1\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
 
     let icon_file = ""
     if !opts.icon_path.trim().is_empty() && file_exists(opts.icon_path.trim()) {
@@ -1741,7 +1975,7 @@ pub fn build_project_bundle(s: IdeState, debug_mode: bool, force_release: bool, 
             icon_file = icon_base
         }
     }
-    let plist = emit_info_plist_ex(eff_name, exe_name, eff_bid, short_ver, build_num, min_macos, icon_file)
+    let plist = emit_info_plist_ex(eff_name, exe_name, eff_bid, short_ver, build_num, min_macos, icon_file, project_is_menu_bar_only(s.project))
 
     try {
         std.sys.write_text("${root}/package.blood", pkg_manifest)?
@@ -1760,6 +1994,9 @@ pub fn build_project_bundle(s: IdeState, debug_mode: bool, force_release: bool, 
     }
     if !stage_timeline_scene3d_workspace(s.project, root) {
         return BuildResult { ok: false, app_path: app_path, binary_path: binary_path, source_path: source_path, unit_name: unit_ns, log: "${log}[build] ERROR staging timeline_ui/scene3d workspace\n" }
+    }
+    if !stage_project_core_workspace(proj_dir, root) {
+        return BuildResult { ok: false, app_path: app_path, binary_path: binary_path, source_path: source_path, unit_name: unit_ns, log: "${log}[build] ERROR staging project pkg/core workspace\n" }
     }
 
     let blood_bin = find_blood_bin()

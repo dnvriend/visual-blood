@@ -1,19 +1,19 @@
-# Visual Blood — Complete Component Palette (151 Components)
+# Visual Blood — Complete Component Palette (155 Components)
 
-Visual Blood ships **151 built-in components** across **16 categories**: **75 native macOS visual controls** (declared in [`pkg/core/src/palette.blood`](../pkg/core/src/palette.blood)) and **76 non-visual capability components** (declared in [`pkg/core/src/registry.blood`](../pkg/core/src/registry.blood)).
+Visual Blood ships **155 built-in components** across **16 categories**: **76 native macOS visual controls** (declared in [`pkg/core/src/palette.blood`](../pkg/core/src/palette.blood)) and **79 non-visual capability components** (declared in [`pkg/core/src/registry.blood`](../pkg/core/src/registry.blood)).
 
 All non-visual components use **zero-overhead opt-in codegen**: dependencies, capability ceilings (`caps: [...]`), and runtime helpers are emitted **only** for components placed on a form in the active project.
 
 ---
 
-## Visual Controls (75 Controls)
+## Visual Controls (76 Controls)
 
 | Category | Count | Components |
 |---|---:|---|
 | **Standard** | 11 | `TLabel`, `TButton`, `TDestructiveButton`, `TTextField`, `TSecureField`, `TFilterBar`, `TSwitch`, `TBadge`, `TCheckBox`, `TMemo`, `TMarkdown` |
 | **Choices** | 7 | `TComboBox`, `TPopUpButton`, `TListBox`, `TOutlineList`, `TRadioGroup`, `TSegmentedControl`, `TMenuButton` |
 | **Values** | 5 | `TSlider`, `TStepper`, `TDatePicker`, `TTimePicker`, `TColorPicker` |
-| **Display** | 8 | `TProgressBar`, `TGauge`, `TSpinner`, `TSeparator`, `TSymbol`, `TChart`, `TImage`, `TEmptyState` |
+| **Display** | 9 | `TProgressBar`, `TGauge`, `TSpinner`, `TSeparator`, `TSymbol`, `TChart`, `TPieChart` (Swift Charts pie/donut with color-coded legend), `TImage`, `TEmptyState` |
 | **Layout** | 8 | `TTabControl`, `TCard`, `TVStack`, `THStack`, `TSplitView`, `TDisclosureGroup`, `TDropZone`, `TFrame` (recursive reusable visual composite component) |
 | **Data** | 1 | `TDataGrid` (sortable, selectable table with live `TDataSource` / service binding) |
 | **Business** | 1 | `TFormBuilder` (structured printable business form -> text, PDF, or `TPrinter`) |
@@ -24,7 +24,7 @@ All non-visual components use **zero-overhead opt-in codegen**: dependencies, ca
 
 ---
 
-## Non-Visual Capability Components (76 Components)
+## Non-Visual Capability Components (79 Components)
 
 ### Data (18 Components)
 | Component | Backing Package / Engine | Highlights |
@@ -110,11 +110,11 @@ All non-visual components use **zero-overhead opt-in codegen**: dependencies, ca
 | `TScene3DDirector` | `visual_blood_scene3d` (`pkg/scene3d`) + `visual_blood_timeline_ui` + `blood-swift-kit` v0.10.3 | `[.Fs, .Clock]` | Full 3D scene director binding `TViewport3D`, `TTimeline`, `StageObstacleGrid` clipping gate, `scene_brief.v1.json`, and `scene_to_timeline` adapter |
 | `TGlbLoader` | `visual_blood_scene3d` (`pkg/scene3d`) | `[.Fs]` | Lightweight standalone glTF 2.0 / `.glb` mesh & Linear Blend Skinning loader for simple 3D viewers without a timeline |
 
-### EnterpriseAI, Auth, Observability & macOS (16 Components)
+### EnterpriseAI, Auth, Observability & macOS (19 Components)
 - **EnterpriseAI (9)**: `TScheduler` (`pkg/schedule`), `TSwarmBus`, `TMailer` (`blood-mail`), `TSmtpMailer` (`jamesward/blood-smtp`, implicit-TLS port 465 + outbox), `TLlmClient` (`blood-open-responses` + `llama.blood`), `TVoiceRecorder` (`Vein`), `TJobQueue` (`systole`), `TWorkflowGraph` (`bloodgraph`), `TAgentRunner` (`dracula` with human approval gates)
 - **Auth (3)**: `TUserStore`, `TAuthMiddleware`, `TAuthProvider` (`blood-oath` + `blood-authkit`)
 - **Observability (3)**: `TLogger` (Loki-ready JSONL), `TOtelExporter` (`pkg/otel` + `maple-blood`), `TSecretScanner` (`blood-grimoire/scent-of-blood` — zero-exfiltration, zero-echo secret sniffer reporting only `line/kind/col`, bindable to `TDataGrid`)
-- **macOS (1)**: `TMainMenu` (native macOS menu bar items)
+- **macOS (4)**: `TMainMenu` (native macOS menu bar items), `TStatusBarIcon` (`NSStatusItem` with dynamic Retina pie icon, live title, right-click menu & click-to-open `NSPopover` + `LSUIElement` menu-bar-only mode), `TTimer` (periodic live-refresh poll timer), `TProcessRunner` (local CLI runner with Finder-safe binary discovery)
 
 ---
 

@@ -67,6 +67,7 @@ pub struct ProjectOptions {
     pub obs_trace_ui: bool = true
     pub obs_trace_http: bool = true
     pub obs_trace_db: bool = true
+    pub menu_bar_only: bool = false
 }
 
 @derive(Eq, std.Json)
@@ -429,6 +430,7 @@ pub fn set_project_option(mut p: Project, prop: str, val: str) {
     else if prop == "obs_trace_ui" { p.options.obs_trace_ui = val.trim() == "true" || val.trim() == "1" }
     else if prop == "obs_trace_http" { p.options.obs_trace_http = val.trim() == "true" || val.trim() == "1" }
     else if prop == "obs_trace_db" { p.options.obs_trace_db = val.trim() == "true" || val.trim() == "1" }
+    else if prop == "menu_bar_only" { p.options.menu_bar_only = val.trim() == "true" || val.trim() == "1" }
 }
 
 pub fn emit_blood_unit(f: Form) -> str {

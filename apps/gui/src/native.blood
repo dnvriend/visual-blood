@@ -549,6 +549,7 @@ pub fn main() -> u8 {
                     if e.action == "po_obs_ui" { s.project_options.obs_trace_ui = e.number != 0; blood_swift_kit.render(build_window(s)); continue }
                     if e.action == "po_obs_http" { s.project_options.obs_trace_http = e.number != 0; blood_swift_kit.render(build_window(s)); continue }
                     if e.action == "po_obs_db" { s.project_options.obs_trace_db = e.number != 0; blood_swift_kit.render(build_window(s)); continue }
+                    if e.action == "po_menu_bar_only" { s.project_options.menu_bar_only = e.number != 0; blood_swift_kit.render(build_window(s)); continue }
                     if e.action == "po_config" {
                         s.project_options.build_config = if e.number == 1 { "release" } else { "debug" }
                         blood_swift_kit.render(build_window(s))
