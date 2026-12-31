@@ -705,7 +705,7 @@ pub fn project_is_menu_bar_only(project: visual_blood_core.Project) -> bool {
 }
 
 fn emit_process_runner_helpers() -> str {
-    let out = "// --- Universal Async Subprocess & macOS Launcher Helpers (emitted in EVERY GUI app — BloodSwiftKit v0.17.1) ---\n"
+    let out = "// --- Universal Async Subprocess & macOS Launcher Helpers (emitted in EVERY GUI app — BloodSwiftKit v0.17.2) ---\n"
     out = "${out}pub fn rad_finder_path(home: str) -> str {\n"
     out = "${out}    \"$${home}/.local/share/mise/shims:$${home}/.local/bin:$${home}/.blood/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\"\n"
     out = "${out}}\n\n"
@@ -731,7 +731,7 @@ fn emit_process_runner_helpers() -> str {
     out = "${out}    }\n"
     out = "${out}    name.clone()\n"
     out = "${out}}\n\n"
-    out = "${out}// Non-blocking async subprocess helpers (BloodSwiftKit v0.17.1 — ALWAYS use these on GUI event loops).\n"
+    out = "${out}// Non-blocking async subprocess helpers (BloodSwiftKit v0.17.2 — ALWAYS use these on GUI event loops).\n"
     out = "${out}// Completion arrives via `on_form_event(mut app, \"async_exec_done\", \"<exit_code>|<tag>\")`.\n"
     out = "${out}pub fn rad_spawn_async_env(tag: str, program: str, args: Vec<str>, env_pairs: Vec<str>, timeout_ms: u64) -> bool needs { std.sys.Env, std.sys.Fs, blood_swift_kit.Bridge } {\n"
     out = "${out}    if tag.trim().is_empty() || program.trim().is_empty() { return false }\n"
@@ -1868,7 +1868,7 @@ fn ide_async_env() -> Vec<str> needs { std.sys.Env } {
 fn ide_ensure_lock_script(blood_bin: str, root: str) -> str {
     let bq = sh_quote(blood_bin)
     let rq = sh_quote(root)
-    "cd ${rq} && if [ -f package.lock ] && grep -q 'v0.17.1' package.lock && (! grep -q 'anomalyco/blood.git' package.lock || grep -q 'refs/tags/v0.0.28' package.lock); then ${bq} pkg fetch || (rm -f package.lock && ${bq} pkg lock && ${bq} pkg fetch); else rm -f package.lock && ${bq} pkg lock && ${bq} pkg fetch; fi"
+    "cd ${rq} && if [ -f package.lock ] && grep -q 'v0.17.2' package.lock && (! grep -q 'anomalyco/blood.git' package.lock || grep -q 'refs/tags/v0.0.28' package.lock); then ${bq} pkg fetch || (rm -f package.lock && ${bq} pkg lock && ${bq} pkg fetch); else rm -f package.lock && ${bq} pkg lock && ${bq} pkg fetch; fi"
 }
 
 pub fn spawn_ide_install_async(mut sess: RuntimeSession, mut s: IdeState, app_path: str) -> bool needs { std.sys.Fs, std.sys.Env, blood_swift_kit.Bridge } {
@@ -1962,7 +1962,7 @@ pub fn spawn_ide_build_async(mut sess: RuntimeSession, mut s: IdeState, tag: str
     }
     let eff_caps = visual_blood_core.emit_package_blood_caps(s.project, base_caps)
     let extra_deps = "${visual_blood_core.emit_package_blood_deps(s.project)}${emit_audio_ui_pkg_dep(s.project)}${emit_daw_pkg_deps(s.project)}${emit_timeline_scene3d_pkg_deps(s.project)}"
-    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"${short_ver}\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    deps: [\n${core_dep}${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.17.1\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"${short_ver}\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    deps: [\n${core_dep}${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.17.2\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
 
     let icon_src = opts.icon_path.trim().clone()
     let icon_file = if !icon_src.is_empty() && file_exists(icon_src) { base_name_of(icon_src) } else { "" }
@@ -2129,7 +2129,7 @@ pub fn ensure_staged_pkg_ready(blood_bin: str, root: str) -> (bool, str) needs {
     let lock_path = "${root}/package.lock"
     let lock_body = try { std.sys.Fs.read_text(lock_path)? } catch { _ => "" }
     let blood_deps_ok = !lock_body.contains("anomalyco/blood.git") || lock_body.contains("refs/tags/v0.0.28")
-    if !lock_body.is_empty() && lock_body.contains("v0.17.1") && blood_deps_ok {
+    if !lock_body.is_empty() && lock_body.contains("v0.17.2") && blood_deps_ok {
         let (fetch_ok, _) = run_step(blood_bin, ["pkg", "fetch"], root)
         if fetch_ok {
             return (true, "")
@@ -2277,7 +2277,7 @@ pub fn build_project_bundle(s: IdeState, debug_mode: bool, force_release: bool, 
     }
     let eff_caps = visual_blood_core.emit_package_blood_caps(s.project, base_caps)
     let extra_deps = "${visual_blood_core.emit_package_blood_deps(s.project)}${emit_audio_ui_pkg_dep(s.project)}${emit_daw_pkg_deps(s.project)}${emit_timeline_scene3d_pkg_deps(s.project)}"
-    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"${short_ver}\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    deps: [\n${core_dep}${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.17.1\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"${short_ver}\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    deps: [\n${core_dep}${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.17.2\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
 
     let icon_file = ""
     if !opts.icon_path.trim().is_empty() && file_exists(opts.icon_path.trim()) {

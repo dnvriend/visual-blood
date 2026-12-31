@@ -1820,7 +1820,7 @@ test "Audacity DAW components: live IDE previews, zero-overhead opt-in deps, TFr
         assert ws_txt.contains("\"audio_dsp\"")
         assert ws_txt.contains("\"audio_io\"")
         assert !ws_txt.contains("\"audio_ui\"")
-        let pkg_manifest = "Package {\n    name: \"audacity_studio_unit\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"audacity_studio_unit.main\"\n    caps: [.Fs, .Clock, .Random, .Stdio, .Env, .Process, .Scheduler]\n    deps: [\n${emit_daw_pkg_deps(s.project)}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.17.1\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+        let pkg_manifest = "Package {\n    name: \"audacity_studio_unit\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"audacity_studio_unit.main\"\n    caps: [.Fs, .Clock, .Random, .Stdio, .Env, .Process, .Scheduler]\n    deps: [\n${emit_daw_pkg_deps(s.project)}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.17.2\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
         std.sys.write_text("${stage_dir}/package.blood", pkg_manifest)?
     }
 }
@@ -2006,7 +2006,7 @@ test "BloodSwiftKit v0.16.0 composite/multi-slot TStatusBarIcon, TMacTelemetry &
     assert kind_symbol("TMacTelemetry") == "cpu.fill"
     assert kind_symbol("TExtensionHost") == "puzzlepiece.extension.fill"
 
-    // Verify stage_project_sources writes clean v0.17.1 project sources
+    // Verify stage_project_sources writes clean v0.17.2 project sources
     provide { std.sys.Host } {
         let s = new_state_in_memory()
         s.project = p
@@ -2027,12 +2027,12 @@ test "BloodSwiftKit v0.16.0 composite/multi-slot TStatusBarIcon, TMacTelemetry &
         assert main_txt.contains("ext_take_async_result(")
         assert main_txt.contains("ext_open_app_async(")
         assert main_txt.contains("\"async_exec_done\" => on_form_event(mut app, \"async_exec_done\", \"$${e.number}|$${e.value}\"),")
-        let pkg_manifest = "Package {\n    name: \"blood_stats_unit\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"blood_stats_unit.main\"\n    caps: [.Fs, .Clock, .Stdio, .Env, .Process]\n    test_caps: [.Fs, .Clock, .Stdio, .Env, .Process]\n    deps: [\n        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.17.1\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+        let pkg_manifest = "Package {\n    name: \"blood_stats_unit\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"blood_stats_unit.main\"\n    caps: [.Fs, .Clock, .Stdio, .Env, .Process]\n    test_caps: [.Fs, .Clock, .Stdio, .Env, .Process]\n    deps: [\n        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.17.2\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
         std.sys.write_text("${stage_dir}/package.blood", pkg_manifest)?
     }
 }
 
-test "BloodSwiftKit v0.17.1 non-blocking async TProcessRunner & TExtensionHost codegen" {
+test "BloodSwiftKit v0.17.2 non-blocking async TProcessRunner & TExtensionHost codegen" {
     let f = visual_blood_core.Form {
         id: "frmAsync",
         title: "AsyncHost",

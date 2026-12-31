@@ -1987,7 +1987,7 @@ pub fn emit_component_runtime_helpers(project: visual_blood_core.Project, is_gui
         out = "${out}}\n\n"
     }
 
-    // --- Phase 3.23: TAlertNotifier (BloodSwiftKit v0.17.1 native macOS banners, sounds & P1 popups) ---
+    // --- Phase 3.23: TAlertNotifier (BloodSwiftKit v0.17.2 native macOS banners, sounds & P1 popups) ---
     if is_gui && project_has_nv_kind(project, "TAlertNotifier") {
         out = "${out}// TAlertNotifier: native macOS Notification Center banners, system alarm sounds & floating P1 popups\n"
         out = "${out}pub fn alert_notify(title: str, subtitle: str, body: str, sound_name: str, urgency: u8) needs { blood_swift_kit.Bridge } {\n"
@@ -2098,7 +2098,7 @@ pub fn emit_component_runtime_helpers(project: visual_blood_core.Project, is_gui
         out = "${out}}\n\n"
     }
 
-    // --- Phase 3.25: TMacTelemetry (BloodSwiftKit v0.17.1 native macOS background zero-stall hardware telemetry, opt-in public IP & SMAppService Login Item) ---
+    // --- Phase 3.25: TMacTelemetry (BloodSwiftKit v0.17.2 native macOS background zero-stall hardware telemetry, opt-in public IP & SMAppService Login Item) ---
     if is_gui && project_has_nv_kind(project, "TMacTelemetry") {
         out = "${out}// TMacTelemetry: native macOS hardware telemetry FFI, opt-in public IP & Launch at Login (SMAppService)\n"
         out = "${out}pub fn mac_telemetry_json() -> str needs { blood_swift_kit.Bridge } {\n"
@@ -2166,7 +2166,7 @@ pub fn emit_component_runtime_helpers(project: visual_blood_core.Project, is_gui
         out = "${out}    try { std.sys.write_text(path, body)?; true } catch { _ => false }\n"
         out = "${out}}\n\n"
         if is_gui {
-            out = "${out}// Async-first non-blocking extension execution (BloodSwiftKit v0.17.1 — ALWAYS use these on GUI event loops).\n"
+            out = "${out}// Async-first non-blocking extension execution (BloodSwiftKit v0.17.2 — ALWAYS use these on GUI event loops).\n"
             out = "${out}pub fn ext_spawn_scraper_async(tag: str, cmd: str, args: Vec<str>, ext_id: str, config_json: str, config_path: str, state_dir: str, timeout_ms: u64) -> bool needs { std.sys.Env, std.sys.Fs, blood_swift_kit.Bridge } {\n"
             out = "${out}    let eff_cmd = cmd.trim().clone()\n"
             out = "${out}    if tag.trim().is_empty() || eff_cmd.is_empty() { return false }\n"
