@@ -6,7 +6,7 @@
 
 **Agent-first, 100% pure Blood native macOS visual RAD IDE and application builder** — **157 built-in components** across **16 categories**, zero Swift/Objective-C in `apps/` or `pkg/`, zero Homebrew runtime dependencies, and realtime AI parity over MCP.
 
-Built with **[Blood `0.0.28`](https://github.com/anomalyco/blood)** · Powered by **[`blood-swift-kit` `v0.13.0`](https://github.com/dnvriend/blood-swift-kit)** · **[`blood-aws 1.5.0`](https://github.com/guizmaii-opensource/blood-aws)**
+Built with **[Blood `0.0.28`](https://github.com/anomalyco/blood)** · Powered by **[`blood-swift-kit` `v0.13.1`](https://github.com/dnvriend/blood-swift-kit)** · **[`blood-aws 1.5.0`](https://github.com/guizmaii-opensource/blood-aws)**
 
 ---
 
@@ -25,7 +25,7 @@ Built with **[Blood `0.0.28`](https://github.com/anomalyco/blood)** · Powered b
 | ![Visual Blood Architecture](docs/media/architecture.png) | ![Visual Blood IDE Workspace](docs/media/feature-ide.png) |
 
 <div align="center">
-  <img alt="Visual Blood 147-Component Palette" src="docs/media/feature-palette.png" width="100%">
+  <img alt="Visual Blood 157-Component Palette" src="docs/media/feature-palette.png" width="100%">
 </div>
 
 > **Canonical Media & GitHub Social Preview:** [`docs/media/og-social.png`](docs/media/og-social.png) (`1280×640`) — regenerated with `make media-stills` from [`media/bloodshot/main.blood`](media/bloodshot/main.blood) using [Bloodshot](https://github.com/anomalyco/bloodshot).
@@ -34,7 +34,7 @@ Built with **[Blood `0.0.28`](https://github.com/anomalyco/blood)** · Powered b
 
 ## Component Palette at a Glance (157 Components)
 
-Visual Blood ships **77 native macOS visual controls** ([`pkg/core/src/palette.blood`](pkg/core/src/palette.blood)) and **79 non-visual capability components** ([`pkg/core/src/registry.blood`](pkg/core/src/registry.blood)) with **zero-overhead opt-in codegen** — dependencies, Blood capability ceilings (`caps: [...]`), and runtime helpers are emitted only for components actually placed on a form.
+Visual Blood ships **78 native macOS visual controls** ([`pkg/core/src/palette.blood`](pkg/core/src/palette.blood)) and **79 non-visual capability components** ([`pkg/core/src/registry.blood`](pkg/core/src/registry.blood)) with **zero-overhead opt-in codegen** — dependencies, Blood capability ceilings (`caps: [...]`), and runtime helpers are emitted only for components actually placed on a form.
 
 | Category | Count | Highlights |
 |---|---:|---|
@@ -73,6 +73,7 @@ Open any `.vbf.json` in Visual Blood via **File → Open Project** or drive it l
 | [`projects/rest-auth-server`](projects/rest-auth-server/app.vbf.json) | Full-stack JSON REST API + SQLite `TUserStore` + `TAuthMiddleware` + OpenAPI 3.1 |
 | [`projects/polyglot-data-server`](projects/polyglot-data-server/README.md) | SQLite, PostgreSQL, MySQL, MongoDB, Redis, KV, and Parquet with Docker Compose |
 | [`projects/palette-gallery`](projects/palette-gallery/app.vbf.json) | Interactive gallery of Visual Blood's native macOS controls |
+| **[`dnvriend/plasma-ui`](https://github.com/dnvriend/plasma-ui)** *(external app)* | Native macOS top-right menu bar companion to [Plasma](https://github.com/dnvriend/plasma) built with `TStatusBarIcon`, `TPieChart`, `TLogViewer`, `TSettingsGroup`, `TTimer`, `TProcessRunner`, and `menu_bar_only` (`LSUIElement`) |
 
 More details in **[`docs/examples.md`](docs/examples.md)**.
 
