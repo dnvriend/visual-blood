@@ -54,6 +54,8 @@ pub fn kind_symbol(kind: str) -> str {
         "TTimer" => "timer",
         "TProcessRunner" => "terminal.fill",
         "TAlertNotifier" => "bell.badge.fill",
+        "TMacTelemetry" => "cpu.fill",
+        "TExtensionHost" => "puzzlepiece.extension.fill",
         "TSqliteConnection" => "externaldrive.fill",
         "TPostgresConnection" => "cylinder.fill",
         "TMysqlConnection" => "cylinder.split.1x2.fill",

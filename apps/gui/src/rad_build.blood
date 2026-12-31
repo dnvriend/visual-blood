@@ -724,7 +724,7 @@ pub fn project_is_menu_bar_only(project: visual_blood_core.Project) -> bool {
 
 fn emit_process_runner_helpers(has_proc: bool) -> str {
     if !has_proc { return "" }
-    let out = "// --- Local CLI Process Runner Helpers (TProcessRunner / CloudLens / AWS SSO / Kube) ---\n"
+    let out = "// --- Local CLI Process Runner Helpers (TProcessRunner / CloudLens / AWS SSO / Kube / ExtensionHost) ---\n"
     out = "${out}pub fn rad_finder_path(home: str) -> str {\n"
     out = "${out}    \"$${home}/.local/share/mise/shims:$${home}/.local/bin:$${home}/.blood/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\"\n"
     out = "${out}}\n\n"
@@ -803,6 +803,7 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
         || project_has_nv_kind_rad(project, "TCloudLensEngine")
         || project_has_nv_kind_rad(project, "TAwsSsoAuth")
         || project_has_nv_kind_rad(project, "TKubeArgoClient")
+        || project_has_nv_kind_rad(project, "TExtensionHost")
     let is_menu_bar_only = project_is_menu_bar_only(project)
     let app_name = escape_blood_str(if project.name.is_empty() { main_id.clone() } else { project.name.clone() })
     let app_theme = escape_blood_str(appearance)
@@ -993,8 +994,11 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
                 let sb_pop = if nv.target.trim() == "menu" { "false" } else { "true" }
                 let sb_donut = if rad_query_kv(nv.query, "donut", "false") == "true" { "true" } else { "false" }
                 let sb_mbo = if rad_query_kv(nv.query, "menu_bar_only", "true") == "false" { "false" } else { "true" }
+                let sb_wkind = escape_blood_str(rad_query_kv(nv.query, "widget_kind", ""))
+                let sb_wcol = escape_blood_str(rad_query_kv(nv.query, "widget_color", ""))
+                let sb_wcol2 = escape_blood_str(rad_query_kv(nv.query, "widget_color2", ""))
                 c_fields = "${c_fields}    pub ${nvid}_icon: TStatusBarIcon\n"
-                c_inits = "${c_inits}                ${nvid}_icon: TStatusBarIcon { symbol: \"${sb_sym}\", title: \"${sb_title}\", tooltip: \"${sb_tip}\", pie_slices: [], pie_donut: ${sb_donut}, popover_mode: ${sb_pop}, popover_w: ${sb_w}.0, popover_h: ${sb_h}.0, menu_bar_only: ${sb_mbo}, enabled: ${nv_en} },\n"
+                c_inits = "${c_inits}                ${nvid}_icon: TStatusBarIcon { symbol: \"${sb_sym}\", title: \"${sb_title}\", tooltip: \"${sb_tip}\", pie_slices: [], pie_donut: ${sb_donut}, popover_mode: ${sb_pop}, popover_w: ${sb_w}.0, popover_h: ${sb_h}.0, menu_bar_only: ${sb_mbo}, enabled: ${nv_en}, widget_kind: \"${sb_wkind}\", widget_color: \"${sb_wcol}\", widget_color2: \"${sb_wcol2}\" },\n"
             }
 
             if nv.kind == "TMainMenu" {
@@ -1442,7 +1446,7 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
     out = "${out}pub struct TPieChart { pub caption: str, pub style: str = \"donut\", pub center_label: str = \"total\", pub points: Vec<Vec<str>>, pub visible: bool = true }\n"
     out = "${out}pub struct TLogViewer { pub caption: str, pub text: str, pub filter: str = \"\", pub auto_scroll: bool = false, pub visible: bool = true }\n"
     if has_status_bar {
-        out = "${out}pub struct TStatusBarIcon { pub symbol: str = \"\", pub title: str = \"\", pub tooltip: str = \"\", pub pie_slices: Vec<blood_swift_kit.PieSlice> = [], pub pie_donut: bool = false, pub popover_mode: bool = true, pub popover_w: f64 = 380.0, pub popover_h: f64 = 520.0, pub menu_bar_only: bool = true, pub enabled: bool = true }\n"
+        out = "${out}pub struct TStatusBarIcon { pub symbol: str = \"\", pub title: str = \"\", pub tooltip: str = \"\", pub pie_slices: Vec<blood_swift_kit.PieSlice> = [], pub pie_donut: bool = false, pub popover_mode: bool = true, pub popover_w: f64 = 380.0, pub popover_h: f64 = 520.0, pub menu_bar_only: bool = true, pub enabled: bool = true, pub widget_kind: str = \"\", pub widget_values: Vec<f64> = [], pub widget_color: str = \"\", pub widget_color2: str = \"\", pub widget_top_text: str = \"\", pub widget_bottom_text: str = \"\", pub extra_status_items: Vec<blood_swift_kit.StatusItem> = [] }\n"
     }
     if project_has_visual_kind(project, "TViewport3D") {
         out = "${out}pub struct TViewport3D { pub caption: str, pub viewport_id: str = \"main\", pub camera_mode: str = \"free\", pub model_path: str = \"\", pub wireframe: bool = false, pub show_gizmos: bool = true, pub show_grid: bool = true, pub fov_deg: f64 = 42.0, pub time_sec: f64 = 0.0, pub selected_pick_id: u32 = 0u32, pub visible: bool = true }\n"
@@ -1489,34 +1493,58 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
     let cap_keys_lit = if has_audio || has_audio_eng || has_daw_ui { "true" } else { "false" }
     let mbo_lit = if is_menu_bar_only { "true" } else { "false" }
     out = "${out}    let status_item_opt = Option<blood_swift_kit.StatusItem>.None\n"
+    out = "${out}    let status_items_vec: Vec<blood_swift_kit.StatusItem> = []\n"
     if has_status_bar {
         out = "${out}    if app.${sb_fname}.${sb_nvid}_icon.enabled {\n"
         out = "${out}        let sb = app.${sb_fname}.${sb_nvid}_icon\n"
-        out = "${out}        let sb_menu: Vec<blood_swift_kit.MenuItem> = [\n"
-        out = "${out}            blood_swift_kit.menu_item(\"Refresh Now\", \"status_refresh\", \"r\"),\n"
-        out = "${out}            blood_swift_kit.menu_separator(),\n"
-        out = "${out}            blood_swift_kit.menu_item(\"Quit ${app_name}\", \"status_quit\", \"q\"),\n"
-        out = "${out}        ]\n"
-        out = "${out}        if sb.popover_mode {\n"
-        out = "${out}            status_item_opt = .Some(blood_swift_kit.status_item_popover(\n"
-        out = "${out}                sb.symbol.clone(),\n"
-        out = "${out}                sb.title.clone(),\n"
-        out = "${out}                sb.tooltip.clone(),\n"
-        out = "${out}                sb.pie_slices.clone(),\n"
-        out = "${out}                sb.pie_donut,\n"
-        out = "${out}                render_${main_fname}_body(app.${main_fname}),\n"
-        out = "${out}                sb.popover_w,\n"
-        out = "${out}                sb.popover_h,\n"
-        out = "${out}                \"status_icon_click\",\n"
-        out = "${out}                sb_menu\n"
-        out = "${out}            ))\n"
+        out = "${out}        status_items_vec = sb.extra_status_items.clone()\n"
+        out = "${out}        if !status_items_vec.is_empty() {\n"
+        out = "${out}            status_item_opt = .None\n"
         out = "${out}        } else {\n"
-        out = "${out}            status_item_opt = .Some(blood_swift_kit.status_item(\n"
-        out = "${out}                sb.symbol.clone(),\n"
-        out = "${out}                sb.title.clone(),\n"
-        out = "${out}                sb.tooltip.clone(),\n"
-        out = "${out}                sb_menu\n"
-        out = "${out}            ))\n"
+        out = "${out}            let sb_menu: Vec<blood_swift_kit.MenuItem> = [\n"
+        out = "${out}                blood_swift_kit.menu_item(\"Refresh Now\", \"status_refresh\", \"r\"),\n"
+        out = "${out}                blood_swift_kit.menu_separator(),\n"
+        out = "${out}                blood_swift_kit.menu_item(\"Quit ${app_name}\", \"status_quit\", \"q\"),\n"
+        out = "${out}            ]\n"
+        out = "${out}            let sb_wk = if !sb.widget_kind.is_empty() { sb.widget_kind.clone() } else if sb.pie_donut { \"donut\" } else { \"\" }\n"
+        out = "${out}            if sb.popover_mode {\n"
+        out = "${out}                let si = blood_swift_kit.status_item_widget(\n"
+        out = "${out}                    \"primary\",\n"
+        out = "${out}                    sb_wk,\n"
+        out = "${out}                    sb.symbol.clone(),\n"
+        out = "${out}                    sb.title.clone(),\n"
+        out = "${out}                    sb.tooltip.clone(),\n"
+        out = "${out}                    sb.widget_values.clone(),\n"
+        out = "${out}                    sb.widget_color.clone(),\n"
+        out = "${out}                    sb.widget_color2.clone(),\n"
+        out = "${out}                    sb.widget_top_text.clone(),\n"
+        out = "${out}                    sb.widget_bottom_text.clone(),\n"
+        out = "${out}                    sb.pie_slices.clone(),\n"
+        out = "${out}                    render_${main_fname}_body(app.${main_fname}),\n"
+        out = "${out}                    sb.popover_w,\n"
+        out = "${out}                    sb.popover_h,\n"
+        out = "${out}                    \"status_icon_click\",\n"
+        out = "${out}                    sb_menu\n"
+        out = "${out}                )\n"
+        out = "${out}                si.pie_donut = sb.pie_donut || si.pie_donut\n"
+        out = "${out}                status_item_opt = .Some(si)\n"
+        out = "${out}            } else {\n"
+        out = "${out}                status_item_opt = .Some(blood_swift_kit.StatusItem {\n"
+        out = "${out}                    id: \"primary\",\n"
+        out = "${out}                    symbol: sb.symbol.clone(),\n"
+        out = "${out}                    title: sb.title.clone(),\n"
+        out = "${out}                    tooltip: sb.tooltip.clone(),\n"
+        out = "${out}                    items: sb_menu,\n"
+        out = "${out}                    pie_slices: sb.pie_slices.clone(),\n"
+        out = "${out}                    pie_donut: sb.pie_donut,\n"
+        out = "${out}                    widget_kind: sb_wk,\n"
+        out = "${out}                    widget_values: sb.widget_values.clone(),\n"
+        out = "${out}                    widget_color: sb.widget_color.clone(),\n"
+        out = "${out}                    widget_color2: sb.widget_color2.clone(),\n"
+        out = "${out}                    widget_top_text: sb.widget_top_text.clone(),\n"
+        out = "${out}                    widget_bottom_text: sb.widget_bottom_text.clone(),\n"
+        out = "${out}                })\n"
+        out = "${out}            }\n"
         out = "${out}        }\n"
         out = "${out}    }\n"
     }
@@ -1533,6 +1561,7 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
     out = "${out}        menu_bar_only: ${mbo_lit},\n"
     out = "${out}        menus: menus,\n"
     out = "${out}        status_item: status_item_opt,\n"
+    out = "${out}        status_items: status_items_vec,\n"
     out = "${out}        sheet: modal_sheet,\n"
     out = "${out}        panels: panels,\n"
     out = "${out}        root: render_${main_fname}_body(app.${main_fname}),\n"
@@ -1849,7 +1878,7 @@ pub fn ensure_staged_pkg_ready(blood_bin: str, root: str) -> (bool, str) needs {
     let lock_path = "${root}/package.lock"
     let lock_body = try { std.sys.Fs.read_text(lock_path)? } catch { _ => "" }
     let blood_deps_ok = !lock_body.contains("anomalyco/blood.git") || lock_body.contains("refs/tags/v0.0.28")
-    if !lock_body.is_empty() && lock_body.contains("v0.14.0") && blood_deps_ok {
+    if !lock_body.is_empty() && lock_body.contains("v0.15.0") && blood_deps_ok {
         let (fetch_ok, _) = run_step(blood_bin, ["pkg", "fetch"], root)
         if fetch_ok {
             return (true, "")
@@ -1997,7 +2026,7 @@ pub fn build_project_bundle(s: IdeState, debug_mode: bool, force_release: bool, 
     }
     let eff_caps = visual_blood_core.emit_package_blood_caps(s.project, base_caps)
     let extra_deps = "${visual_blood_core.emit_package_blood_deps(s.project)}${emit_audio_ui_pkg_dep(s.project)}${emit_daw_pkg_deps(s.project)}${emit_timeline_scene3d_pkg_deps(s.project)}"
-    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"${short_ver}\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    deps: [\n${core_dep}${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.14.0\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"${short_ver}\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    deps: [\n${core_dep}${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.15.0\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
 
     let icon_file = ""
     if !opts.icon_path.trim().is_empty() && file_exists(opts.icon_path.trim()) {

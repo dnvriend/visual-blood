@@ -231,6 +231,8 @@ test "Phase 3 palette components & blood-aws 2.0.0 registry coverage" {
         ("TCloudLensEngine", "AWS"),
         ("TAwsSsoAuth", "AWS"),
         ("TAlertNotifier", "macOS"),
+        ("TMacTelemetry", "macOS"),
+        ("TExtensionHost", "macOS"),
         ("TKubeArgoClient", "Observability"),
         ("TSecretScanner", "Observability"),
     ]
@@ -259,6 +261,34 @@ test "Phase 3 palette components & blood-aws 2.0.0 registry coverage" {
     }
     match registry_find("TAwsS3") {
         .Some(pkg) => assert pkg.dep_source.contains("v2.0.0"),
+        .None => assert false,
+    }
+    match registry_find("TStatusBarIcon") {
+        .Some(pkg) => assert pkg.helpers.contains("blood_swift_kit.status_item_widget"),
+        .None => assert false,
+    }
+    match registry_find("TMacTelemetry") {
+        .Some(pkg) => {
+            assert pkg.required_caps.is_empty()
+            assert pkg.helpers.contains("mac_telemetry_json")
+            assert pkg.helpers.contains("mac_login_item_get")
+            assert pkg.helpers.contains("mac_login_item_set")
+        },
+        .None => assert false,
+    }
+    match registry_find("TExtensionHost") {
+        .Some(pkg) => {
+            assert pkg.required_caps.contains(".Process")
+            assert pkg.required_caps.contains(".Env")
+            assert pkg.required_caps.contains(".Fs")
+            assert pkg.helpers.contains("ext_default_dir")
+            assert pkg.helpers.contains("ext_discover_manifest_files")
+            assert pkg.helpers.contains("ext_read_text")
+            assert pkg.helpers.contains("ext_write_text")
+            assert pkg.helpers.contains("ext_run_scraper")
+            assert pkg.helpers.contains("ext_run_action")
+            assert pkg.helpers.contains("ext_open_app")
+        },
         .None => assert false,
     }
 }

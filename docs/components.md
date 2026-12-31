@@ -1,6 +1,6 @@
-# Visual Blood — Complete Component Palette (162 Components)
+# Visual Blood — Complete Component Palette (164 Components)
 
-Visual Blood ships **162 built-in components** across **16 categories**: **78 native macOS visual controls** (declared in [`pkg/core/src/palette.blood`](../pkg/core/src/palette.blood)) and **84 non-visual capability components** (declared in [`pkg/core/src/registry.blood`](../pkg/core/src/registry.blood)).
+Visual Blood ships **164 built-in components** across **16 categories**: **78 native macOS visual controls** (declared in [`pkg/core/src/palette.blood`](../pkg/core/src/palette.blood)) and **86 non-visual capability components** (declared in [`pkg/core/src/registry.blood`](../pkg/core/src/registry.blood)).
 
 All non-visual components use **zero-overhead opt-in codegen**: dependencies, capability ceilings (`caps: [...]`), and runtime helpers are emitted **only** for components placed on a form in the active project.
 
@@ -24,7 +24,7 @@ All non-visual components use **zero-overhead opt-in codegen**: dependencies, ca
 
 ---
 
-## Non-Visual Capability Components (84 Components)
+## Non-Visual Capability Components (86 Components)
 
 ### Data (18 Components)
 | Component | Backing Package / Engine | Highlights |
@@ -113,11 +113,11 @@ All non-visual components use **zero-overhead opt-in codegen**: dependencies, ca
 | `TScene3DDirector` | `visual_blood_scene3d` (`pkg/scene3d`) + `visual_blood_timeline_ui` + `blood-swift-kit` v0.10.3 | `[.Fs, .Clock]` | Full 3D scene director binding `TViewport3D`, `TTimeline`, `StageObstacleGrid` clipping gate, `scene_brief.v1.json`, and `scene_to_timeline` adapter |
 | `TGlbLoader` | `visual_blood_scene3d` (`pkg/scene3d`) | `[.Fs]` | Lightweight standalone glTF 2.0 / `.glb` mesh & Linear Blend Skinning loader for simple 3D viewers without a timeline |
 
-### EnterpriseAI, Auth, Observability & macOS (21 Components)
+### EnterpriseAI, Auth, Observability & macOS (23 Components)
 - **EnterpriseAI (9)**: `TScheduler` (`pkg/schedule`), `TSwarmBus`, `TMailer` (`blood-mail`), `TSmtpMailer` (`jamesward/blood-smtp`, implicit-TLS port 465 + outbox), `TLlmClient` (`blood-open-responses` + `llama.blood`), `TVoiceRecorder` (`Vein`), `TJobQueue` (`systole`), `TWorkflowGraph` (`bloodgraph`), `TAgentRunner` (`dracula` with human approval gates)
 - **Auth (3)**: `TUserStore`, `TAuthMiddleware`, `TAuthProvider` (`blood-oath` + `blood-authkit`)
 - **Observability (4)**: `TLogger` (Loki-ready JSONL), `TOtelExporter` (`pkg/otel` + `maple-blood`), `TSecretScanner` (`blood-grimoire/scent-of-blood` — zero-exfiltration, zero-echo secret sniffer reporting only `line/kind/col`, bindable to `TDataGrid`), `TKubeArgoClient` (strictly read-only `kubectl get`/`top`, ArgoCD `applications.argoproj.io` & `cert-manager` `certificates.cert-manager.io` health inspector)
-- **macOS (5)**: `TMainMenu` (native macOS menu bar items), `TStatusBarIcon` (`NSStatusItem` with dynamic Retina pie icon, live title, right-click menu & click-to-open `NSPopover` + `LSUIElement` menu-bar-only mode), `TAlertNotifier` (`BloodSwiftKit v0.14.0` Notification Center banners with foreground delegate, named system alarm sounds & floating Prio-1 alert popups), `TTimer` (periodic live-refresh poll timer), `TProcessRunner` (local CLI runner with Finder-safe `mise`/env binary discovery)
+- **macOS (7)**: `TMainMenu` (native macOS menu bar items), `TStatusBarIcon` (`BloodSwiftKit v0.15.0` single & multi-slot `Window.status_items` `NSStatusItem` with Retina `pie`/`donut`/`sparkline`/`dual_sparkline`/`bars`/`dual_label`/`battery`/`dot`/`symbol` widgets, live title, right-click menu & click-to-open `NSPopover` + `LSUIElement` menu-bar-only mode), `TAlertNotifier` (`BloodSwiftKit v0.15.0` Notification Center banners with foreground delegate, named system alarm sounds & floating Prio-1 alert popups), `TMacTelemetry` (`BloodSwiftKit v0.15.0` zero-subprocess native macOS hardware telemetry FFI & `SMAppService` Launch at Login), `TExtensionHost` (`bloodstats.extension.v1` local extension discovery, config persistence, sandboxed scraper/action CLI runner & macOS app launch), `TTimer` (periodic live-refresh poll timer), `TProcessRunner` (local CLI runner with Finder-safe `mise`/env binary discovery)
 
 ---
 

@@ -4,9 +4,9 @@
 
 # Visual Blood
 
-**Agent-first, 100% pure Blood native macOS visual RAD IDE and application builder** — **162 built-in components** across **16 categories**, zero Swift/Objective-C in `apps/` or `pkg/`, zero Homebrew runtime dependencies, and realtime AI parity over MCP.
+**Agent-first, 100% pure Blood native macOS visual RAD IDE and application builder** — **164 built-in components** across **16 categories**, zero Swift/Objective-C in `apps/` or `pkg/`, zero Homebrew runtime dependencies, and realtime AI parity over MCP.
 
-Built with **[Blood `0.0.28`](https://github.com/anomalyco/blood)** · Powered by **[`blood-swift-kit` `v0.14.0`](https://github.com/dnvriend/blood-swift-kit)** · **[`blood-aws 2.0.0`](https://github.com/guizmaii-opensource/blood-aws)**
+Built with **[Blood `0.0.28`](https://github.com/anomalyco/blood)** · Powered by **[`blood-swift-kit` `v0.15.0`](https://github.com/dnvriend/blood-swift-kit)** · **[`blood-aws 2.0.0`](https://github.com/guizmaii-opensource/blood-aws)**
 
 ---
 
@@ -32,23 +32,23 @@ Real Retina captures of **Visual Blood** (Blood `0.0.28`) designing and coding *
 
 ---
 
-## Architecture, Workspace & 162-Component Palette
+## Architecture, Workspace & 164-Component Palette
 
 | Architecture | Visual RAD Workspace |
 |---|---|
 | ![Visual Blood Architecture](docs/media/architecture.png) | ![Visual Blood IDE Workspace](docs/media/feature-ide.png) |
 
 <div align="center">
-  <img alt="Visual Blood 162-Component Palette" src="docs/media/feature-palette.png" width="100%">
+  <img alt="Visual Blood 164-Component Palette" src="docs/media/feature-palette.png" width="100%">
 </div>
 
 > **Canonical Media & GitHub Social Preview:** [`docs/media/og-social.png`](docs/media/og-social.png) (`1280×640`) — regenerated with `make media-stills` from [`media/bloodshot/main.blood`](media/bloodshot/main.blood) using [Bloodshot](https://github.com/anomalyco/bloodshot).
 
 ---
 
-## Component Palette at a Glance (162 Components)
+## Component Palette at a Glance (164 Components)
 
-Visual Blood ships **78 native macOS visual controls** ([`pkg/core/src/palette.blood`](pkg/core/src/palette.blood)) and **84 non-visual capability components** ([`pkg/core/src/registry.blood`](pkg/core/src/registry.blood)) with **zero-overhead opt-in codegen** — dependencies, Blood capability ceilings (`caps: [...]`), and runtime helpers are emitted only for components actually placed on a form.
+Visual Blood ships **78 native macOS visual controls** ([`pkg/core/src/palette.blood`](pkg/core/src/palette.blood)) and **86 non-visual capability components** ([`pkg/core/src/registry.blood`](pkg/core/src/registry.blood)) with **zero-overhead opt-in codegen** — dependencies, Blood capability ceilings (`caps: [...]`), and runtime helpers are emitted only for components actually placed on a form.
 
 | Category | Count | Highlights |
 |---|---:|---|
@@ -61,7 +61,7 @@ Visual Blood ships **78 native macOS visual controls** ([`pkg/core/src/palette.b
 | **AWS SDK v2.0.0 & CloudLens** | **14** | `TAwsService`, `TAwsS3`, `TAwsDynamoDB`, `TAwsSqs`, `TAwsSns`, `TAwsLambda` (strict runtime + Extensions + OTel), `TAwsEventBridge`, `TAwsBedrock`, `TAwsIamSts`, `TAwsCloudFront` (signed URLs & cookies), `TAwsElastiCache` (IAM tokens), `TCloudLensAwsScraper` (`cloudlens-collector-aws`), `TCloudLensEngine` (`cloudlens-engine`), `TAwsSsoAuth` (IAM Identity Center SSO auto-login) |
 | **Business & Documents** | **11** | `TPdfDocument`, `TOfficeDocument` (DOCX/XLSX/PPTX), `TTemplateEngine`, `TScriptSandbox` (`caps: []`), `TRssFeed`, `TCsvStore`, `TXmlParser` (`camt.053`), `TDecimal`, `TFileWatcher`, `TArchive`, `TPrinter` (CUPS) |
 | **EnterpriseAI** | **9** | `TJobQueue`, `TWorkflowGraph`, `TAgentRunner` (approval gates), `TSmtpMailer` (port 465 implicit TLS + outbox), `TLlmClient`, `TMailer`, `TVoiceRecorder`, `TScheduler`, `TSwarmBus` |
-| **Auth, Observability & macOS** | **12** | `TUserStore`, `TAuthMiddleware`, `TAuthProvider`, `TLogger` (JSONL), `TOtelExporter`, `TSecretScanner` (zero-echo sniffer), `TKubeArgoClient` (read-only kubectl/ArgoCD/cert-manager), `TMainMenu`, `TStatusBarIcon` (`NSStatusItem` Retina pie + `NSPopover` + `LSUIElement`), `TAlertNotifier` (macOS Notification Center + named system alarm sounds + floating P1 popups), `TTimer`, `TProcessRunner` |
+| **Auth, Observability & macOS** | **14** | `TUserStore`, `TAuthMiddleware`, `TAuthProvider`, `TLogger` (JSONL), `TOtelExporter`, `TSecretScanner` (zero-echo sniffer), `TKubeArgoClient` (read-only kubectl/ArgoCD/cert-manager), `TMainMenu`, `TStatusBarIcon` (single & multi-slot `NSStatusItem` Retina widgets + `NSPopover` + `LSUIElement`), `TAlertNotifier` (macOS Notification Center + named system alarm sounds + floating P1 popups), `TMacTelemetry` (native macOS hardware telemetry FFI + `SMAppService` Launch at Login), `TExtensionHost` (`bloodstats.extension.v1` local extension host I/O), `TTimer`, `TProcessRunner` |
 
 > **Standalone Reusable Packages:** Both the 4 Audacity DAW packages (`visual_blood_audio_store`, `visual_blood_audio_dsp`, `visual_blood_audio_io`, `visual_blood_daw_ui`) and the pure-Blood 3D/Timeline packages (`visual_blood_timeline_ui`, `visual_blood_scene3d`) have zero circular dependencies and can be imported individually into any external Blood `0.0.28` project — see **[`docs/components.md`](docs/components.md)**, **[`projects/audacity-studio/README.md`](projects/audacity-studio/README.md)**, and **[`projects/scene3d-studio/README.md`](projects/scene3d-studio/README.md)**.
 
@@ -95,7 +95,7 @@ More details in **[`docs/examples.md`](docs/examples.md)**.
 
 ## Documentation
 
-- **[Component Catalog (`docs/components.md`)](docs/components.md)** — all 162 visual & non-visual components + Standalone Package Reusability Guide
+- **[Component Catalog (`docs/components.md`)](docs/components.md)** — all 164 visual & non-visual components + Standalone Package Reusability Guide
 - **[Example Projects (`docs/examples.md`)](docs/examples.md)** — walkthrough of all 12 included `.vbf.json` demos
 - **[Architecture (`docs/architecture.md`)](docs/architecture.md)** — workspace layout, zero-overhead opt-in codegen, and MCP parity
 - **[Vision & Roadmap (`VISION.md`)](VISION.md)** — long-term goals and epics
@@ -106,7 +106,7 @@ More details in **[`docs/examples.md`](docs/examples.md)**.
 
 ```sh
 make build        # compile release CLI, drivers staticlib, and native macOS GUI
-make test         # run all 112 Blood unit, core, CLI, and headless GUI tests
+make test         # run all 113 Blood unit, core, CLI, and headless GUI tests
 make dist         # sign and package dist/visual-blood and dist/VisualBlood.app
 make run-gui      # launch native macOS VisualBlood.app
 make media-stills # regenerate canonical Bloodshot hero, architecture, workspace, palette & OG PNGs
