@@ -546,6 +546,13 @@ fn emit_runtime_helpers(has_sqlite: bool) -> str {
     out = "${out}fn rad_outline_list(items: Vec<str>, selected: str, action: str) -> blood_swift_kit.Node {\n    let nodes: Vec<blood_swift_kit.Node> = []\n    for item in items {\n        nodes.push(blood_swift_kit.Node { kind: \"text\", id: item.clone(), label: item.clone(), value: \"folder\" })\n    }\n    blood_swift_kit.outline_list(nodes, selected, action)\n}\n\n"
     out = "${out}fn rad_menu_button(label: str, items: Vec<str>, action: str) -> blood_swift_kit.Node {\n    let mitems: Vec<blood_swift_kit.MenuItem> = []\n    for item in items {\n        mitems.push(blood_swift_kit.menu_item_value(item.clone(), action.clone(), item.clone(), 0, \"\"))\n    }\n    blood_swift_kit.menu_button(label, \"ellipsis.circle\", mitems)\n}\n\n"
     if has_sqlite {
+        out = "${out}pub fn sqlite_query_async(tag: str, db_path: str, sql: str) -> bool needs { std.sys.Env, std.sys.Fs, blood_swift_kit.Bridge } {\n"
+        out = "${out}    rad_spawn_async(tag, \"/usr/bin/sqlite3\", [\"-header\", \"-separator\", \"\\t\", db_path.clone(), sql.clone()], 15000u64)\n"
+        out = "${out}}\n\n"
+        out = "${out}pub fn sqlite_exec_async(tag: str, db_path: str, sql: str) -> bool needs { std.sys.Env, std.sys.Fs, blood_swift_kit.Bridge } {\n"
+        out = "${out}    rad_spawn_async(tag, \"/usr/bin/sqlite3\", [db_path.clone(), sql.clone()], 15000u64)\n"
+        out = "${out}}\n\n"
+        out = "${out}// CLI/tests ONLY — NEVER call on GUI event loop; use sqlite_query_async + db_parse_tsv instead.\n"
         out = "${out}pub fn sqlite_query_table(db_path: str, sql: str) -> (Vec<str>, Vec<Vec<str>>) needs { std.sys.Process } {\n"
         out = "${out}    let cmd = std.sys.Command {\n"
         out = "${out}        program: \"/usr/bin/sqlite3\",\n"
@@ -555,25 +562,9 @@ fn emit_runtime_helpers(has_sqlite: bool) -> str {
         out = "${out}        stderr: std.sys.Stream.MergeStdout,\n"
         out = "${out}        timeout_ns: 15000000000u64,\n"
         out = "${out}    }\n"
-        out = "${out}    let cols: Vec<str> = []\n"
-        out = "${out}    let rows: Vec<Vec<str>> = []\n"
-        out = "${out}    try {\n"
-        out = "${out}        let res = std.sys.Process.run_status(cmd)?\n"
-        out = "${out}        let is_header = true\n"
-        out = "${out}        for line in res.stdout.lines() {\n"
-        out = "${out}            if line.trim().is_empty() { continue }\n"
-        out = "${out}            let parts: Vec<str> = []\n"
-        out = "${out}            for cell in line.split(\"\\t\") { parts.push(cell.clone()) }\n"
-        out = "${out}            if is_header {\n"
-        out = "${out}                cols = parts\n"
-        out = "${out}                is_header = false\n"
-        out = "${out}            } else {\n"
-        out = "${out}                rows.push(parts)\n"
-        out = "${out}            }\n"
-        out = "${out}        }\n"
-        out = "${out}    } catch { _ => () }\n"
-        out = "${out}    (cols, rows)\n"
+        out = "${out}    try { db_parse_tsv(std.sys.Process.run_status(cmd)?.stdout) } catch { _ => ([], []) }\n"
         out = "${out}}\n\n"
+        out = "${out}// CLI/tests ONLY — NEVER call on GUI event loop; use sqlite_exec_async instead.\n"
         out = "${out}pub fn sqlite_exec(db_path: str, sql: str) -> bool needs { std.sys.Process } {\n"
         out = "${out}    let cmd = std.sys.Command {\n"
         out = "${out}        program: \"/usr/bin/sqlite3\",\n"
@@ -678,15 +669,6 @@ fn rad_query_kv(query: str, key: str, fallback: str) -> str {
     fallback.clone()
 }
 
-fn project_has_nv_kind_rad(project: visual_blood_core.Project, kind: str) -> bool {
-    for f in project.forms {
-        for nv in f.non_visuals {
-            if nv.kind == kind && nv.enabled { return true }
-        }
-    }
-    false
-}
-
 fn project_primary_status_bar(project: visual_blood_core.Project) -> (str, str, visual_blood_core.NonVisual) {
     let empty_nv = visual_blood_core.NonVisual { id: "", kind: "" }
     for f in project.forms {
@@ -722,9 +704,8 @@ pub fn project_is_menu_bar_only(project: visual_blood_core.Project) -> bool {
     false
 }
 
-fn emit_process_runner_helpers(has_proc: bool) -> str {
-    if !has_proc { return "" }
-    let out = "// --- Local CLI Process Runner Helpers (TProcessRunner / CloudLens / AWS SSO / Kube / ExtensionHost) ---\n"
+fn emit_process_runner_helpers() -> str {
+    let out = "// --- Universal Async Subprocess & macOS Launcher Helpers (emitted in EVERY GUI app — BloodSwiftKit v0.17.1) ---\n"
     out = "${out}pub fn rad_finder_path(home: str) -> str {\n"
     out = "${out}    \"$${home}/.local/share/mise/shims:$${home}/.local/bin:$${home}/.blood/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\"\n"
     out = "${out}}\n\n"
@@ -750,7 +731,7 @@ fn emit_process_runner_helpers(has_proc: bool) -> str {
     out = "${out}    }\n"
     out = "${out}    name.clone()\n"
     out = "${out}}\n\n"
-    out = "${out}// Non-blocking async subprocess helpers (BloodSwiftKit v0.17.0 — ALWAYS use these on GUI event loops).\n"
+    out = "${out}// Non-blocking async subprocess helpers (BloodSwiftKit v0.17.1 — ALWAYS use these on GUI event loops).\n"
     out = "${out}// Completion arrives via `on_form_event(mut app, \"async_exec_done\", \"<exit_code>|<tag>\")`.\n"
     out = "${out}pub fn rad_spawn_async_env(tag: str, program: str, args: Vec<str>, env_pairs: Vec<str>, timeout_ms: u64) -> bool needs { std.sys.Env, std.sys.Fs, blood_swift_kit.Bridge } {\n"
     out = "${out}    if tag.trim().is_empty() || program.trim().is_empty() { return false }\n"
@@ -785,8 +766,18 @@ fn emit_process_runner_helpers(has_proc: bool) -> str {
     out = "${out}pub fn rad_take_async_result(tag: str) -> str needs { blood_swift_kit.Bridge } {\n"
     out = "${out}    blood_swift_kit.take_async_result(tag)\n"
     out = "${out}}\n\n"
-    out = "${out}// WARNING: Synchronous/blocking CLI helpers for CLI tests & backwards compatibility ONLY.\n"
-    out = "${out}// NEVER call rad_exec_cli_env or rad_exec_cli on a GUI event loop — use rad_spawn_async_env / rad_spawn_async instead!\n"
+    out = "${out}pub fn rad_parse_async_done(value: str) -> (i64, str) {\n"
+    out = "${out}    let sep = try { value.find(\"|\")? } catch { _ => return (-1, value.clone()) }\n"
+    out = "${out}    let code = try { std.text.parse_i64(value[0..sep].trim())? } catch { _ => -1 }\n"
+    out = "${out}    let tag = if sep + 1 < value.len() { value[sep + 1..value.len()].clone() } else { \"\" }\n"
+    out = "${out}    (code, tag)\n"
+    out = "${out}}\n\n"
+    out = "${out}pub fn rad_open_url_async(target: str) -> bool needs { std.sys.Env, std.sys.Fs, blood_swift_kit.Bridge } {\n"
+    out = "${out}    let t = target.trim().clone()\n"
+    out = "${out}    if t.is_empty() { return false }\n"
+    out = "${out}    rad_spawn_async_env(\"rad:open:$${t}\", \"/usr/bin/open\", [t], [], 5000u64)\n"
+    out = "${out}}\n\n"
+    out = "${out}// CLI/tests ONLY — NEVER call on GUI event loop; use rad_spawn_async* instead\n"
     out = "${out}pub fn rad_exec_cli_env(program: str, args: Vec<str>, env_pairs: Vec<str>, timeout_ms: u64) -> (bool, str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {\n"
     out = "${out}    let home = match std.sys.Env.var(\"HOME\") {\n"
     out = "${out}        .Some(h) => h,\n"
@@ -819,6 +810,7 @@ fn emit_process_runner_helpers(has_proc: bool) -> str {
     out = "${out}        err => (false, \"Process error: $${std.text.show(err)}\"),\n"
     out = "${out}    }\n"
     out = "${out}}\n\n"
+    out = "${out}// CLI/tests ONLY — NEVER call on GUI event loop; use rad_spawn_async* instead\n"
     out = "${out}pub fn rad_exec_cli(program: str, args: Vec<str>, timeout_ms: u64) -> (bool, str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {\n"
     out = "${out}    rad_exec_cli_env(program, args, [], timeout_ms)\n"
     out = "${out}}\n\n"
@@ -835,12 +827,6 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
     let has_status_bar = !sb_fname.is_empty()
     let (tm_fname, tm_nvid, tm_raw_id, tm_ms) = project_primary_timer(project)
     let has_timer = !tm_fname.is_empty()
-    let has_proc_runner = project_has_nv_kind_rad(project, "TProcessRunner")
-        || project_has_nv_kind_rad(project, "TCloudLensAwsScraper")
-        || project_has_nv_kind_rad(project, "TCloudLensEngine")
-        || project_has_nv_kind_rad(project, "TAwsSsoAuth")
-        || project_has_nv_kind_rad(project, "TKubeArgoClient")
-        || project_has_nv_kind_rad(project, "TExtensionHost")
     let is_menu_bar_only = project_is_menu_bar_only(project)
     let app_name = escape_blood_str(if project.name.is_empty() { main_id.clone() } else { project.name.clone() })
     let app_theme = escape_blood_str(appearance)
@@ -1383,7 +1369,7 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
                         ""
                     }
                     let rest_needs = if has_obs && project.options.obs_trace_http {
-                        "std.sys.Fs, std.sys.Clock, std.sys.Process"
+                        "std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, blood_swift_kit.Bridge"
                     } else {
                         "std.sys.Process"
                     }
@@ -1420,7 +1406,7 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
                             ""
                         }
                         let db_needs = if has_obs && project.options.obs_trace_db {
-                            "std.sys.Fs, std.sys.Clock, std.sys.Process"
+                            "std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, blood_swift_kit.Bridge"
                         } else {
                             "std.sys.Process"
                         }
@@ -1503,22 +1489,22 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
     out = "${out}pub struct TCard { pub caption: str, pub text: str, pub visible: bool = true }\n"
     out = "${out}pub struct TService { pub id: str, pub kind: str, pub target: str, pub query: str, pub path: str = \"\", pub methods: str = \"GET\", pub auth: str = \"public\", pub transport: str = \"stdio\", pub port: i64 = 0, pub level: str = \"info\", pub sink: str = \"file\", pub token: str = \"\", pub enabled: bool = true, pub last_error: str = \"\", pub vars: Vec<Vec<str>> = [] }\n\n"
     out = "${out}${emit_runtime_helpers(has_sqlite)}"
-    out = "${out}${emit_extra_db_helpers(project)}"
-    out = "${out}${emit_component_runtime_helpers(project)}"
+    out = "${out}${emit_process_runner_helpers()}"
+    out = "${out}${emit_extra_db_helpers(project, true)}"
+    out = "${out}${emit_component_runtime_helpers(project, true)}"
     out = "${out}${emit_chat_runtime_helpers(project)}"
     out = "${out}${emit_audio_ui_runtime_helpers(project)}"
     out = "${out}${emit_daw_runtime_helpers(project)}"
     out = "${out}${emit_rest_runtime_helpers(project)}"
     out = "${out}${emit_rest_dataset_helpers(project)}"
-    out = "${out}${emit_obs_runtime_helpers(project)}"
-    out = "${out}${emit_process_runner_helpers(has_proc_runner)}"
+    out = "${out}${emit_obs_runtime_helpers(project, true)}"
     out = "${out}${form_structs}"
     let obs_field = if has_obs { "    pub obs: ObsContext = ObsContext {}\n" } else { "" }
     out = "${out}pub struct App {\n    pub running: bool = true\n    pub active_modal: str = \"\"\n${obs_field}${app_fields}}\n\n"
     out = "${out}pub fn close_app(mut app: App) {\n    app.running = false\n}\n\n"
     out = "${out}${lifecycle_fns}"
     out = "${out}${data_fns}"
-    out = "${out}${emit_rest_router_code(project)}"
+    out = "${out}${emit_rest_router_code(project, true)}"
     out = "${out}${body_renderers}"
     out = "${out}fn render_app(app: App) -> blood_swift_kit.Window {\n"
     out = "${out}    let panels: Vec<blood_swift_kit.Panel> = []\n"
@@ -1856,23 +1842,247 @@ pub fn resolve_app_output_path(s: IdeState, unit_ns: str) -> str {
     "/tmp/visual-blood-builds/${unit_ns}/${raw_name}.app"
 }
 
-pub fn reveal_app_in_finder(app_path: str) -> bool needs { std.sys.Process } {
-    if app_path.is_empty() { return false }
-    let (ok, _) = run_step("/usr/bin/open", ["-R", app_path.clone()], "/")
-    ok
+pub fn reveal_app_in_finder(app_path: str) -> bool needs { std.sys.Fs, blood_swift_kit.Bridge } {
+    if app_path.is_empty() || !file_exists(app_path.clone()) { return false }
+    blood_swift_kit.reveal_in_finder(app_path)
+    true
 }
 
-pub fn install_app_to_applications(app_path: str) -> (bool, str) needs { std.sys.Process } {
-    if app_path.is_empty() { return (false, "No built .app bundle yet — run Project > Compile first") }
+fn sh_quote(raw: str) -> str {
+    let esc = raw.replace("'", "'\\''")
+    "'${esc}'"
+}
+
+fn ide_async_env() -> Vec<str> needs { std.sys.Env } {
+    let home = match std.sys.Env.var("HOME") {
+        .Some(h) => h,
+        .None => "/tmp",
+    }
+    [
+        "HOME=${home}",
+        "PATH=${home}/.blood/bin:${home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+    ]
+}
+
+fn ide_ensure_lock_script(blood_bin: str, root: str) -> str {
+    let bq = sh_quote(blood_bin)
+    let rq = sh_quote(root)
+    "cd ${rq} && if [ -f package.lock ] && grep -q 'v0.17.1' package.lock && (! grep -q 'anomalyco/blood.git' package.lock || grep -q 'refs/tags/v0.0.28' package.lock); then ${bq} pkg fetch || (rm -f package.lock && ${bq} pkg lock && ${bq} pkg fetch); else rm -f package.lock && ${bq} pkg lock && ${bq} pkg fetch; fi"
+}
+
+pub fn spawn_ide_install_async(mut sess: RuntimeSession, mut s: IdeState, app_path: str) -> bool needs { std.sys.Fs, std.sys.Env, blood_swift_kit.Bridge } {
+    if app_path.is_empty() || !file_exists(app_path) {
+        s.status = "No built .app bundle yet — run Project > Compile first"
+        return false
+    }
     let bundle_name = base_name_of(app_path)
-    if !bundle_name.ends_with(".app") { return (false, "Invalid .app bundle path: ${app_path}") }
+    if !bundle_name.ends_with(".app") {
+        s.status = "Invalid .app bundle path: ${app_path}"
+        return false
+    }
     let dest = "/Applications/${bundle_name}"
-    let _ = run_step("/bin/rm", ["-rf", dest.clone()], "/")
-    let (cp_ok, cp_out) = run_step("/bin/cp", ["-R", app_path.clone(), dest.clone()], "/")
-    if !cp_ok { return (false, "Install failed: ${cp_out}") }
-    let (v_ok, v_out) = run_step("/usr/bin/codesign", ["--verify", "--strict", dest.clone()], "/")
-    if !v_ok { return (false, "Installed to ${dest} (signature warning: ${v_out})") }
-    (true, "Installed signed bundle to ${dest}")
+    let script = "rm -rf ${sh_quote(dest)} && cp -R ${sh_quote(app_path)} ${sh_quote(dest)} && /usr/bin/codesign --verify --strict ${sh_quote(dest)}"
+    let spawned = blood_swift_kit.spawn_async("ide:install", "/bin/sh", ["-c", script], ide_async_env(), 60000u64)
+    if spawned {
+        sess.async_install_dest = dest.clone()
+        s.show_console = true
+        s.status = "Installing ${bundle_name} to /Applications..."
+        s.console_log = "${s.console_log}[install] Installing ${app_path} -> ${dest}...\n"
+    } else {
+        s.status = "Install already in progress..."
+    }
+    spawned
+}
+
+pub fn spawn_ide_build_async(mut sess: RuntimeSession, mut s: IdeState, tag: str, force_release: bool, clean_build: bool) -> bool needs { std.sys.Fs, std.sys.Env, blood_swift_kit.Bridge } {
+    let form = active_form(s)
+    let opts = s.project.options
+    let unit_ns = project_unit_ns(s.project)
+    let active_fname = form_field_name(form.id)
+    let eff_name = if !opts.app_name.trim().is_empty() {
+        opts.app_name.trim().clone()
+    } else if !s.project.name.trim().is_empty() {
+        s.project.name.trim().clone()
+    } else {
+        form.id.clone()
+    }
+    let slug = visual_blood_core.slugify_project(eff_name)
+    let eff_bid = if !opts.bundle_id.trim().is_empty() { opts.bundle_id.trim().clone() } else { "dev.visualblood.${slug}" }
+    let short_ver = if !opts.short_version.trim().is_empty() { opts.short_version.trim().clone() } else { "0.1.0" }
+    let build_num = if !opts.build_number.trim().is_empty() { opts.build_number.trim().clone() } else { "1" }
+    let min_macos = if !opts.min_macos.trim().is_empty() { opts.min_macos.trim().clone() } else { "15.0" }
+    let sign_id = if !opts.codesign_identity.trim().is_empty() { opts.codesign_identity.trim().clone() } else { "-" }
+    let is_release = force_release || opts.build_config == "release"
+
+    let root = "/tmp/visual-blood-builds/${unit_ns}"
+    let src_dir = "${root}/src"
+    let app_path = resolve_app_output_path(s, unit_ns)
+    let macos_dir = "${app_path}/Contents/MacOS"
+    let res_dir = "${app_path}/Contents/Resources"
+    let exe_name = safe_ident(eff_name)
+    let binary_path = "${macos_dir}/${exe_name}"
+    let source_path = "${src_dir}/${active_fname}_unit.blood"
+    let mode_tag = if is_release { "Release" } else { "Debug" }
+
+    s.show_console = true
+    try {
+        std.sys.Fs.make_dir_all(src_dir)?
+        std.sys.Fs.make_dir_all(macos_dir)?
+        std.sys.Fs.make_dir_all(res_dir)?
+    } catch {
+        err => {
+            s.status = "Build staging failed: ${std.text.show(err)}"
+            s.console_log = "${s.console_log}[build] ERROR mkdir: ${std.text.show(err)}\n"
+            return false
+        },
+    }
+
+    let proj_dir = dir_of_path(s.project_path)
+    let core_dep = ""
+    let has_core_ws = !proj_dir.is_empty() && file_exists("${proj_dir}/pkg/core/package.blood")
+    if has_core_ws {
+        let core_pkg_txt = try { std.sys.Fs.read_text("${proj_dir}/pkg/core/package.blood")? } catch { _ => "" }
+        let core_name = "${visual_blood_core.pkg_prefix_of(slug)}_core"
+        for line in core_pkg_txt.lines() {
+            let t = line.trim()
+            if t.starts_with("name:") {
+                let rest = t.replace("name:", "").trim().replace("\"", "").replace(",", "")
+                if !rest.is_empty() { core_name = rest }
+            }
+        }
+        core_dep = "        Dep {\n            name: \"${core_name}\"\n            caps: []\n        }\n"
+    }
+    let base_caps: Vec<str> = [".Fs", ".Clock", ".Stdio", ".Env", ".Process"]
+    if project_has_audio_engine(s.project) || project_has_daw_io(s.project) {
+        base_caps.push(".Scheduler")
+    }
+    if project_has_daw_store(s.project) {
+        base_caps.push(".Random")
+    }
+    let eff_caps = visual_blood_core.emit_package_blood_caps(s.project, base_caps)
+    let extra_deps = "${visual_blood_core.emit_package_blood_deps(s.project)}${emit_audio_ui_pkg_dep(s.project)}${emit_daw_pkg_deps(s.project)}${emit_timeline_scene3d_pkg_deps(s.project)}"
+    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"${short_ver}\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    deps: [\n${core_dep}${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.17.1\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+
+    let icon_src = opts.icon_path.trim().clone()
+    let icon_file = if !icon_src.is_empty() && file_exists(icon_src) { base_name_of(icon_src) } else { "" }
+    let plist = emit_info_plist_ex(eff_name, exe_name, eff_bid, short_ver, build_num, min_macos, icon_file, project_is_menu_bar_only(s.project))
+
+    try {
+        std.sys.write_text("${root}/package.blood", pkg_manifest)?
+        std.sys.write_text("${app_path}/Contents/Info.plist", plist)?
+    } catch {
+        err => {
+            s.status = "Build staging write error"
+            s.console_log = "${s.console_log}[build] ERROR writing files: ${std.text.show(err)}\n"
+            return false
+        },
+    }
+    if !stage_project_sources(s, unit_ns, src_dir)
+        || !stage_audio_ui_workspace(s.project, root)
+        || !stage_daw_workspace(s.project, root)
+        || !stage_timeline_scene3d_workspace(s.project, root) {
+        s.status = "Build staging failed"
+        s.console_log = "${s.console_log}[build] ERROR staging project workspace sources\n"
+        return false
+    }
+    if has_core_ws {
+        let ws_path = "${root}/workspace.blood"
+        let ws_body = try { std.sys.Fs.read_text(ws_path)? } catch { _ => "" }
+        let next_ws = if ws_body.is_empty() {
+            "Workspace {\n    toolchain: \"0.0.28\"\n    members: [\".\", \"core\"]\n}\n"
+        } else if ws_body.contains("\"core\"") {
+            ws_body
+        } else {
+            ws_body.replace("\".\"", "\".\", \"core\"")
+        }
+        try { std.sys.write_text(ws_path, next_ws)? } catch { _ => () }
+    }
+
+    let blood_bin = find_blood_bin()
+    let steps = "set -e\n"
+    if clean_build {
+        steps = "${steps}rm -rf ${sh_quote("${root}/package.lock")} ${sh_quote("${root}/.blood")} ${sh_quote("${root}/target")} ${sh_quote(binary_path)}\n"
+    }
+    if has_core_ws {
+        steps = "${steps}rm -rf ${sh_quote("${root}/core")} && cp -R ${sh_quote("${proj_dir}/pkg/core")} ${sh_quote("${root}/core")}\n"
+    }
+    if !icon_file.is_empty() {
+        steps = "${steps}cp ${sh_quote(icon_src)} ${sh_quote("${res_dir}/${icon_file}")}\n"
+    }
+    steps = "${steps}${ide_ensure_lock_script(blood_bin, root)}\n"
+    let rel_flags = if is_release { " --release --opt 2 --lto thin" } else { "" }
+    steps = "${steps}${sh_quote(blood_bin)} build ${sh_quote("${unit_ns}.main")}${rel_flags} -o ${sh_quote(binary_path)}\n"
+    steps = "${steps}/usr/bin/codesign --force --deep --sign ${sh_quote(sign_id)} ${sh_quote(app_path)}\n"
+    steps = "${steps}/usr/bin/codesign --verify --strict ${sh_quote(app_path)}\n"
+
+    let spawned = blood_swift_kit.spawn_async(tag, "/bin/sh", ["-c", steps], ide_async_env(), 180000u64)
+    if spawned {
+        sess.async_app_path = app_path.clone()
+        sess.async_binary_path = binary_path.clone()
+        sess.async_source_path = source_path.clone()
+        sess.async_unit_name = unit_ns.clone()
+        sess.async_check_unit_file = "${active_fname}_unit.blood"
+        s.status = "Building ${unit_ns} (${mode_tag})..."
+        s.console_log = "${s.console_log}[build] Staging ${unit_ns} (${s.project.forms.len()} form(s), ${mode_tag}) -> ${app_path} (async)...\n"
+    } else {
+        s.status = "Build already in progress..."
+    }
+    spawned
+}
+
+pub fn spawn_ide_server_build_async(mut sess: RuntimeSession, mut s: IdeState) -> bool needs { std.sys.Fs, std.sys.Env, blood_swift_kit.Bridge } {
+    let opts = s.project.options
+    let base_ns = project_unit_ns(s.project)
+    let unit_ns = "${base_ns}_server"
+    let eff_name = if !opts.app_name.trim().is_empty() { opts.app_name.trim().clone() } else if !s.project.name.trim().is_empty() { s.project.name.trim().clone() } else { "app" }
+    let slug = visual_blood_core.slugify_project(eff_name)
+    let proj_dir = dir_of_path(s.project_path)
+    let out_dir = if !proj_dir.is_empty() && proj_dir != "." { "${proj_dir}/dist" } else { "/tmp/visual-blood-builds/${unit_ns}/dist" }
+    let binary_path = "${out_dir}/${slug}-server"
+    let root = "/tmp/visual-blood-builds/${unit_ns}"
+    let src_dir = "${root}/src"
+    let source_path = "${src_dir}/main.blood"
+
+    s.show_console = true
+    try {
+        std.sys.Fs.make_dir_all(src_dir)?
+        std.sys.Fs.make_dir_all(out_dir)?
+    } catch {
+        err => {
+            s.status = "CLI server staging failed"
+            s.console_log = "${s.console_log}[server] ERROR mkdir: ${std.text.show(err)}\n"
+            return false
+        },
+    }
+
+    let eff_caps = visual_blood_core.emit_package_blood_caps(s.project, [".Fs", ".Clock", ".Stdio", ".Env", ".Process", ".Net"])
+    let extra_deps = visual_blood_core.emit_package_blood_deps(s.project)
+    let deps_block = if extra_deps.is_empty() { "[]" } else { "[\n${extra_deps}    ]" }
+    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    test_caps: ${eff_caps}\n    deps: ${deps_block}\n}\n"
+    let main_src = emit_cli_server_main(unit_ns, s.project)
+    try {
+        std.sys.write_text("${root}/package.blood", pkg_manifest)?
+        std.sys.write_text(source_path, main_src)?
+    } catch {
+        err => {
+            s.status = "CLI server staging write error"
+            s.console_log = "${s.console_log}[server] ERROR write: ${std.text.show(err)}\n"
+            return false
+        },
+    }
+
+    let blood_bin = find_blood_bin()
+    let lock_step = if !extra_deps.is_empty() { "${sh_quote(blood_bin)} pkg lock\n" } else { "" }
+    let script = "set -e\ncd ${sh_quote(root)}\n${lock_step}${sh_quote(blood_bin)} build ${sh_quote("${unit_ns}.main")} -o ${sh_quote(binary_path)}\n/usr/bin/codesign --force --sign - ${sh_quote(binary_path)}\n"
+    let spawned = blood_swift_kit.spawn_async("ide:build_server", "/bin/sh", ["-c", script], ide_async_env(), 180000u64)
+    if spawned {
+        sess.async_server_binary_path = binary_path.clone()
+        s.status = "Building CLI server (${unit_ns})..."
+        s.console_log = "${s.console_log}[server] Staging headless CLI REST server ${unit_ns} -> ${binary_path} (async)...\n"
+    } else {
+        s.status = "CLI server build already in progress..."
+    }
+    spawned
 }
 
 fn file_exists(path: str) -> bool needs { std.sys.Fs } {
@@ -1918,7 +2128,7 @@ pub fn ensure_staged_pkg_ready(blood_bin: str, root: str) -> (bool, str) needs {
     let lock_path = "${root}/package.lock"
     let lock_body = try { std.sys.Fs.read_text(lock_path)? } catch { _ => "" }
     let blood_deps_ok = !lock_body.contains("anomalyco/blood.git") || lock_body.contains("refs/tags/v0.0.28")
-    if !lock_body.is_empty() && lock_body.contains("v0.17.0") && blood_deps_ok {
+    if !lock_body.is_empty() && lock_body.contains("v0.17.1") && blood_deps_ok {
         let (fetch_ok, _) = run_step(blood_bin, ["pkg", "fetch"], root)
         if fetch_ok {
             return (true, "")
@@ -2066,7 +2276,7 @@ pub fn build_project_bundle(s: IdeState, debug_mode: bool, force_release: bool, 
     }
     let eff_caps = visual_blood_core.emit_package_blood_caps(s.project, base_caps)
     let extra_deps = "${visual_blood_core.emit_package_blood_deps(s.project)}${emit_audio_ui_pkg_dep(s.project)}${emit_daw_pkg_deps(s.project)}${emit_timeline_scene3d_pkg_deps(s.project)}"
-    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"${short_ver}\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    deps: [\n${core_dep}${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.17.0\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"${short_ver}\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    deps: [\n${core_dep}${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.17.1\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
 
     let icon_file = ""
     if !opts.icon_path.trim().is_empty() && file_exists(opts.icon_path.trim()) {

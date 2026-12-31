@@ -96,12 +96,22 @@ pub fn blood_completions_for(s: IdeState) -> Vec<str> {
         "app.running",
         "app.active_modal",
         "close_app",
+        "rad_spawn_async",
+        "rad_spawn_async_env",
+        "rad_take_async_result",
+        "rad_parse_async_done",
+        "rad_open_url_async",
+        "rad_find_bin",
+        "rad_finder_path",
         "ModalResult.None",
         "ModalResult.Ok",
         "ModalResult.Cancel",
     ]
     if project_needs_obs_runtime(s.project) {
         items.push("app.obs")
+        items.push("otel_flush_http")
+        items.push("obs_flush")
+        items.push("obs_sample_sys")
         items.push("log_debug")
         items.push("log_info")
         items.push("log_warn")
@@ -131,7 +141,7 @@ pub fn blood_completions_for(s: IdeState) -> Vec<str> {
         for c in f.components { if c.kind == "TChatView" { has_chat = true } }
     }
     if has_chat {
-        for h in ["TChatView", "ChatMessage", "chat_append_user", "chat_append_assistant", "chat_push_delta", "chat_finish_stream", "chat_clear", "chat_extract_stream_delta"] {
+        for h in ["TChatView", "ChatMessage", "chat_send_async", "chat_stream_async", "aws_bedrock_converse_async", "chat_append_user", "chat_append_assistant", "chat_push_delta", "chat_finish_stream", "chat_clear", "chat_extract_stream_delta"] {
             items.push(h.clone())
         }
     }
@@ -224,20 +234,28 @@ pub fn to_bsk_diagnostics(diags: Vec<visual_blood_core.CodeDiagnostic>) -> Vec<b
     out
 }
 
-/// Run instant pure-Blood syntax check + real `blood check --all-errors --format=compact` on the active unit.
+/// Run instant pure-Blood syntax + UI-loop safety check + real `blood check --all-errors --format=compact` on the active unit.
 pub fn run_blood_check_on_unit(mut s: IdeState) -> Vec<visual_blood_core.CodeDiagnostic> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     let code = active_unit_code(s)
-    let syntax_diags = visual_blood_core.check_blood_syntax(code.clone())
-    if !syntax_diags.is_empty() {
-        s.diagnostics = syntax_diags.clone()
-        s.status = "Syntax check: ${syntax_diags.len()} error(s)"
-        return syntax_diags
+    let static_diags = visual_blood_core.check_blood_syntax(code)
+    let syntax_errors: Vec<visual_blood_core.CodeDiagnostic> = []
+    let ui_warnings: Vec<visual_blood_core.CodeDiagnostic> = []
+    for d in static_diags {
+        if d.severity == "warning" { ui_warnings.push(d.clone()) } else { syntax_errors.push(d.clone()) }
+    }
+    if !syntax_errors.is_empty() {
+        let combined: Vec<visual_blood_core.CodeDiagnostic> = []
+        for e in syntax_errors { combined.push(e.clone()) }
+        for w in ui_warnings { combined.push(w.clone()) }
+        s.diagnostics = combined.clone()
+        s.status = "Syntax check: ${syntax_errors.len()} error(s), ${ui_warnings.len()} warning(s)"
+        return combined
     }
 
     let form = active_form(s)
     if form.id.is_empty() {
-        s.diagnostics = []
-        return []
+        s.diagnostics = ui_warnings.clone()
+        return ui_warnings
     }
     let unit_ns = project_unit_ns(s.project)
     let active_fname = form_field_name(form.id)
@@ -245,7 +263,7 @@ pub fn run_blood_check_on_unit(mut s: IdeState) -> Vec<visual_blood_core.CodeDia
     let src_dir = "${root}/src"
     let unit_file = "${active_fname}_unit.blood"
 
-    try { std.sys.Fs.make_dir_all(src_dir)? } catch { _ => return [] }
+    try { std.sys.Fs.make_dir_all(src_dir)? } catch { _ => return ui_warnings }
     let base_caps: Vec<str> = [".Fs", ".Clock", ".Stdio", ".Env", ".Process"]
     if project_has_audio_engine(s.project) || project_has_daw_io(s.project) {
         base_caps.push(".Scheduler")
@@ -255,23 +273,23 @@ pub fn run_blood_check_on_unit(mut s: IdeState) -> Vec<visual_blood_core.CodeDia
     }
     let eff_caps = visual_blood_core.emit_package_blood_caps(s.project, base_caps)
     let extra_deps = "${visual_blood_core.emit_package_blood_deps(s.project)}${emit_audio_ui_pkg_dep(s.project)}${emit_daw_pkg_deps(s.project)}${emit_timeline_scene3d_pkg_deps(s.project)}"
-    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    test_caps: ${eff_caps}\n    deps: [\n${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.17.0\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    test_caps: ${eff_caps}\n    deps: [\n${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.17.1\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
     try {
         std.sys.write_text("${root}/package.blood", pkg_manifest)?
     } catch {
-        _ => return [],
+        _ => return ui_warnings,
     }
     if !stage_project_sources(s, unit_ns, src_dir) {
-        return []
+        return ui_warnings
     }
     if !stage_audio_ui_workspace(s.project, root) {
-        return []
+        return ui_warnings
     }
     if !stage_daw_workspace(s.project, root) {
-        return []
+        return ui_warnings
     }
     if !stage_timeline_scene3d_workspace(s.project, root) {
-        return []
+        return ui_warnings
     }
 
     let blood_bin = find_blood_bin()
@@ -279,21 +297,137 @@ pub fn run_blood_check_on_unit(mut s: IdeState) -> Vec<visual_blood_core.CodeDia
 
     let (ok, out) = run_step(blood_bin, ["check", "--all-errors", "--format=compact"], root)
     if ok {
-        s.diagnostics = []
-        s.status = "blood check: ok (0 errors)"
-        s.console_log = "${s.console_log}[check] ${unit_ns}: ok (0 errors)\n"
-        return []
+        s.diagnostics = ui_warnings.clone()
+        s.status = if ui_warnings.is_empty() { "blood check: ok (0 errors)" } else { "blood check: ok (0 errors, ${ui_warnings.len()} warning(s))" }
+        s.console_log = "${s.console_log}[check] ${unit_ns}: ok (0 errors, ${ui_warnings.len()} warning(s))\n"
+        return ui_warnings
     }
     let parsed = visual_blood_core.parse_blood_check_output(out.clone(), unit_file)
-    let final_diags = if parsed.is_empty() {
+    let final_diags: Vec<visual_blood_core.CodeDiagnostic> = if parsed.is_empty() {
         [visual_blood_core.CodeDiagnostic { line: 1, col: 1, end_col: 12, severity: "error", message: out.trim().clone(), source: "blood_check" }]
     } else {
         parsed
     }
+    for w in ui_warnings { final_diags.push(w.clone()) }
     s.diagnostics = final_diags.clone()
-    s.status = "blood check: ${final_diags.len()} error(s)"
+    s.status = "blood check: ${final_diags.len()} issue(s)"
     s.console_log = "${s.console_log}[check] ${out}"
     final_diags
+}
+
+/// Non-blocking off-thread `blood check` for the IDE GUI event loop (`tag = "ide:check"`).
+pub fn spawn_ide_check_async(mut sess: RuntimeSession, mut s: IdeState) -> bool needs { std.sys.Fs, std.sys.Env, blood_swift_kit.Bridge } {
+    let code = active_unit_code(s)
+    let static_diags = visual_blood_core.check_blood_syntax(code)
+    let syntax_errors: Vec<visual_blood_core.CodeDiagnostic> = []
+    let ui_warnings: Vec<visual_blood_core.CodeDiagnostic> = []
+    for d in static_diags {
+        if d.severity == "warning" { ui_warnings.push(d.clone()) } else { syntax_errors.push(d.clone()) }
+    }
+    if !syntax_errors.is_empty() {
+        let combined: Vec<visual_blood_core.CodeDiagnostic> = []
+        for e in syntax_errors { combined.push(e.clone()) }
+        for w in ui_warnings { combined.push(w.clone()) }
+        s.diagnostics = combined
+        s.status = "Syntax check: ${syntax_errors.len()} error(s), ${ui_warnings.len()} warning(s)"
+        return false
+    }
+
+    let form = active_form(s)
+    if form.id.is_empty() {
+        s.diagnostics = ui_warnings
+        return false
+    }
+    let unit_ns = project_unit_ns(s.project)
+    let active_fname = form_field_name(form.id)
+    let root = "/tmp/visual-blood-builds/${unit_ns}"
+    let src_dir = "${root}/src"
+    let unit_file = "${active_fname}_unit.blood"
+
+    try { std.sys.Fs.make_dir_all(src_dir)? } catch { _ => return false }
+    let base_caps: Vec<str> = [".Fs", ".Clock", ".Stdio", ".Env", ".Process"]
+    if project_has_audio_engine(s.project) || project_has_daw_io(s.project) { base_caps.push(".Scheduler") }
+    if project_has_daw_store(s.project) { base_caps.push(".Random") }
+    let eff_caps = visual_blood_core.emit_package_blood_caps(s.project, base_caps)
+    let extra_deps = "${visual_blood_core.emit_package_blood_deps(s.project)}${emit_audio_ui_pkg_dep(s.project)}${emit_daw_pkg_deps(s.project)}${emit_timeline_scene3d_pkg_deps(s.project)}"
+    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    test_caps: ${eff_caps}\n    deps: [\n${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.17.1\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+    try { std.sys.write_text("${root}/package.blood", pkg_manifest)? } catch { _ => return false }
+    if !stage_project_sources(s, unit_ns, src_dir)
+        || !stage_audio_ui_workspace(s.project, root)
+        || !stage_daw_workspace(s.project, root)
+        || !stage_timeline_scene3d_workspace(s.project, root) {
+        return false
+    }
+
+    let blood_bin = find_blood_bin()
+    let script = "set -e\n${ide_ensure_lock_script(blood_bin, root)}\n${sh_quote(blood_bin)} check --all-errors --format=compact\n"
+    let spawned = blood_swift_kit.spawn_async("ide:check", "/bin/sh", ["-c", script], ide_async_env(), 120000u64)
+    if spawned {
+        sess.async_unit_name = unit_ns.clone()
+        sess.async_check_unit_file = unit_file
+        s.diagnostics = ui_warnings
+        s.status = "Checking ${unit_ns}..."
+        s.console_log = "${s.console_log}[check] Running blood check on ${unit_ns} (async)...\n"
+    } else {
+        s.status = "Code check already in progress..."
+    }
+    spawned
+}
+
+/// Non-blocking off-thread `blood test --guard` for the IDE GUI event loop (`tag = "ide:test"`).
+pub fn spawn_ide_test_async(mut sess: RuntimeSession, mut s: IdeState) -> bool needs { std.sys.Fs, std.sys.Env, blood_swift_kit.Bridge } {
+    s.show_console = true
+    let blood_bin = find_blood_bin()
+    let proj_dir = dir_of_path(s.project_path)
+    if !proj_dir.is_empty() && file_exists("${proj_dir}/workspace.blood") {
+        let script = "cd ${sh_quote(proj_dir)} && ${sh_quote(blood_bin)} test --guard"
+        let spawned = blood_swift_kit.spawn_async("ide:test", "/bin/sh", ["-c", script], ide_async_env(), 180000u64)
+        if spawned {
+            sess.async_unit_name = "workspace"
+            sess.async_test_unit_file = ""
+            s.status = "Running tests (workspace)..."
+            s.console_log = "${s.console_log}[test] Running blood test --guard (${proj_dir}) (async)...\n"
+        } else {
+            s.status = "Tests already running..."
+        }
+        return spawned
+    }
+
+    let form = active_form(s)
+    if form.id.is_empty() {
+        s.status = "No active form to test"
+        return false
+    }
+    let unit_ns = project_unit_ns(s.project)
+    let active_fname = form_field_name(form.id)
+    let root = "/tmp/visual-blood-builds/${unit_ns}"
+    let src_dir = "${root}/src"
+    try { std.sys.Fs.make_dir_all(src_dir)? } catch { _ => return false }
+    let base_caps: Vec<str> = [".Fs", ".Clock", ".Stdio", ".Env", ".Process"]
+    if project_has_audio_engine(s.project) || project_has_daw_io(s.project) { base_caps.push(".Scheduler") }
+    if project_has_daw_store(s.project) { base_caps.push(".Random") }
+    let eff_caps = visual_blood_core.emit_package_blood_caps(s.project, base_caps)
+    let extra_deps = "${visual_blood_core.emit_package_blood_deps(s.project)}${emit_audio_ui_pkg_dep(s.project)}${emit_daw_pkg_deps(s.project)}${emit_timeline_scene3d_pkg_deps(s.project)}"
+    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    test_caps: ${eff_caps}\n    deps: [\n${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.17.1\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+    try { std.sys.write_text("${root}/package.blood", pkg_manifest)? } catch { _ => return false }
+    if !stage_project_sources(s, unit_ns, src_dir)
+        || !stage_audio_ui_workspace(s.project, root)
+        || !stage_daw_workspace(s.project, root)
+        || !stage_timeline_scene3d_workspace(s.project, root) {
+        return false
+    }
+
+    let script = "set -e\n${ide_ensure_lock_script(blood_bin, root)}\n${sh_quote(blood_bin)} test --guard\n"
+    let spawned = blood_swift_kit.spawn_async("ide:test", "/bin/sh", ["-c", script], ide_async_env(), 180000u64)
+    if spawned {
+        sess.async_unit_name = unit_ns.clone()
+        sess.async_test_unit_file = "${active_fname}_unit.blood"
+        s.status = "Running tests (${unit_ns})..."
+        s.console_log = "${s.console_log}[test] Running blood test --guard (${unit_ns}) (async)...\n"
+    } else {
+        s.status = "Tests already running..."
+    }
+    spawned
 }
 
 /// Run `blood test --guard` for the open project (either directly in its Blood workspace root
@@ -329,7 +463,7 @@ pub fn run_blood_tests_on_project(mut s: IdeState) -> (bool, str) needs { std.sy
     }
     let eff_caps = visual_blood_core.emit_package_blood_caps(s.project, base_caps)
     let extra_deps = "${visual_blood_core.emit_package_blood_deps(s.project)}${emit_audio_ui_pkg_dep(s.project)}${emit_daw_pkg_deps(s.project)}${emit_timeline_scene3d_pkg_deps(s.project)}"
-    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    test_caps: ${eff_caps}\n    deps: [\n${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.17.0\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    test_caps: ${eff_caps}\n    deps: [\n${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.17.1\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
     try { std.sys.write_text("${root}/package.blood", pkg_manifest)? } catch { _ => return (false, "Failed to write package.blood") }
     if !stage_project_sources(s, unit_ns, src_dir) {
         return (false, "Failed to stage project sources")

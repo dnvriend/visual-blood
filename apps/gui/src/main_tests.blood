@@ -1820,7 +1820,7 @@ test "Audacity DAW components: live IDE previews, zero-overhead opt-in deps, TFr
         assert ws_txt.contains("\"audio_dsp\"")
         assert ws_txt.contains("\"audio_io\"")
         assert !ws_txt.contains("\"audio_ui\"")
-        let pkg_manifest = "Package {\n    name: \"audacity_studio_unit\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"audacity_studio_unit.main\"\n    caps: [.Fs, .Clock, .Random, .Stdio, .Env, .Process, .Scheduler]\n    deps: [\n${emit_daw_pkg_deps(s.project)}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.17.0\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+        let pkg_manifest = "Package {\n    name: \"audacity_studio_unit\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"audacity_studio_unit.main\"\n    caps: [.Fs, .Clock, .Random, .Stdio, .Env, .Process, .Scheduler]\n    deps: [\n${emit_daw_pkg_deps(s.project)}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.17.1\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
         std.sys.write_text("${stage_dir}/package.blood", pkg_manifest)?
     }
 }
@@ -2006,7 +2006,7 @@ test "BloodSwiftKit v0.16.0 composite/multi-slot TStatusBarIcon, TMacTelemetry &
     assert kind_symbol("TMacTelemetry") == "cpu.fill"
     assert kind_symbol("TExtensionHost") == "puzzlepiece.extension.fill"
 
-    // Verify stage_project_sources writes clean v0.17.0 project sources
+    // Verify stage_project_sources writes clean v0.17.1 project sources
     provide { std.sys.Host } {
         let s = new_state_in_memory()
         s.project = p
@@ -2020,17 +2020,19 @@ test "BloodSwiftKit v0.16.0 composite/multi-slot TStatusBarIcon, TMacTelemetry &
         assert main_txt.contains("mac_set_public_ip_enabled(")
         assert main_txt.contains("ext_discover_manifest_files(")
         assert main_txt.contains("rad_spawn_async_env(")
+        assert main_txt.contains("rad_parse_async_done(")
+        assert main_txt.contains("rad_open_url_async(")
         assert main_txt.contains("ext_spawn_scraper_async(")
         assert main_txt.contains("ext_spawn_action_async(")
         assert main_txt.contains("ext_take_async_result(")
         assert main_txt.contains("ext_open_app_async(")
         assert main_txt.contains("\"async_exec_done\" => on_form_event(mut app, \"async_exec_done\", \"$${e.number}|$${e.value}\"),")
-        let pkg_manifest = "Package {\n    name: \"blood_stats_unit\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"blood_stats_unit.main\"\n    caps: [.Fs, .Clock, .Stdio, .Env, .Process]\n    test_caps: [.Fs, .Clock, .Stdio, .Env, .Process]\n    deps: [\n        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.17.0\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+        let pkg_manifest = "Package {\n    name: \"blood_stats_unit\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"blood_stats_unit.main\"\n    caps: [.Fs, .Clock, .Stdio, .Env, .Process]\n    test_caps: [.Fs, .Clock, .Stdio, .Env, .Process]\n    deps: [\n        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.17.1\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
         std.sys.write_text("${stage_dir}/package.blood", pkg_manifest)?
     }
 }
 
-test "BloodSwiftKit v0.17.0 non-blocking async TProcessRunner & TExtensionHost codegen" {
+test "BloodSwiftKit v0.17.1 non-blocking async TProcessRunner & TExtensionHost codegen" {
     let f = visual_blood_core.Form {
         id: "frmAsync",
         title: "AsyncHost",
@@ -2055,10 +2057,12 @@ test "BloodSwiftKit v0.17.0 non-blocking async TProcessRunner & TExtensionHost c
         forms: [f],
     }
     let src = emit_project_main("async_host_unit", p, "dark")
-    // TProcessRunner async helpers (emitted automatically for TExtensionHost)
+    // Universal async runtime helpers
     assert src.contains("pub fn rad_spawn_async_env(tag: str, program: str, args: Vec<str>, env_pairs: Vec<str>, timeout_ms: u64) -> bool needs { std.sys.Env, std.sys.Fs, blood_swift_kit.Bridge }")
     assert src.contains("pub fn rad_spawn_async(tag: str, program: str, args: Vec<str>, timeout_ms: u64) -> bool needs { std.sys.Env, std.sys.Fs, blood_swift_kit.Bridge }")
     assert src.contains("pub fn rad_take_async_result(tag: str) -> str needs { blood_swift_kit.Bridge }")
+    assert src.contains("pub fn rad_parse_async_done(value: str) -> (i64, str)")
+    assert src.contains("pub fn rad_open_url_async(target: str) -> bool needs { std.sys.Env, std.sys.Fs, blood_swift_kit.Bridge }")
     assert src.contains("blood_swift_kit.spawn_async(tag, bin, args, full_env, eff_timeout)")
     assert src.contains("blood_swift_kit.take_async_result(tag)")
     assert src.contains("full_env.push(\"PATH=$${rad_finder_path(home)}\")")
@@ -2075,7 +2079,7 @@ test "BloodSwiftKit v0.17.0 non-blocking async TProcessRunner & TExtensionHost c
     // Event dispatch packs exit_code|tag cleanly to on_form_event
     assert src.contains("\"async_exec_done\" => on_form_event(mut app, \"async_exec_done\", \"$${e.number}|$${e.value}\"),")
 
-    // Unconditional async_exec_done dispatch even without TProcessRunner or TExtensionHost
+    // FEAT-30: Universal async runtime helpers & async_exec_done emitted even on minimal projects without TProcessRunner or TExtensionHost
     let plain = visual_blood_core.Project {
         name: "PlainApp",
         main_form: "frmPlain",
@@ -2084,5 +2088,128 @@ test "BloodSwiftKit v0.17.0 non-blocking async TProcessRunner & TExtensionHost c
     }
     let plain_src = emit_project_main("plain_app_unit", plain, "dark")
     assert plain_src.contains("\"async_exec_done\" => on_form_event(mut app, \"async_exec_done\", \"$${e.number}|$${e.value}\"),")
-    assert !plain_src.contains("pub fn rad_spawn_async_env(")
+    assert plain_src.contains("pub fn rad_finder_path(home: str) -> str")
+    assert plain_src.contains("pub fn rad_find_bin(name: str) -> str needs { std.sys.Env, std.sys.Fs }")
+    assert plain_src.contains("pub fn rad_spawn_async_env(")
+    assert plain_src.contains("pub fn rad_spawn_async(")
+    assert plain_src.contains("pub fn rad_take_async_result(")
+    assert plain_src.contains("pub fn rad_parse_async_done(")
+    assert plain_src.contains("pub fn rad_open_url_async(")
+}
+
+test "FEAT-30: comprehensive async codegen across DB, REST, Chat, Obs, CloudLens, AWS SSO, Kube, Mailer, Printer & Office" {
+    let f = visual_blood_core.Form {
+        id: "AuditForm",
+        title: "Full Async Audit",
+        components: [
+            visual_blood_core.Component { id: "chat_1", kind: "TChatView", label: "Chat", binding: "llm_1" },
+        ],
+        non_visuals: [
+            visual_blood_core.NonVisual { id: "sq_1", kind: "TSqliteConnection", target: "app.db" },
+            visual_blood_core.NonVisual { id: "pg_1", kind: "TPostgresConnection", target: "postgres://127.0.0.1/db" },
+            visual_blood_core.NonVisual { id: "my_1", kind: "TMysqlConnection", target: "mysql://127.0.0.1/db" },
+            visual_blood_core.NonVisual { id: "mg_1", kind: "TMongoConnection", target: "mongodb://127.0.0.1/db" },
+            visual_blood_core.NonVisual { id: "rd_1", kind: "TRedisConnection", target: "redis://127.0.0.1/0" },
+            visual_blood_core.NonVisual { id: "ch_1", kind: "TClickHouseConnection", target: "http://127.0.0.1:8123" },
+            visual_blood_core.NonVisual { id: "rc_1", kind: "TRestConnection", target: "https://api.example.com" },
+            visual_blood_core.NonVisual { id: "rq_1", kind: "TRestQuery", target: "rc_1", path: "/items" },
+            visual_blood_core.NonVisual { id: "llm_1", kind: "TLlmClient", target: "https://api.openai.com/v1/responses" },
+            visual_blood_core.NonVisual { id: "otel_1", kind: "TOtelExporter", target: "http://127.0.0.1:4318" },
+            visual_blood_core.NonVisual { id: "cl_aws", kind: "TCloudLensAwsScraper", target: "default" },
+            visual_blood_core.NonVisual { id: "cl_eng", kind: "TCloudLensEngine", target: "spec.json" },
+            visual_blood_core.NonVisual { id: "sso_1", kind: "TAwsSsoAuth", target: "default" },
+            visual_blood_core.NonVisual { id: "k8s_1", kind: "TKubeArgoClient", target: "" },
+            visual_blood_core.NonVisual { id: "mail_1", kind: "TMailer", target: "https://api.resend.com/emails" },
+            visual_blood_core.NonVisual { id: "smtp_1", kind: "TSmtpMailer", target: "smtp.example.com", port: 465 },
+            visual_blood_core.NonVisual { id: "prt_1", kind: "TPrinter", target: "default" },
+            visual_blood_core.NonVisual { id: "doc_1", kind: "TOfficeDocument", target: "docs/report.xlsx" },
+            visual_blood_core.NonVisual { id: "arch_1", kind: "TArchive", target: "bak.zip" },
+            visual_blood_core.NonVisual { id: "rss_1", kind: "TRssFeed", target: "https://hnrss.org/frontpage" },
+            visual_blood_core.NonVisual { id: "gql_1", kind: "TGraphQlServer", target: "http://127.0.0.1:8080/graphql" },
+            visual_blood_core.NonVisual { id: "grpc_1", kind: "TGrpcClient", target: "127.0.0.1:50051" },
+            visual_blood_core.NonVisual { id: "nats_1", kind: "TNatsBroker", target: "nats://127.0.0.1:4222" },
+            visual_blood_core.NonVisual { id: "mqtt_1", kind: "TMqttClient", target: "mqtt://127.0.0.1:1883" },
+            visual_blood_core.NonVisual { id: "amqp_1", kind: "TRabbitMqClient", target: "http://127.0.0.1:15672" },
+            visual_blood_core.NonVisual { id: "sr_1", kind: "TSignalRHub", target: "http://127.0.0.1:8080/hubs/app" },
+            visual_blood_core.NonVisual { id: "scr_1", kind: "TWebScraper", target: "https://example.com" },
+        ],
+    }
+    let p = visual_blood_core.Project { name: "AsyncAudit", main_form: "AuditForm", active_form: "AuditForm", forms: [f] }
+    let src = emit_project_main("async_audit_unit", p, "dark")
+
+    // DB TSV parser + async counterparts
+    assert src.contains("pub fn db_parse_tsv(raw: str)")
+    assert src.contains("pub fn sqlite_query_async(")
+    assert src.contains("pub fn sqlite_exec_async(")
+    assert src.contains("pub fn pg_query_async(")
+    assert src.contains("pub fn pg_exec_async(")
+    assert src.contains("pub fn mysql_query_async(")
+    assert src.contains("pub fn mysql_exec_async(")
+    assert src.contains("pub fn mongo_find_async(")
+    assert src.contains("pub fn mongo_insert_async(")
+    assert src.contains("pub fn redis_get_async(")
+    assert src.contains("pub fn redis_set_async(")
+    assert src.contains("pub fn clickhouse_query_async(")
+
+    // REST async helpers
+    assert src.contains("pub fn http_request_async(")
+    assert src.contains("pub fn http_get_async(")
+    assert src.contains("pub fn http_post_async(")
+    assert src.contains("pub fn http_put_async(")
+    assert src.contains("pub fn http_delete_async(")
+    assert src.contains("pub fn rest_request_ex_async(")
+    assert src.contains("pub fn rest_query_async(")
+
+    // Chat async helpers
+    assert src.contains("pub fn chat_send_async(")
+    assert src.contains("pub fn chat_stream_async(")
+    assert src.contains("pub fn aws_bedrock_converse_async(")
+
+    // Obs non-blocking OTLP + cached sys telemetry (zero ps/sysctl in GUI mode!)
+    assert src.contains("pub fn otel_flush_http(")
+    assert src.contains("pub fn obs_flush(")
+    assert src.contains("pub fn obs_sample_sys() -> str needs { blood_swift_kit.Bridge }")
+    assert src.contains("blood_swift_kit.sys_telemetry_json()")
+    assert !src.contains("/bin/ps")
+    assert !src.contains("/usr/sbin/sysctl")
+
+    // CloudLens, AWS SSO, Kube, Mailer, Printer, Office & Messaging async helpers
+    assert src.contains("pub fn cloudlens_collect_aws_async(")
+    assert src.contains("pub fn cloudlens_eval_async(")
+    assert src.contains("pub fn cloudlens_check_async(")
+    assert src.contains("pub fn aws_sso_login_async(")
+    assert src.contains("pub fn aws_sso_login_session_async(")
+    assert src.contains("pub fn kube_contexts_async(")
+    assert src.contains("pub fn kube_run_async(")
+    assert src.contains("pub fn kube_argocd_apps_async(")
+    assert src.contains("pub fn kube_cert_status_async(")
+    assert src.contains("pub fn mailer_send_async(")
+    assert src.contains("pub fn smtp_tls_send_async(")
+    assert src.contains("pub fn printer_list_async(")
+    assert src.contains("pub fn printer_print_file_async(")
+    assert src.contains("pub fn office_open_async(")
+    assert src.contains("pub fn office_convert_pdf_async(")
+    assert src.contains("pub fn archive_pack_async(")
+    assert src.contains("pub fn rss_fetch_async(")
+    assert src.contains("pub fn graphql_query_http_async(")
+    assert src.contains("pub fn grpc_call_unary_async(")
+    assert src.contains("pub fn nats_publish_async(")
+    assert src.contains("pub fn mqtt_publish_async(")
+    assert src.contains("pub fn amqp_publish_async(")
+    assert src.contains("pub fn signalr_broadcast_async(")
+    assert src.contains("pub fn scrape_url_html_async(")
+    assert src.contains("pub fn llm_complete_async(")
+
+    // CLI server codegen stays 100% free of blood_swift_kit!
+    let cli_src = emit_cli_server_main("async_audit_cli", p)
+    assert !cli_src.contains("blood_swift_kit")
+    assert cli_src.contains("pub fn db_parse_tsv(")
+    assert cli_src.contains("pub fn otel_flush_http(")
+
+    // IDE completions advertise universal async helpers even on a blank project
+    let s = new_state_in_memory()
+    let comps = std.json.encode(blood_completions_for(s))
+    assert comps.contains("rad_spawn_async")
+    assert comps.contains("rad_parse_async_done")
+    assert comps.contains("rad_open_url_async")
 }

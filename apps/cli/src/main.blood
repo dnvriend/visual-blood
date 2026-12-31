@@ -20,7 +20,25 @@ pub fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Clock } {
         return visual_blood_core.version_line()
     }
     if cmd == "--help" || cmd == "-h" || cmd == "help" {
-        return "Usage: visual-blood [init [path] | new-project <name> <parent_dir> [--cli|--gui] | inspect <vbf> | codegen <vbf> | apps | screenshot [app] [out.png] | build-output [app] [tail] | debug-output [app] [stream] [tail] | build-app [build|run|debug] [app] | test-app [app] | debug-cmd <cmd> [line] [app] | mcp <vbf>]"
+        return "Usage: visual-blood [init [path] | new-project <name> <parent_dir> [--cli|--gui] | inspect <vbf> | check <vbf> | codegen <vbf> | apps | screenshot [app] [out.png] | build-output [app] [tail] | debug-output [app] [stream] [tail] | build-app [build|run|debug] [app] | test-app [app] | debug-cmd <cmd> [line] [app] | mcp <vbf>]"
+    }
+    if cmd == "check" {
+        let target = if args.len() > 1 { args[1].clone() } else { DEFAULT_VBF.clone() }
+        let p = load_or_default(target)
+        let all_diags: Vec<visual_blood_core.CodeDiagnostic> = []
+        let err_count: i64 = 0
+        let warn_count: i64 = 0
+        for f in p.forms {
+            if f.code.trim().is_empty() { continue }
+            for d in visual_blood_core.check_blood_syntax(f.code) {
+                if d.severity == "warning" { warn_count = warn_count + 1 } else { err_count = err_count + 1 }
+                let item = d.clone()
+                item.message = "[${f.id}] ${item.message}"
+                all_diags.push(item)
+            }
+        }
+        let ok_str = if err_count == 0 { "true" } else { "false" }
+        return "{\"ok\":${ok_str},\"errors\":${err_count},\"warnings\":${warn_count},\"diagnostics\":${std.json.encode(all_diags)}}"
     }
     if cmd == "apps" {
         return list_running_apps_json()

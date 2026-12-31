@@ -116,7 +116,7 @@ fn render_component_node(c: visual_blood_core.Component, action_prefix: str) -> 
         "TDataGrid" => {
             let cols = split_pipe(if c.text.is_empty() { c.label } else { c.text })
             let sample_rows: Vec<Vec<str>> = [
-                ["blood-swift-kit", "v0.17.0 @_cdecl", "0.2 ms", "Healthy"],
+                ["blood-swift-kit", "v0.17.1 @_cdecl", "0.2 ms", "Healthy"],
                 ["visual-blood", "Pure Blood RAD", "0.4 ms", "Healthy"],
                 ["bsqlite", "SQLite WAL", "0.8 ms", "Healthy"],
             ]
@@ -386,12 +386,19 @@ fn build_code_center(s: IdeState) -> blood_swift_kit.Node {
     let source = active_unit_code(s)
     let bsk_diags = to_bsk_diagnostics(s.diagnostics.clone())
     let completions = blood_completions_for(s)
-    let err_count = s.diagnostics.len()
-    let diag_banner = if err_count == 0 {
-        blood_swift_kit.badge("✓ 0 errors")
+    let err_count: i64 = 0
+    let warn_count: i64 = 0
+    for d in s.diagnostics {
+        if d.severity == "warning" { warn_count = warn_count + 1 } else { err_count = err_count + 1 }
+    }
+    let diag_banner = if err_count == 0 && warn_count == 0 {
+        blood_swift_kit.badge("✓ 0 issues")
+    } else if err_count == 0 {
+        let first = s.diagnostics[0].clone()
+        blood_swift_kit.toast("Line ${first.line}: ${first.message} (${warn_count} warning(s))", "exclamationmark.triangle.fill", "warning")
     } else {
         let first = s.diagnostics[0].clone()
-        blood_swift_kit.toast("Line ${first.line}: ${first.message} (${err_count} total)", "exclamationmark.triangle.fill", "error")
+        blood_swift_kit.toast("Line ${first.line}: ${first.message} (${err_count} error(s), ${warn_count} warning(s))", "exclamationmark.triangle.fill", "error")
     }
     blood_swift_kit.with_style(
         blood_swift_kit.vstack(0.0, 0.0, [

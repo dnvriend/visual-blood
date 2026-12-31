@@ -102,3 +102,22 @@ test "MCP tools cover service CRUD, registry, forms, project options, logs, and 
         try { std.sys.Fs.remove(path)? } catch { _ => () }
     }
 }
+
+test "FEAT-30: visual-blood check surfaces UI-loop safety warnings on blocking GUI handlers" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let p = visual_blood_core.default_starter_project()
+        p.forms[0].code = "namespace rad_Form1_unit\npub fn on_go(mut app: App) {\n    let _ = rad_exec_cli(\"aws\", [], 5000u64)\n}\n"
+        std.sys.write_text("bad.vbf.json", visual_blood_core.project_to_json(p))?
+        let out = dispatch(["check", "bad.vbf.json"])
+        assert out.contains("\"ok\":true")
+        assert out.contains("\"warnings\":1")
+        assert out.contains("ui_loop_safety")
+        assert out.contains("rad_spawn_async")
+
+        p.forms[0].code = "namespace rad_Form1_unit\npub fn on_go(mut app: App) {\n    let _ = rad_spawn_async(\"aws:go\", \"aws\", [], 5000u64)\n}\n"
+        std.sys.write_text("good.vbf.json", visual_blood_core.project_to_json(p))?
+        let good_out = dispatch(["check", "good.vbf.json"])
+        assert good_out.contains("\"ok\":true")
+        assert good_out.contains("\"warnings\":0")
+    }
+}

@@ -41,20 +41,20 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         phase: 0,
         category: "Data",
         label: "SQLite 3",
-        description: "SQLite 3 connection (pkg/bsqlite + pkg/sql/sqlite · target = path to .db)",
+        description: "Async-first SQLite 3 connection (sqlite_query_async / sqlite_exec_async + db_parse_tsv · target = path to .db)",
         dep_name: "bsqlite",
         dep_source: ".Blood",
         auto_dep: false,
         required_caps: [".Fs", ".Process"],
         default_target: "app.db",
-        helpers: ["sqlite_query_table", "sqlite_exec"],
+        helpers: ["sqlite_query_async", "sqlite_exec_async", "db_parse_tsv", "sqlite_query_table", "sqlite_exec"],
     })
     reg.push(ComponentPackage {
         kind: "TPostgresConnection",
         phase: 2,
         category: "Data",
         label: "PostgreSQL",
-        description: "PostgreSQL wire v3 connection (pkg/pg + pkg/sql/pg · port 5432, TLS 1.3)",
+        description: "Async-first PostgreSQL wire v3 connection (pg_query_async / pg_exec_async + db_parse_tsv · port 5432, TLS 1.3)",
         dep_name: "pg",
         dep_source: ".Blood",
         auto_dep: false,
@@ -64,14 +64,14 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_transport: "plain",
         default_port: 5432,
         inspector_mode: "db_tls",
-        helpers: ["pg_query_table", "pg_exec"],
+        helpers: ["pg_query_async", "pg_exec_async", "db_parse_tsv", "pg_query_table", "pg_exec"],
     })
     reg.push(ComponentPackage {
         kind: "TMysqlConnection",
         phase: 2,
         category: "Data",
         label: "MariaDB / MySQL",
-        description: "MariaDB / MySQL connection (blood-mysql + pkg/sql · port 3306)",
+        description: "Async-first MariaDB / MySQL connection (mysql_query_async / mysql_exec_async + db_parse_tsv · port 3306)",
         dep_name: "blood_mysql",
         dep_source: ".Path(\"/Users/dennisvriend/projects/blood-study/blood-mysql\")",
         auto_dep: false,
@@ -81,14 +81,14 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_transport: "plain",
         default_port: 3306,
         inspector_mode: "db_tls",
-        helpers: ["mysql_query_table", "mysql_exec"],
+        helpers: ["mysql_query_async", "mysql_exec_async", "db_parse_tsv", "mysql_query_table", "mysql_exec"],
     })
     reg.push(ComponentPackage {
         kind: "TMongoConnection",
         phase: 2,
         category: "Data",
         label: "MongoDB",
-        description: "Pure-Blood MongoDB OP_MSG + BSON client (blood-mongo · port 27017, SCRAM-SHA-256, bindable to TDataGrid)",
+        description: "Async-first MongoDB OP_MSG + BSON client (mongo_find_async / mongo_insert_async / mongo_delete_async · port 27017, bindable to TDataGrid)",
         dep_name: "mongo",
         dep_source: ".Path(\"/Users/dennisvriend/projects/blood-study/blood-mongo/mongo\")",
         auto_dep: false,
@@ -98,14 +98,14 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_transport: "plain",
         default_port: 27017,
         inspector_mode: "db_tls",
-        helpers: ["mongo_find_table", "mongo_insert_doc", "mongo_delete_doc"],
+        helpers: ["mongo_find_async", "mongo_insert_async", "mongo_delete_async", "mongo_find_table", "mongo_insert_doc", "mongo_delete_doc"],
     })
     reg.push(ComponentPackage {
         kind: "TRedisConnection",
         phase: 2,
         category: "Data",
         label: "Redis / Valkey",
-        description: "Redis / Valkey RESP2/RESP3 client + in-memory cache (pkg/redis + pkg/cache · port 6379)",
+        description: "Async-first Redis / Valkey RESP2/RESP3 client + in-memory cache (redis_get_async / redis_set_async / redis_cmd_async · port 6379)",
         dep_name: "cache",
         dep_source: ".Blood",
         auto_dep: true,
@@ -115,7 +115,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_transport: "redis",
         default_port: 6379,
         inspector_mode: "redis_tls",
-        helpers: ["redis_cmd", "redis_get", "redis_set", "redis_del", "redis_publish"],
+        helpers: ["redis_get_async", "redis_set_async", "redis_cmd_async", "redis_del_async", "redis_publish_async", "redis_list_async", "redis_cmd", "redis_get", "redis_set", "redis_del", "redis_publish"],
     })
     reg.push(ComponentPackage {
         kind: "TKvStore",
@@ -136,21 +136,21 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         phase: 2,
         category: "Data",
         label: "Parquet / Arrow",
-        description: "Columnar analytics store (pkg/parquet + pkg/arrow · bindable to TDataGrid/TChart)",
+        description: "Async-first columnar Parquet / Arrow analytics store (parquet_read_async + db_parse_tsv · bindable to TDataGrid/TChart)",
         dep_name: "parquet",
         dep_source: ".Blood",
         auto_dep: true,
         required_caps: [".Fs"],
         default_target: "data/events.parquet",
         default_query: "columns=*",
-        helpers: ["parquet_read_table"],
+        helpers: ["parquet_read_async", "db_parse_tsv", "parquet_read_table"],
     })
     reg.push(ComponentPackage {
         kind: "TRestConnection",
         phase: 2,
         category: "Data",
         label: "REST Connection",
-        description: "JSON REST webservice connection (base URL, auth, default headers & scripted vars for TRestQuery)",
+        description: "Async-first JSON REST webservice connection (http_request_async / http_get_async / http_post_async / http_put_async / http_delete_async / rest_request_ex_async)",
         dep_name: "",
         auto_dep: false,
         required_caps: [".Process"],
@@ -158,14 +158,14 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_query: "timeout_ms=15000;header.Accept=application/json",
         default_auth: "public",
         inspector_mode: "rest_connection",
-        helpers: ["rest_conn_set_var", "rest_conn_get_var", "rest_request_ex"],
+        helpers: ["http_request_async", "http_get_async", "http_post_async", "http_put_async", "http_delete_async", "rest_request_ex_async", "rest_parse_http_response", "rest_conn_set_var", "rest_conn_get_var", "rest_request_ex"],
     })
     reg.push(ComponentPackage {
         kind: "TRestQuery",
         phase: 2,
         category: "Data",
         label: "REST Query",
-        description: "Parameterized JSON REST dataset query (target = TRestConnection, path = /users/:id/posts, root/fields/master/master_fields)",
+        description: "Async-first parameterized JSON REST dataset query (rest_query_async + rest_json_to_table · target = TRestConnection, path = /users/:id/posts)",
         dep_name: "",
         auto_dep: false,
         required_caps: [".Process"],
@@ -174,7 +174,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_methods: "GET",
         default_query: "root=;fields=id,name,email;auto_open=true",
         inspector_mode: "rest_query",
-        helpers: ["rest_json_to_table", "rest_expand_template", "rest_query_table", "rest_set_var"],
+        helpers: ["rest_query_async", "rest_parse_http_response", "rest_json_to_table", "rest_expand_template", "rest_set_var", "rest_query_table"],
     })
     reg.push(ComponentPackage {
         kind: "TQuery",
@@ -211,7 +211,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         phase: 0,
         category: "macOS",
         label: "Status Bar Icon",
-        description: "Native macOS top-right menu bar icon(s) (NSStatusItem, single or multi-slot Window.status_items) with pre-rasterized Retina pie/donut/sparkline/dual_sparkline/bars/dual_label/battery/dot/tachometer/network_arrows & multi-layer composite widget_layers, live title & lazy click-to-open NSPopover (BloodSwiftKit v0.17.0)",
+        description: "Native macOS top-right menu bar icon(s) (NSStatusItem, single or multi-slot Window.status_items) with pre-rasterized Retina pie/donut/sparkline/dual_sparkline/bars/dual_label/battery/dot/tachometer/network_arrows & multi-layer composite widget_layers, live title & lazy click-to-open NSPopover (BloodSwiftKit v0.17.1)",
         dep_name: "",
         auto_dep: false,
         required_caps: [],
@@ -241,7 +241,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         phase: 0,
         category: "macOS",
         label: "CLI Process",
-        description: "Async-first non-blocking local CLI runner via BloodSwiftKit v0.17.0 (rad_spawn_async / rad_spawn_async_env / rad_take_async_result emitting async_exec_done -> exit_code|tag) with Finder-safe PATH/HOME discovery; legacy sync rad_exec_cli / rad_exec_cli_env for CLI tests only",
+        description: "Universal async-first non-blocking local CLI runner via BloodSwiftKit v0.17.1 (rad_spawn_async / rad_spawn_async_env / rad_take_async_result / rad_parse_async_done / rad_open_url_async emitting async_exec_done -> exit_code|tag) with Finder-safe PATH/HOME discovery; legacy sync rad_exec_cli / rad_exec_cli_env for CLI tests only",
         dep_name: "",
         auto_dep: false,
         required_caps: [".Process", ".Env", ".Fs"],
@@ -249,14 +249,14 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_query: "status --json",
         default_transport: "process",
         inspector_mode: "process",
-        helpers: ["rad_spawn_async", "rad_spawn_async_env", "rad_take_async_result", "rad_find_bin", "rad_exec_cli", "rad_exec_cli_env"],
+        helpers: ["rad_spawn_async", "rad_spawn_async_env", "rad_take_async_result", "rad_parse_async_done", "rad_open_url_async", "rad_find_bin", "rad_exec_cli", "rad_exec_cli_env"],
     })
     reg.push(ComponentPackage {
         kind: "TAlertNotifier",
         phase: 3,
         category: "macOS",
         label: "Alert Notifier",
-        description: "Native macOS Notification Center banners (time-sensitive + foreground delegate), named system alarm sounds (Sosumi/Basso/Glass/Ping) & floating Prio-1 alert popups (BloodSwiftKit v0.17.0)",
+        description: "Native macOS Notification Center banners (time-sensitive + foreground delegate), named system alarm sounds (Sosumi/Basso/Glass/Ping) & floating Prio-1 alert popups (BloodSwiftKit v0.17.1)",
         dep_name: "",
         auto_dep: false,
         required_caps: [],
@@ -271,7 +271,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         phase: 3,
         category: "macOS",
         label: "Mac Telemetry",
-        description: "Native macOS background zero-stall hardware telemetry FFI (CPU, Apple Silicon GPU/IOHID/IOReport, RAM, NVMe SMART/Disk, CoreWLAN/Network + opt-in public IP, Battery, Sensors, Bluetooth HID, proc_pid_rusage top processes) & Launch at Login via SMAppService (BloodSwiftKit v0.17.0)",
+        description: "Native macOS background zero-stall hardware telemetry FFI (CPU, Apple Silicon GPU/IOHID/IOReport, RAM, NVMe SMART/Disk, CoreWLAN/Network + opt-in public IP, Battery, Sensors, Bluetooth HID, proc_pid_rusage top processes) & Launch at Login via SMAppService (BloodSwiftKit v0.17.1)",
         dep_name: "",
         auto_dep: false,
         required_caps: [],
@@ -286,7 +286,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         phase: 3,
         category: "macOS",
         label: "Extension Host",
-        description: "Async-first non-blocking host I/O for bloodstats.extension.v1 local extensions via BloodSwiftKit v0.17.0: manifest discovery, config persistence, off-thread scraper/action execution (ext_spawn_scraper_async / ext_spawn_action_async / ext_take_async_result) & async macOS app launch (ext_open_app_async)",
+        description: "Async-first non-blocking host I/O for bloodstats.extension.v1 local extensions via BloodSwiftKit v0.17.1: manifest discovery, config persistence, off-thread scraper/action execution (ext_spawn_scraper_async / ext_spawn_action_async / ext_take_async_result) & async macOS app launch (ext_open_app_async)",
         dep_name: "",
         auto_dep: false,
         required_caps: [".Process", ".Env", ".Fs"],
@@ -357,7 +357,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         phase: 0,
         category: "Web/MCP",
         label: "REST Client",
-        description: "HTTP/JSON client with Bearer auth that binds remote REST APIs to GUI TDataGrid",
+        description: "Async-first HTTP/JSON client with Bearer auth (http_request_async / http_get_async / http_post_async / http_put_async / http_delete_async)",
         dep_name: "",
         auto_dep: false,
         required_caps: [".Process"],
@@ -365,7 +365,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_path: "/api/items",
         default_auth: "bearer",
         inspector_mode: "rest_client",
-        helpers: ["rest_request"],
+        helpers: ["http_request_async", "http_get_async", "http_post_async", "http_put_async", "http_delete_async", "rest_parse_http_response", "rest_request"],
     })
     reg.push(ComponentPackage {
         kind: "TUserStore",
@@ -410,7 +410,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         phase: 2,
         category: "Observability",
         label: "OTel Exporter",
-        description: "OpenTelemetry OTLP exporter (pkg/otel + maple-blood · /v1/logs, /v1/metrics, /v1/traces + GET /metrics)",
+        description: "Non-blocking OpenTelemetry OTLP exporter (otel_flush_http / obs_flush via rad_spawn_async + cached obs_sample_sys via BloodSwiftKit telemetry FFI)",
         dep_name: "otel",
         dep_source: ".Blood",
         auto_dep: false,
@@ -420,7 +420,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_transport: "http/json",
         default_port: 4318,
         inspector_mode: "otel",
-        helpers: ["metric_inc", "obs_start_span", "obs_render_prometheus_metrics"],
+        helpers: ["otel_flush_http", "obs_flush", "obs_sample_sys", "metric_inc", "obs_start_span", "obs_render_prometheus_metrics"],
     })
     reg.push(ComponentPackage {
         kind: "TScheduler",
@@ -551,7 +551,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         phase: 1,
         category: "Business",
         label: "Archive Bundle",
-        description: "Zip/tar backup & restore bundles (pkg/zip + pkg/tar + bld · camt.053 .zip + JSONL backups)",
+        description: "Async-first zip/tar backup & restore bundles (archive_pack_async / archive_unpack_async / archive_list_entries_async)",
         dep_name: "zip",
         extra_deps: ["tar"],
         dep_source: ".Blood",
@@ -561,14 +561,14 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_query: "format=zip;compress=deflate",
         default_transport: "zip",
         inspector_mode: "archive",
-        helpers: ["archive_pack", "archive_unpack", "archive_list_entries"],
+        helpers: ["archive_pack_async", "archive_unpack_async", "archive_list_entries_async", "archive_pack", "archive_unpack", "archive_list_entries"],
     })
     reg.push(ComponentPackage {
         kind: "TPrinter",
         phase: 1,
         category: "Business",
         label: "Printer",
-        description: "Print text, forms, tables & PDFs directly to macOS CUPS printers (lp / lpstat)",
+        description: "Async-first native macOS CUPS printing (printer_list_async / printer_default_async / printer_print_file_async / printer_print_text_async / printer_print_form_async)",
         dep_name: "",
         dep_source: ".Blood",
         auto_dep: false,
@@ -577,7 +577,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_query: "copies=1;media=A4;orientation=portrait",
         default_transport: "A4",
         inspector_mode: "printer",
-        helpers: ["printer_list", "printer_default", "printer_print_text", "printer_print_file", "printer_print_table", "printer_print_form"],
+        helpers: ["printer_list_async", "printer_default_async", "printer_print_file_async", "printer_print_text_async", "printer_print_table_async", "printer_print_form_async", "printer_list", "printer_default", "printer_print_text", "printer_print_file", "printer_print_table", "printer_print_form"],
     })
 
     // --- Phase 2: Enterprise, Cloud & AI Components ---
@@ -602,7 +602,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         phase: 2,
         category: "EnterpriseAI",
         label: "Mailer",
-        description: "Send HTML/text emails via SMTP or 11 cloud providers (blood-mail · Resend, SES, Postmark, SMTP)",
+        description: "Async-first HTML/text email delivery via SMTP or cloud API (mailer_send_async · Resend, SES, Postmark, SMTP)",
         dep_name: "blood_mail",
         dep_source: ".Path(\"/Users/dennisvriend/projects/blood-study/blood-mail\")",
         auto_dep: false,
@@ -612,7 +612,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_transport: "smtp",
         default_port: 587,
         inspector_mode: "mailer",
-        helpers: ["mailer_send", "mailer_build_mime"],
+        helpers: ["mailer_send_async", "mailer_build_mime", "mailer_send"],
     })
     reg.push(ComponentPackage {
         kind: "TAuthProvider",
@@ -645,7 +645,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_query: "region=eu-central-1;profile=default",
         default_transport: "s3",
         inspector_mode: "aws",
-        helpers: ["aws_s3_put", "aws_s3_get", "aws_s3_list_table", "aws_dynamodb_scan_table", "aws_dynamodb_put", "aws_sqs_send", "aws_sns_publish", "aws_lambda_invoke", "aws_lambda_extension_next", "aws_lambda_otel_init", "aws_eventbridge_put", "aws_bedrock_invoke", "aws_cloudfront_sign_url", "aws_cloudfront_sign_cookie", "aws_elasticache_iam_token", "aws_sts_identity", "aws_cli_json"],
+        helpers: ["aws_cli_json_async", "aws_s3_put_async", "aws_s3_get_async", "aws_s3_list_async", "aws_dynamodb_scan_async", "aws_dynamodb_put_async", "aws_sqs_send_async", "aws_sns_publish_async", "aws_lambda_invoke_async", "aws_eventbridge_put_async", "aws_bedrock_invoke_async", "aws_sts_identity_async", "aws_s3_put", "aws_s3_get", "aws_s3_list_table", "aws_dynamodb_scan_table", "aws_dynamodb_put", "aws_sqs_send", "aws_sns_publish", "aws_lambda_invoke", "aws_lambda_extension_next", "aws_lambda_otel_init", "aws_eventbridge_put", "aws_bedrock_invoke", "aws_cloudfront_sign_url", "aws_cloudfront_sign_cookie", "aws_elasticache_iam_token", "aws_sts_identity", "aws_cli_json"],
     })
     reg.push(ComponentPackage {
         kind: "TAwsS3",
@@ -661,7 +661,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_target: "s3://my-bucket/",
         default_query: "region=eu-central-1;prefix=",
         default_transport: "s3",
-        helpers: ["aws_list_profiles", "aws_profile_region", "aws_s3_list_buckets_table", "aws_s3_browse_table", "aws_s3_download", "aws_s3_upload", "aws_s3_delete", "aws_s3_put", "aws_s3_get", "aws_s3_list_table"],
+        helpers: ["aws_s3_list_buckets_async", "aws_s3_browse_async", "aws_s3_download_async", "aws_s3_upload_async", "aws_s3_delete_async", "aws_s3_put_async", "aws_s3_get_async", "aws_s3_list_async", "aws_list_profiles", "aws_profile_region", "aws_s3_list_buckets_table", "aws_s3_browse_table", "aws_s3_download", "aws_s3_upload", "aws_s3_delete", "aws_s3_put", "aws_s3_get", "aws_s3_list_table"],
     })
     reg.push(ComponentPackage {
         kind: "TAwsDynamoDB",
@@ -676,7 +676,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_target: "my-table",
         default_query: "region=eu-central-1;limit=100",
         default_transport: "dynamodb",
-        helpers: ["aws_dynamodb_scan_table", "aws_dynamodb_put"],
+        helpers: ["aws_dynamodb_scan_async", "aws_dynamodb_put_async", "aws_dynamodb_scan_table", "aws_dynamodb_put"],
     })
     reg.push(ComponentPackage {
         kind: "TAwsSqs",
@@ -691,7 +691,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_target: "https://sqs.eu-central-1.amazonaws.com/123456789012/my-queue",
         default_query: "region=eu-central-1",
         default_transport: "sqs",
-        helpers: ["aws_sqs_send"],
+        helpers: ["aws_sqs_send_async", "aws_sqs_send"],
     })
     reg.push(ComponentPackage {
         kind: "TAwsSns",
@@ -706,7 +706,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_target: "arn:aws:sns:eu-central-1:123456789012:my-topic",
         default_query: "region=eu-central-1",
         default_transport: "sns",
-        helpers: ["aws_sns_publish"],
+        helpers: ["aws_sns_publish_async", "aws_sns_publish"],
     })
     reg.push(ComponentPackage {
         kind: "TAwsLambda",
@@ -721,7 +721,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_target: "my-function",
         default_query: "region=eu-central-1;invocation=RequestResponse;otel=true",
         default_transport: "lambda",
-        helpers: ["aws_lambda_invoke", "aws_lambda_extension_next", "aws_lambda_otel_init"],
+        helpers: ["aws_lambda_invoke_async", "aws_lambda_extension_next_async", "aws_lambda_otel_init", "aws_lambda_invoke", "aws_lambda_extension_next"],
     })
     reg.push(ComponentPackage {
         kind: "TAwsEventBridge",
@@ -736,7 +736,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_target: "default",
         default_query: "source=visual.blood;detail_type=AppEvent",
         default_transport: "eventbridge",
-        helpers: ["aws_eventbridge_put"],
+        helpers: ["aws_eventbridge_put_async", "aws_eventbridge_put"],
     })
     reg.push(ComponentPackage {
         kind: "TAwsBedrock",
@@ -751,7 +751,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_target: "anthropic.claude-3-5-sonnet-20241022-v2:0",
         default_query: "region=eu-central-1;max_tokens=1024",
         default_transport: "bedrock",
-        helpers: ["aws_bedrock_invoke", "aws_bedrock_converse", "aws_bedrock_converse_stream_cmd"],
+        helpers: ["aws_bedrock_converse_async", "aws_bedrock_invoke_async", "chat_send_async", "chat_stream_async", "aws_bedrock_converse_stream_cmd", "aws_bedrock_invoke", "aws_bedrock_converse"],
     })
     reg.push(ComponentPackage {
         kind: "TAwsIamSts",
@@ -766,7 +766,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_target: "default",
         default_query: "region=eu-central-1",
         default_transport: "sts",
-        helpers: ["aws_sts_identity", "aws_cli_json"],
+        helpers: ["aws_sts_identity_async", "aws_cli_json_async", "aws_sts_identity", "aws_cli_json"],
     })
     reg.push(ComponentPackage {
         kind: "TAwsCloudFront",
@@ -782,7 +782,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_query: "key_pair_id=K2JCJMDEHXQW5F;ttl_s=3600",
         default_transport: "signed_url",
         inspector_mode: "cloudfront",
-        helpers: ["aws_cloudfront_sign_url", "aws_cloudfront_sign_cookie", "aws_cloudfront_invalidate"],
+        helpers: ["aws_cloudfront_sign_url", "aws_cloudfront_sign_cookie", "aws_cloudfront_invalidate_async", "aws_cloudfront_invalidate"],
     })
     reg.push(ComponentPackage {
         kind: "TAwsElastiCache",
@@ -806,7 +806,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         phase: 3,
         category: "AWS",
         label: "CloudLens AWS",
-        description: "Read-only AWS snapshot collector powered by cloudlens-collector-aws (blood-aws CRT · 60+ resource kinds, ACM certs, AWS Health, EKS, CloudWatch & Cost Explorer -> snapshot.json)",
+        description: "Async-first read-only AWS snapshot collector via cloudlens-collector-aws (cloudlens_collect_aws_async · 60+ resource kinds, ACM certs, AWS Health, EKS, CloudWatch & Cost Explorer -> snapshot.json)",
         dep_name: "",
         auto_dep: false,
         required_caps: [".Env", ".Fs", ".Process"],
@@ -814,14 +814,14 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_query: "region=eu-central-1;skip_cost=false;out_dir=/tmp/cloudlens",
         default_transport: "snapshot",
         inspector_mode: "cloudlens_aws",
-        helpers: ["cloudlens_scrape_aws", "cloudlens_scrape_aws_json"],
+        helpers: ["cloudlens_collect_aws_async", "cloudlens_scrape_aws_async", "cloudlens_scrape_aws", "cloudlens_scrape_aws_json"],
     })
     reg.push(ComponentPackage {
         kind: "TCloudLensEngine",
         phase: 3,
         category: "AWS",
         label: "CloudLens Engine",
-        description: "Deterministic multicloud Well-Architected evaluation engine (cloudlens-engine eval & query -> overall score, grade, pillars, tech domains, findings & savings)",
+        description: "Async-first deterministic multicloud Well-Architected evaluation engine (cloudlens_eval_async / cloudlens_check_async -> overall score, grade, pillars, tech domains, findings & savings)",
         dep_name: "",
         auto_dep: false,
         required_caps: [".Env", ".Fs", ".Process"],
@@ -829,14 +829,14 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_query: "profile=default;out=/tmp/cloudlens/metrics.json",
         default_transport: "eval",
         inspector_mode: "cloudlens_engine",
-        helpers: ["cloudlens_eval_snapshots", "cloudlens_query_json"],
+        helpers: ["cloudlens_eval_async", "cloudlens_check_async", "cloudlens_query_json_async", "cloudlens_eval_snapshots", "cloudlens_query_json"],
     })
     reg.push(ComponentPackage {
         kind: "TAwsSsoAuth",
         phase: 3,
         category: "AWS",
         label: "AWS SSO Auth",
-        description: "AWS IAM Identity Center (SSO) session inspector & auto-login trigger (reads ~/.aws/config & ~/.aws/sso/cache without retaining tokens; runs aws sso login when expired)",
+        description: "Async-first AWS IAM Identity Center (SSO) session inspector & auto-login trigger (aws_sso_login_async / aws_sso_login_session_async + read-only ~/.aws/config & cache)",
         dep_name: "",
         auto_dep: false,
         required_caps: [".Env", ".Fs", ".Process"],
@@ -844,14 +844,14 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_query: "auto_login=true;cooldown_s=180",
         default_transport: "sso",
         inspector_mode: "aws_sso",
-        helpers: ["aws_sso_login_profile", "aws_sso_login_session", "aws_sso_read_config", "aws_sso_read_cache_files"],
+        helpers: ["aws_sso_login_async", "aws_sso_login_session_async", "aws_sso_read_config", "aws_sso_read_cache_files", "aws_sso_login_profile", "aws_sso_login_session"],
     })
     reg.push(ComponentPackage {
         kind: "TLlmClient",
         phase: 2,
         category: "EnterpriseAI",
         label: "LLM Client",
-        description: "Cloud LLM (OpenAI/Anthropic/Bedrock/Gemini) or local GGUF inference (blood-open-responses + llama.blood)",
+        description: "Async-first Cloud LLM (OpenAI/Anthropic/Bedrock/Gemini) or local GGUF inference (llm_complete_async / llm_chat_json_async / llm_local_gguf_async / chat_send_async / chat_stream_async)",
         dep_name: "blood_open_responses",
         dep_source: ".Path(\"/Users/dennisvriend/projects/blood-study/blood-open-responses\")",
         auto_dep: false,
@@ -860,7 +860,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_query: "model=gpt-4o-mini;temperature=0.2;max_tokens=1024",
         default_transport: "openai",
         inspector_mode: "llm",
-        helpers: ["llm_complete", "llm_chat_json", "llm_local_gguf", "llm_stream_cmd", "chat_extract_stream_delta"],
+        helpers: ["llm_complete_async", "llm_chat_json_async", "llm_local_gguf_async", "chat_send_async", "chat_stream_async", "llm_stream_cmd", "chat_extract_stream_delta", "llm_complete", "llm_chat_json", "llm_local_gguf"],
     })
     reg.push(ComponentPackage {
         kind: "TWebScraper",
@@ -876,7 +876,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_query: "format=markdown;only_main_content=true",
         default_transport: "markdown",
         inspector_mode: "scraper",
-        helpers: ["scrape_url_html", "scrape_html_to_text", "scrape_extract_links"],
+        helpers: ["scrape_url_html_async", "scrape_html_to_text", "scrape_extract_links", "scrape_url_html"],
     })
     reg.push(ComponentPackage {
         kind: "TBrowserBot",
@@ -893,7 +893,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_transport: "cdp",
         default_port: 9222,
         inspector_mode: "browser",
-        helpers: ["browser_cdp_targets", "browser_dump_dom", "browser_screenshot"],
+        helpers: ["browser_cdp_targets_async", "browser_dump_dom_async", "browser_screenshot_async", "browser_cdp_targets", "browser_dump_dom", "browser_screenshot"],
     })
     reg.push(ComponentPackage {
         kind: "TVoiceRecorder",
@@ -909,7 +909,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_query: "sample_rate=16000;lang=nl;model=base",
         default_transport: "wav",
         inspector_mode: "voice",
-        helpers: ["voice_record_clip", "voice_transcribe_file", "voice_search_transcripts"],
+        helpers: ["voice_record_clip_async", "voice_transcribe_file_async", "voice_search_transcripts", "voice_record_clip", "voice_transcribe_file"],
     })
     reg.push(ComponentPackage {
         kind: "TGrpcClient",
@@ -927,7 +927,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_transport: "tls",
         default_port: 50051,
         inspector_mode: "grpc",
-        helpers: ["grpc_call_unary", "grpc_health_check"],
+        helpers: ["grpc_call_unary_async", "grpc_health_check_async", "grpc_call_unary", "grpc_health_check"],
     })
 
     // --- Phase 3: Workflows, Messaging/Realtime, Search/Vector/OLAP, Business Docs & Implicit-TLS SMTP ---
@@ -946,7 +946,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_transport: "sqlite",
         default_port: 8090,
         inspector_mode: "job_queue",
-        helpers: ["job_enqueue", "job_status", "job_list_table"],
+        helpers: ["job_enqueue_async", "job_status_async", "job_list_async", "job_enqueue", "job_status", "job_list_table"],
     })
     reg.push(ComponentPackage {
         kind: "TWorkflowGraph",
@@ -995,7 +995,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_transport: "smtps",
         default_port: 465,
         inspector_mode: "smtp_tls",
-        helpers: ["smtp_tls_send", "smtp_is_address", "smtp_outbox_enqueue"],
+        helpers: ["smtp_tls_send_async", "smtp_is_address", "smtp_outbox_enqueue", "smtp_tls_send"],
     })
     reg.push(ComponentPackage {
         kind: "TNatsBroker",
@@ -1012,7 +1012,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_transport: "plain",
         default_port: 4222,
         inspector_mode: "nats",
-        helpers: ["nats_publish", "nats_request"],
+        helpers: ["nats_publish_async", "nats_request_async", "nats_publish", "nats_request"],
     })
     reg.push(ComponentPackage {
         kind: "TMqttClient",
@@ -1029,7 +1029,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_transport: "plain",
         default_port: 1883,
         inspector_mode: "mqtt",
-        helpers: ["mqtt_publish", "mqtt_subscribe_once"],
+        helpers: ["mqtt_publish_async", "mqtt_subscribe_once_async", "mqtt_publish", "mqtt_subscribe_once"],
     })
     reg.push(ComponentPackage {
         kind: "TRabbitMqClient",
@@ -1046,7 +1046,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_transport: "plain",
         default_port: 5672,
         inspector_mode: "amqp",
-        helpers: ["amqp_publish", "amqp_declare_queue"],
+        helpers: ["amqp_publish_async", "amqp_declare_queue_async", "amqp_publish", "amqp_declare_queue"],
     })
     reg.push(ComponentPackage {
         kind: "TGraphQlServer",
@@ -1064,7 +1064,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_transport: "http",
         default_port: 8080,
         inspector_mode: "graphql",
-        helpers: ["graphql_execute", "graphql_query_http"],
+        helpers: ["graphql_query_http_async", "graphql_execute", "graphql_query_http"],
     })
     reg.push(ComponentPackage {
         kind: "TSignalRHub",
@@ -1082,7 +1082,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_transport: "websocket",
         default_port: 8080,
         inspector_mode: "signalr",
-        helpers: ["signalr_broadcast", "signalr_negotiate"],
+        helpers: ["signalr_broadcast_async", "signalr_negotiate_async", "signalr_broadcast", "signalr_negotiate"],
     })
     reg.push(ComponentPackage {
         kind: "TVectorIndex",
@@ -1115,7 +1115,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_transport: "hybrid",
         default_port: 7700,
         inspector_mode: "search_engine",
-        helpers: ["search_index_doc", "search_query_table"],
+        helpers: ["search_index_doc_async", "search_query_async", "search_index_doc", "search_query_table"],
     })
     reg.push(ComponentPackage {
         kind: "TClickHouseConnection",
@@ -1132,7 +1132,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_transport: "http",
         default_port: 8123,
         inspector_mode: "clickhouse",
-        helpers: ["clickhouse_query_table", "clickhouse_exec"],
+        helpers: ["clickhouse_query_async", "clickhouse_exec_async", "db_parse_tsv", "clickhouse_query_table", "clickhouse_exec"],
     })
     reg.push(ComponentPackage {
         kind: "TOlapEngine",
@@ -1148,7 +1148,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_query: "SELECT * FROM parquet_scan LIMIT 100",
         default_transport: "parquet",
         inspector_mode: "olap",
-        helpers: ["olap_query_table", "olap_aggregate_chart"],
+        helpers: ["olap_query_async", "olap_aggregate_chart", "olap_query_table"],
     })
     reg.push(ComponentPackage {
         kind: "TGeoSpatial",
@@ -1180,7 +1180,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_query: "sheet=Sheet1;format=xlsx",
         default_transport: "xlsx",
         inspector_mode: "office_doc",
-        helpers: ["office_read_sheet_table", "office_write_sheet_tsv", "office_write_docx_xml"],
+        helpers: ["office_open_async", "office_convert_pdf_async", "office_read_sheet_table", "office_write_sheet_tsv", "office_write_docx_xml"],
     })
     reg.push(ComponentPackage {
         kind: "TTemplateEngine",
@@ -1228,7 +1228,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_query: "format=rss;limit=25",
         default_transport: "rss",
         inspector_mode: "rss_feed",
-        helpers: ["rss_fetch_table", "rss_parse_xml_table"],
+        helpers: ["rss_fetch_async", "rss_parse_xml_table", "rss_fetch_table"],
     })
     reg.push(ComponentPackage {
         kind: "TSecretScanner",
@@ -1251,7 +1251,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         phase: 3,
         category: "Observability",
         label: "Kube & ArgoCD",
-        description: "Strictly read-only Kubernetes (kubectl get/top), ArgoCD Application CRD & cert-manager Certificate health inspector with Finder-safe PATH",
+        description: "Async-first strictly read-only Kubernetes (kube_contexts_async / kube_run_async / kube_top_nodes_async / kube_top_pods_async), ArgoCD (kube_argocd_apps_async) & cert-manager (kube_cert_status_async) inspector with Finder-safe PATH",
         dep_name: "",
         auto_dep: false,
         required_caps: [".Env", ".Fs", ".Process"],
@@ -1259,7 +1259,7 @@ pub fn component_registry() -> Vec<ComponentPackage> {
         default_query: "argocd_ns=argocd;timeout_ms=15000",
         default_transport: "readonly_kubectl",
         inspector_mode: "kube_argo",
-        helpers: ["kube_list_contexts", "kube_get_json", "kube_top_nodes", "kube_top_pods", "argocd_list_apps_json", "certmanager_list_certs_json"],
+        helpers: ["kube_contexts_async", "kube_run_async", "kube_top_nodes_async", "kube_top_pods_async", "kube_argocd_apps_async", "kube_cert_status_async", "kube_list_contexts", "kube_get_json", "kube_top_nodes", "kube_top_pods", "argocd_list_apps_json", "certmanager_list_certs_json"],
     })
     reg.push(ComponentPackage {
         kind: "TAudioEngine",

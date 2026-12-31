@@ -303,6 +303,105 @@ fn handle_doc_tab(mut s: IdeState, title: str) {
     }
 }
 
+fn handle_ide_async_done(mut sess: RuntimeSession, mut s: IdeState, tag: str, exit_code: i64) needs { blood_swift_kit.Bridge } {
+    let out = blood_swift_kit.take_async_result(tag)
+    let ok = exit_code == 0
+    let ui_warnings: Vec<visual_blood_core.CodeDiagnostic> = []
+    for d in visual_blood_core.check_blood_syntax(active_unit_code(s)) {
+        if d.severity == "warning" { ui_warnings.push(d.clone()) }
+    }
+    if tag == "ide:check" {
+        if ok {
+            s.diagnostics = ui_warnings.clone()
+            s.status = if ui_warnings.is_empty() {
+                "blood check: ok (0 errors)"
+            } else {
+                "blood check: ok (0 errors, ${ui_warnings.len()} warning(s))"
+            }
+            s.console_log = "${s.console_log}[check] ${sess.async_unit_name}: ok (0 errors, ${ui_warnings.len()} warning(s))\n"
+        } else {
+            let parsed = visual_blood_core.parse_blood_check_output(out, sess.async_check_unit_file)
+            let final_diags: Vec<visual_blood_core.CodeDiagnostic> = if parsed.is_empty() {
+                [visual_blood_core.CodeDiagnostic { line: 1, col: 1, end_col: 12, severity: "error", message: out.trim().clone(), source: "blood_check" }]
+            } else {
+                parsed
+            }
+            for w in ui_warnings { final_diags.push(w.clone()) }
+            s.diagnostics = final_diags.clone()
+            s.status = "blood check: ${final_diags.len()} issue(s)"
+            s.console_log = "${s.console_log}[check] ${out}\n"
+        }
+        return
+    }
+    if tag == "ide:test" {
+        s.last_build_ok = ok
+        s.last_build_log = "[test] blood test --guard (${sess.async_unit_name})\n${out}"
+        s.console_log = "${s.console_log}[test] blood test --guard (${sess.async_unit_name})\n${out}\n"
+        if ok {
+            s.diagnostics = ui_warnings
+            s.status = "Tests passed (${sess.async_unit_name})"
+        } else {
+            if !sess.async_test_unit_file.is_empty() {
+                let parsed = visual_blood_core.parse_blood_check_output(out, sess.async_test_unit_file)
+                if !parsed.is_empty() {
+                    for w in ui_warnings { parsed.push(w.clone()) }
+                    s.diagnostics = parsed
+                }
+            }
+            s.status = "Tests failed — see Output"
+        }
+        return
+    }
+    if tag == "ide:build" || tag == "ide:build_release" || tag == "ide:build_clean" {
+        s.last_build_ok = ok
+        s.last_build_log = out.clone()
+        s.console_log = "${s.console_log}${out}\n"
+        sess.last_app_path = sess.async_app_path.clone()
+        sess.last_binary_path = sess.async_binary_path.clone()
+        sess.source_path = sess.async_source_path.clone()
+        sess.unit_name = sess.async_unit_name.clone()
+        if ok {
+            s.diagnostics = ui_warnings
+            s.status = "Built ${sess.last_app_path}"
+            s.console_log = "${s.console_log}[build] Built & signed ${sess.last_app_path}\n"
+        } else {
+            let parsed = visual_blood_core.parse_blood_check_output(out, sess.async_check_unit_file)
+            if !parsed.is_empty() {
+                for w in ui_warnings { parsed.push(w.clone()) }
+                s.diagnostics = parsed
+            }
+            s.status = "Build failed — see Output"
+        }
+        return
+    }
+    if tag == "ide:build_server" {
+        s.last_build_ok = ok
+        s.last_build_log = out.clone()
+        s.console_log = "${s.console_log}${out}\n"
+        sess.last_binary_path = sess.async_server_binary_path.clone()
+        if ok {
+            s.status = "Built CLI server: ${sess.last_binary_path}"
+            s.console_log = "${s.console_log}[server] Built & signed headless CLI server: ${sess.last_binary_path}\n"
+        } else {
+            s.status = "CLI server build failed — see Output"
+        }
+        return
+    }
+    if tag == "ide:install" {
+        if ok {
+            s.status = "Installed signed bundle to ${sess.async_install_dest}"
+            s.console_log = "${s.console_log}[install] Installed signed bundle to ${sess.async_install_dest}\n"
+        } else {
+            s.status = "Install failed — see Output"
+            s.console_log = "${s.console_log}[install] Failed: ${out}\n"
+        }
+        return
+    }
+    if !out.trim().is_empty() {
+        s.console_log = "${s.console_log}[async:${tag}] ${out}\n"
+    }
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, blood_swift_kit.Bridge } {
         let cli_args = std.os.args()
@@ -357,14 +456,20 @@ pub fn main() -> u8 {
                         blood_swift_kit.render(build_window(s))
                         continue
                     }
+                    if e.action == "async_exec_done" {
+                        handle_ide_async_done(mut sess, mut s, e.value, e.number)
+                        publish_app_output(mut s, sess)
+                        blood_swift_kit.render(build_window(s))
+                        continue
+                    }
                     if e.action == "check_code" {
-                        let _ = run_blood_check_on_unit(mut s)
+                        let _ = spawn_ide_check_async(mut sess, mut s)
                         publish_app_output(mut s, sess)
                         blood_swift_kit.render(build_window(s))
                         continue
                     }
                     if e.action == "run_tests" {
-                        let _ = run_blood_tests_on_project(mut s)
+                        let _ = spawn_ide_test_async(mut sess, mut s)
                         publish_app_output(mut s, sess)
                         blood_swift_kit.render(build_window(s))
                         continue
@@ -376,28 +481,14 @@ pub fn main() -> u8 {
                         continue
                     }
                     if e.action == "build_server" {
-                        s.show_console = true
-                        let res = build_cli_server_bundle(s, false)
-                        s.last_build_ok = res.ok
-                        s.last_build_log = res.log.clone()
-                        s.console_log = "${s.console_log}${res.log}"
-                        sess.last_binary_path = res.binary_path.clone()
-                        s.status = if res.ok { "Built CLI server: ${res.binary_path}" } else { "CLI server build failed — see Output" }
+                        let _ = spawn_ide_server_build_async(mut sess, mut s)
                         publish_app_output(mut s, sess)
                         blood_swift_kit.render(build_window(s))
                         continue
                     }
                     if e.action == "build_unit" || e.action == "build_clean" || e.action == "build_release" {
-                        s.show_console = true
-                        let res = build_project_bundle(s, false, e.action == "build_release", e.action == "build_clean")
-                        s.last_build_ok = res.ok
-                        s.last_build_log = res.log.clone()
-                        s.console_log = "${s.console_log}${res.log}"
-                        sess.last_app_path = res.app_path.clone()
-                        sess.last_binary_path = res.binary_path.clone()
-                        sess.source_path = res.source_path.clone()
-                        sess.unit_name = res.unit_name.clone()
-                        s.status = if res.ok { "Built ${res.app_path}" } else { "Build failed — see Output" }
+                        let tag = if e.action == "build_release" { "ide:build_release" } else if e.action == "build_clean" { "ide:build_clean" } else { "ide:build" }
+                        let _ = spawn_ide_build_async(mut sess, mut s, tag, e.action == "build_release", e.action == "build_clean")
                         publish_app_output(mut s, sess)
                         blood_swift_kit.render(build_window(s))
                         continue
@@ -410,25 +501,8 @@ pub fn main() -> u8 {
                         continue
                     }
                     if e.action == "install_app_bundle" {
-                        s.show_console = true
-                        let target = sess.last_app_path.clone()
-                        if target.is_empty() {
-                            let res = build_project_bundle(s, false, true, false)
-                            s.last_build_ok = res.ok
-                            s.last_build_log = res.log.clone()
-                            s.console_log = "${s.console_log}${res.log}"
-                            if !res.ok {
-                                s.status = "Build failed — see Output"
-                                publish_app_output(mut s, sess)
-                                blood_swift_kit.render(build_window(s))
-                                continue
-                            }
-                            sess.last_app_path = res.app_path.clone()
-                            target = res.app_path.clone()
-                        }
-                        let (inst_ok, inst_msg) = install_app_to_applications(target)
-                        s.console_log = "${s.console_log}[install] ${inst_msg}\n"
-                        s.status = inst_msg
+                        let target = if sess.last_app_path.is_empty() { resolve_app_output_path(s, project_unit_ns(s.project)) } else { sess.last_app_path.clone() }
+                        let _ = spawn_ide_install_async(mut sess, mut s, target)
                         publish_app_output(mut s, sess)
                         blood_swift_kit.render(build_window(s))
                         continue

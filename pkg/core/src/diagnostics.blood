@@ -123,6 +123,193 @@ pub fn check_blood_syntax(code: str) -> Vec<CodeDiagnostic> {
         diags.push(CodeDiagnostic { line: bracket_lines[ki], col: bracket_cols[ki], end_col: bracket_cols[ki] + 1, severity: "error", message: "Unclosed opening bracket '['", source: "syntax" })
         ki = ki + 1
     }
+    for w in check_ui_loop_safety(code) {
+        diags.push(w.clone())
+    }
+    diags
+}
+
+fn is_diag_ident_byte(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 95u8
+}
+
+fn strip_line_comments_and_strings(raw_line: str) -> str {
+    let bs = std.bytes.of_str(raw_line)
+    let out = std.bytes.Bytes.with_capacity(bs.len())
+    let i: u64 = 0
+    let in_str = false
+    while i < bs.len() {
+        let b = bs[i]
+        if in_str {
+            if b == 92u8 && i + 1 < bs.len() {
+                out.push_byte(32u8)
+                out.push_byte(32u8)
+                i = i + 2
+                continue
+            }
+            if b == 34u8 {
+                in_str = false
+            }
+            out.push_byte(32u8)
+            i = i + 1
+            continue
+        }
+        if b == 47u8 && i + 1 < bs.len() && bs[i + 1] == 47u8 {
+            break
+        }
+        if b == 34u8 {
+            in_str = true
+            out.push_byte(32u8)
+            i = i + 1
+            continue
+        }
+        out.push_byte(b)
+        i = i + 1
+    }
+    try { out.to_str()? } catch { _ => "" }
+}
+
+fn is_fn_decl_before(clean: str, pos: u64) -> bool {
+    if pos == 0 { return false }
+    let prefix = clean[0..pos].trim()
+    if prefix == "fn" { return true }
+    if prefix.ends_with(" fn") || prefix.ends_with("\tfn") { return true }
+    false
+}
+
+/// Pure static UI-loop safety validator (`caps: []`).
+/// Flags non-comment calls to synchronous/blocking subprocess, network, DB, or CLI APIs
+/// inside GUI form units and points directly to their non-blocking `*_async` replacements.
+pub fn check_ui_loop_safety(code: str) -> Vec<CodeDiagnostic> {
+    let rules: Vec<(str, str)> = [
+        ("std.sys.Process.run_status", "rad_spawn_async / rad_spawn_async_env / rad_open_url_async"),
+        ("rad_exec_cli(", "rad_spawn_async("),
+        ("rad_exec_cli_env(", "rad_spawn_async_env("),
+        ("ext_run_scraper(", "ext_spawn_scraper_async("),
+        ("ext_run_action(", "ext_spawn_action_async("),
+        ("ext_open_app(", "ext_open_app_async("),
+        ("cloudlens_collect_aws(", "cloudlens_collect_aws_async("),
+        ("cloudlens_scrape_aws(", "cloudlens_collect_aws_async("),
+        ("cloudlens_scrape_aws_json(", "cloudlens_collect_aws_async("),
+        ("cloudlens_eval(", "cloudlens_eval_async("),
+        ("cloudlens_eval_snapshots(", "cloudlens_eval_async("),
+        ("cloudlens_check(", "cloudlens_check_async("),
+        ("cloudlens_query_json(", "cloudlens_check_async("),
+        ("aws_sso_login(", "aws_sso_login_async("),
+        ("aws_sso_login_profile(", "aws_sso_login_async("),
+        ("aws_sso_login_session(", "aws_sso_login_session_async("),
+        ("kube_run(", "kube_run_async("),
+        ("kube_get_json(", "kube_run_async("),
+        ("kube_contexts(", "kube_contexts_async("),
+        ("kube_list_contexts(", "kube_contexts_async("),
+        ("kube_top_nodes(", "kube_top_nodes_async("),
+        ("kube_top_pods(", "kube_top_pods_async("),
+        ("kube_argocd_apps(", "kube_argocd_apps_async("),
+        ("argocd_list_apps_json(", "kube_argocd_apps_async("),
+        ("kube_cert_status(", "kube_cert_status_async("),
+        ("certmanager_list_certs_json(", "kube_cert_status_async("),
+        ("http_request(", "http_request_async("),
+        ("http_get(", "http_get_async("),
+        ("http_post(", "http_post_async("),
+        ("http_put(", "http_put_async("),
+        ("http_delete(", "http_delete_async("),
+        ("rest_request(", "http_request_async("),
+        ("rest_request_ex(", "rest_request_ex_async("),
+        ("rest_query_table(", "rest_query_async("),
+        ("sqlite_query_table(", "sqlite_query_async("),
+        ("sqlite_exec(", "sqlite_exec_async("),
+        ("pg_query(", "pg_query_async("),
+        ("pg_query_table(", "pg_query_async("),
+        ("pg_exec(", "pg_exec_async("),
+        ("mysql_query(", "mysql_query_async("),
+        ("mysql_query_table(", "mysql_query_async("),
+        ("mysql_exec(", "mysql_exec_async("),
+        ("mongo_find(", "mongo_find_async("),
+        ("mongo_find_table(", "mongo_find_async("),
+        ("mongo_insert_doc(", "mongo_insert_async("),
+        ("mongo_delete_doc(", "mongo_delete_async("),
+        ("redis_cmd(", "redis_cmd_async("),
+        ("redis_get(", "redis_get_async("),
+        ("redis_set(", "redis_set_async("),
+        ("redis_del(", "redis_del_async("),
+        ("redis_publish(", "redis_publish_async("),
+        ("redis_list_table(", "redis_list_async("),
+        ("clickhouse_query(", "clickhouse_query_async("),
+        ("clickhouse_query_table(", "clickhouse_query_async("),
+        ("clickhouse_exec(", "clickhouse_exec_async("),
+        ("olap_query_table(", "olap_query_async("),
+        ("parquet_read_table(", "parquet_read_async("),
+        ("mailer_send(", "mailer_send_async("),
+        ("smtp_tls_send(", "smtp_tls_send_async("),
+        ("printer_print_file(", "printer_print_file_async("),
+        ("printer_print_text(", "printer_print_text_async("),
+        ("printer_print_table(", "printer_print_table_async("),
+        ("printer_print_form(", "printer_print_form_async("),
+        ("printer_list(", "printer_list_async("),
+        ("printer_default(", "printer_default_async("),
+        ("archive_pack(", "archive_pack_async("),
+        ("archive_unpack(", "archive_unpack_async("),
+        ("archive_list_entries(", "archive_list_entries_async("),
+        ("llm_chat_json(", "llm_chat_json_async("),
+        ("llm_complete(", "llm_complete_async("),
+        ("llm_local_gguf(", "llm_local_gguf_async("),
+        ("aws_bedrock_converse(", "aws_bedrock_converse_async("),
+        ("scrape_url_html(", "scrape_url_html_async("),
+        ("rss_fetch_table(", "rss_fetch_async("),
+        ("graphql_query_http(", "graphql_query_http_async("),
+        ("grpc_call_unary(", "grpc_call_unary_async("),
+        ("grpc_health_check(", "grpc_health_check_async("),
+        ("nats_publish(", "nats_publish_async("),
+        ("nats_request(", "nats_request_async("),
+        ("mqtt_publish(", "mqtt_publish_async("),
+        ("mqtt_subscribe_once(", "mqtt_subscribe_once_async("),
+        ("amqp_publish(", "amqp_publish_async("),
+        ("amqp_declare_queue(", "amqp_declare_queue_async("),
+        ("signalr_negotiate(", "signalr_negotiate_async("),
+        ("signalr_broadcast(", "signalr_broadcast_async("),
+        ("search_index_doc(", "search_index_doc_async("),
+        ("search_query_table(", "search_query_async("),
+        ("job_enqueue(", "job_enqueue_async("),
+        ("job_status(", "job_status_async("),
+        ("job_list_table(", "job_list_async("),
+        ("browser_cdp_targets(", "browser_cdp_targets_async("),
+        ("browser_dump_dom(", "browser_dump_dom_async("),
+        ("browser_screenshot(", "browser_screenshot_async("),
+        ("voice_record_clip(", "voice_record_clip_async("),
+        ("voice_transcribe_file(", "voice_transcribe_file_async("),
+    ]
+
+    let diags: Vec<CodeDiagnostic> = []
+    let line_num: i64 = 1
+    for raw_line in code.lines() {
+        let clean = strip_line_comments_and_strings(raw_line)
+        if !clean.trim().is_empty() {
+            let cbs = std.bytes.of_str(clean)
+            for (pat, repl) in rules {
+                let offset: u64 = 0
+                while offset < clean.len() {
+                    let slice = clean[offset..clean.len()]
+                    let rel = try { slice.find(pat)? } catch { std.NotFound { .. } => break }
+                    let abs_pos = offset + rel
+                    let left_ok = abs_pos == 0 || !is_diag_ident_byte(cbs[abs_pos - 1])
+                    if left_ok && !is_fn_decl_before(clean, abs_pos) {
+                        let col = abs_pos.to_i64() + 1
+                        let disp = if pat.ends_with("(") { pat[0..pat.len() - 1] } else { pat }
+                        diags.push(CodeDiagnostic {
+                            line: line_num,
+                            col: col,
+                            end_col: col + pat.len().to_i64(),
+                            severity: "warning",
+                            message: "Blocking UI-loop call `${disp}` stalls macOS AppKit — use `${repl}` instead",
+                            source: "ui_loop_safety",
+                        })
+                    }
+                    offset = abs_pos + pat.len()
+                }
+            }
+        }
+        line_num = line_num + 1
+    }
     diags
 }
 

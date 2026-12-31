@@ -744,10 +744,17 @@ pub fn on_pure(mut s: IdeState, move msg: Msg) {
             visual_blood_core.set_form_code(mut s.project, s.project.active_form, src.clone())
             s.dirty = true
             s.diagnostics = visual_blood_core.check_blood_syntax(src)
-            s.status = if s.diagnostics.is_empty() {
+            let errs: i64 = 0
+            let warns: i64 = 0
+            for d in s.diagnostics {
+                if d.severity == "warning" { warns = warns + 1 } else { errs = errs + 1 }
+            }
+            s.status = if errs == 0 && warns == 0 {
                 "Edited unit (syntax ok)"
+            } else if errs == 0 {
+                "UI safety: ${warns} warning(s) — hover squiggle for async replacement"
             } else {
-                "Syntax: ${s.diagnostics.len()} issue(s) — hover squiggle for details"
+                "Syntax: ${errs} error(s), ${warns} warning(s) — hover squiggle for details"
             }
         },
         .BuildUnit => (),

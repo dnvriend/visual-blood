@@ -402,3 +402,119 @@ test "Audacity DAW palette (8 visual) and registry (4 reusable non-visual packag
         }
     }
 }
+
+test "FEAT-30: check_ui_loop_safety flags blocking calls, ignores comments/strings, passes async code" {
+    let blocking = """
+namespace rad_Form1_unit
+
+// Safe comment mentioning rad_exec_cli("foo") and std.sys.Process.run_status
+pub fn on_click(mut app: App) {
+    let msg = "never call http_get() or pg_query() here"
+    let _ = std.sys.Process.run_status(cmd)
+    let _ = rad_exec_cli("aws", [], 5000u64)
+    let _ = rad_exec_cli_env("aws", [], [], 5000u64)
+    let _ = ext_run_scraper("x", [], "id", "{}", "", "", 5000u64)
+    let _ = ext_run_action("x", [], "act", "id", "{}", "", "", 5000u64)
+    let _ = ext_open_app("Safari")
+    let _ = cloudlens_collect_aws("p")
+    let _ = cloudlens_eval("s")
+    let _ = cloudlens_check("m")
+    let _ = aws_sso_login("dev")
+    let _ = aws_sso_login_session("sso")
+    let _ = kube_run("ctx")
+    let _ = kube_contexts()
+    let _ = kube_argocd_apps("ctx")
+    let _ = kube_cert_status("ctx")
+    let _ = http_request("GET", "https://example.com", "", "")
+    let _ = http_get("https://example.com")
+    let _ = http_post("https://example.com", "{}")
+    let _ = pg_query("dsn", "SELECT 1")
+    let _ = pg_exec("dsn", "DELETE FROM t")
+    let _ = mysql_query("dsn", "SELECT 1")
+    let _ = mysql_exec("dsn", "DELETE FROM t")
+    let _ = mongo_find("uri", "c", "{}")
+    let _ = redis_get("uri", "k")
+    let _ = redis_set("uri", "k", "v")
+    let _ = clickhouse_query("http://127.0.0.1:8123", "SELECT 1")
+    let _ = mailer_send("ep", "a@b.c", "d@e.f", "hi", "body", "")
+    let _ = printer_print_file("default", "/tmp/a.pdf", 1)
+}
+"""
+    let warnings = check_ui_loop_safety(blocking)
+    assert warnings.len() == 28
+    for w in warnings {
+        assert w.severity == "warning"
+        assert w.source == "ui_loop_safety"
+        assert w.line >= 6
+        assert w.message.contains("async")
+    }
+
+    // check_blood_syntax automatically surfaces UI-loop safety warnings
+    let via_syntax = check_blood_syntax(blocking)
+    assert via_syntax.len() == 28
+    assert via_syntax[0].severity == "warning"
+    assert via_syntax[0].line == 6
+
+    // Clean async GUI handler produces 0 warnings and 0 errors
+    let clean_async = """
+namespace rad_Form1_unit
+
+// Comments about std.sys.Process.run_status and pg_query() are ignored
+pub fn on_refresh(mut app: App) {
+    let _ = rad_spawn_async("jobs:poll", "plasma", ["status", "--json"], 10000u64)
+    let _ = rad_open_url_async("/tmp/report.pdf")
+    let _ = http_get_async("api:users", "https://example.com/users", "")
+    let _ = pg_query_async("db:orders", "postgres://127.0.0.1/app", "SELECT 1")
+    let _ = cloudlens_collect_aws_async("cl:aws", "dev", "eu-central-1", "dev", "/tmp/s.json", false, 60000u64)
+    let _ = aws_sso_login_async("sso:dev", "dev")
+    let _ = kube_contexts_async("k8s:ctx")
+    let _ = mailer_send_async("mail:1", "https://api.example.com", "a@b.c", "d@e.f", "hi", "body", "")
+    let _ = printer_print_file_async("prt:1", "default", "/tmp/a.pdf", 1)
+}
+
+pub fn on_form_event(mut app: App, action: str, value: str) {
+    if action == "async_exec_done" {
+        let (code, tag) = rad_parse_async_done(value)
+        let raw = rad_take_async_result(tag)
+        let (cols, rows) = db_parse_tsv(raw)
+        let _ = (code, cols, rows)
+    }
+}
+"""
+    assert check_ui_loop_safety(clean_async).is_empty()
+    assert check_blood_syntax(clean_async).is_empty()
+
+    // Registry advertises async-first helpers first for blocking components
+    match registry_find("TPostgresConnection") {
+        .Some(pkg) => assert pkg.helpers[0] == "pg_query_async",
+        .None => assert false,
+    }
+    match registry_find("TRestConnection") {
+        .Some(pkg) => assert pkg.helpers[0] == "http_request_async",
+        .None => assert false,
+    }
+    match registry_find("TKubeArgoClient") {
+        .Some(pkg) => assert pkg.helpers[0] == "kube_contexts_async",
+        .None => assert false,
+    }
+    match registry_find("TCloudLensAwsScraper") {
+        .Some(pkg) => assert pkg.helpers[0] == "cloudlens_collect_aws_async",
+        .None => assert false,
+    }
+    match registry_find("TAwsSsoAuth") {
+        .Some(pkg) => assert pkg.helpers[0] == "aws_sso_login_async",
+        .None => assert false,
+    }
+    match registry_find("TPrinter") {
+        .Some(pkg) => assert pkg.helpers[0] == "printer_list_async",
+        .None => assert false,
+    }
+    match registry_find("TMailer") {
+        .Some(pkg) => assert pkg.helpers[0] == "mailer_send_async",
+        .None => assert false,
+    }
+    match registry_find("TOtelExporter") {
+        .Some(pkg) => assert pkg.helpers[0] == "otel_flush_http",
+        .None => assert false,
+    }
+}

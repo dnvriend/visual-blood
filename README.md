@@ -6,7 +6,7 @@
 
 **Agent-first, 100% pure Blood native macOS visual RAD IDE and application builder** — **164 built-in components** across **16 categories**, zero Swift/Objective-C in `apps/` or `pkg/`, zero Homebrew runtime dependencies, and realtime AI parity over MCP.
 
-Built with **[Blood `0.0.28`](https://github.com/anomalyco/blood)** · Powered by **[`blood-swift-kit` `v0.17.0`](https://github.com/dnvriend/blood-swift-kit)** · **[`blood-aws 2.0.0`](https://github.com/guizmaii-opensource/blood-aws)**
+Built with **[Blood `0.0.28`](https://github.com/anomalyco/blood)** · Powered by **[`blood-swift-kit` `v0.17.1`](https://github.com/dnvriend/blood-swift-kit)** · **[`blood-aws 2.0.0`](https://github.com/guizmaii-opensource/blood-aws)**
 
 ---
 
@@ -106,7 +106,7 @@ More details in **[`docs/examples.md`](docs/examples.md)**.
 
 ```sh
 make build        # compile release CLI, drivers staticlib, and native macOS GUI
-make test         # run all 114 Blood unit, core, CLI, and headless GUI tests
+make test         # run all 117 Blood unit, core, CLI, and headless GUI tests
 make dist         # sign and package dist/visual-blood and dist/VisualBlood.app
 make run-gui      # launch native macOS VisualBlood.app
 make media-stills # regenerate canonical Bloodshot hero, architecture, workspace, palette & OG PNGs

@@ -18,6 +18,14 @@ pub struct RuntimeSession {
     pub unit_name: str = ""
     pub last_app_path: str = ""
     pub last_binary_path: str = ""
+    pub async_app_path: str = ""
+    pub async_binary_path: str = ""
+    pub async_source_path: str = ""
+    pub async_unit_name: str = ""
+    pub async_server_binary_path: str = ""
+    pub async_check_unit_file: str = ""
+    pub async_test_unit_file: str = ""
+    pub async_install_dest: str = ""
 }
 
 fn spawn_opts(pipe_in: bool) -> std.sys.SpawnOptions {

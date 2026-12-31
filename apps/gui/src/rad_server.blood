@@ -133,6 +133,7 @@ pub fn emit_rest_runtime_helpers(project: visual_blood_core.Project) -> str {
     }
 
     if has_client {
+        out = "${out}// CLI/tests ONLY — NEVER call on GUI event loop; use http_request_async / http_get_async / http_post_async instead.\n"
         out = "${out}pub fn rest_request(method: str, url: str, token: str, body: str) -> (i64, str) needs { std.sys.Process } {\n"
         out = "${out}    let args: Vec<str> = [\"-sS\", \"-X\", method.clone(), \"-H\", \"Content-Type: application/json\"]\n"
         out = "${out}    if !token.trim().is_empty() {\n"
@@ -189,7 +190,7 @@ pub fn emit_rest_runtime_helpers(project: visual_blood_core.Project) -> str {
 /// Emit `handle_http_request(mut app, method, path, auth_header, body) -> (i64, str)`
 /// covering `/health`, `/openapi.json`, `/auth/*` (when TUserStore/TAuthMiddleware exist),
 /// and every `TRestEndpoint` bound to a dataset or `TUserStore`.
-pub fn emit_rest_router_code(project: visual_blood_core.Project) -> str {
+pub fn emit_rest_router_code(project: visual_blood_core.Project, is_gui: bool) -> str {
     let has_users = project_has_nv_kind(project, "TUserStore") || project_has_nv_kind(project, "TAuthMiddleware")
     let has_http = project_has_nv_kind(project, "THttpServer") || project_has_nv_kind(project, "TRestEndpoint") || has_users
     if !has_http {
@@ -286,7 +287,9 @@ pub fn emit_rest_router_code(project: visual_blood_core.Project) -> str {
 
     let has_obs = project_needs_obs_runtime(project)
     let auto_http_obs = has_obs && project.options.obs_trace_http
-    let http_needs = if has_obs {
+    let http_needs = if has_obs && is_gui {
+        "std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process, blood_swift_kit.Bridge"
+    } else if has_obs {
         "std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process"
     } else {
         "std.sys.Process"
@@ -397,14 +400,14 @@ pub fn emit_cli_server_main(unit_ns: str, project: visual_blood_core.Project) ->
     out = "${out}pub fn sqlite_exec(db_path: str, sql: str) -> bool needs { std.sys.Process } {\n"
     out = "${out}    let cmd = std.sys.Command { program: \"/usr/bin/sqlite3\", args: [db_path.clone(), sql.clone()], cwd: \".\", stdout: std.sys.Stream.Capture, stderr: std.sys.Stream.MergeStdout, timeout_ns: 15000000000u64 }\n"
     out = "${out}    try { let res = std.sys.Process.run_status(cmd)?; match res.status { .Code { code } => code == 0, _ => false } } catch { _ => false }\n}\n\n"
-    out = "${out}${emit_extra_db_helpers(project)}"
-    out = "${out}${emit_component_runtime_helpers(project)}"
+    out = "${out}${emit_extra_db_helpers(project, false)}"
+    out = "${out}${emit_component_runtime_helpers(project, false)}"
     out = "${out}${emit_rest_runtime_helpers(project)}"
-    out = "${out}${emit_obs_runtime_helpers(project)}"
+    out = "${out}${emit_obs_runtime_helpers(project, false)}"
     out = "${out}${form_structs}"
     let obs_field = if has_obs { "    pub obs: ObsContext = ObsContext {}\n" } else { "" }
     out = "${out}pub struct App {\n    pub running: bool = true\n${obs_field}${app_fields}}\n\n"
-    out = "${out}${emit_rest_router_code(project)}"
+    out = "${out}${emit_rest_router_code(project, false)}"
     out = "${out}pub fn new_app() -> App {\n    App {\n        running: true,\n${app_inits}    }\n}\n\n"
     out = "${out}pub fn parse_http_request(raw: str) -> (str, str, str, str) {\n"
     out = "${out}    let method = \"GET\"\n"

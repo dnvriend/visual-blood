@@ -1,4 +1,4 @@
-# Visual Blood — 100% pure Blood 0.0.28 RAD IDE & CLI workspace (powered by BloodSwiftKit v0.17.0)
+# Visual Blood — 100% pure Blood 0.0.28 RAD IDE & CLI workspace (powered by BloodSwiftKit v0.17.1)
 export PATH := $(HOME)/.blood/bin:$(PATH):$(HOME)/.local/bin
 
 APP_NAME    := VisualBlood

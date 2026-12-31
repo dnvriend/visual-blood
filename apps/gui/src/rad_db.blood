@@ -26,17 +26,67 @@ pub fn resolve_sql_conn_with_kind(nvs: Vec<visual_blood_core.NonVisual>, target:
     ("", "")
 }
 
-pub fn emit_extra_db_helpers(project: visual_blood_core.Project) -> str {
+pub fn emit_extra_db_helpers(project: visual_blood_core.Project, is_gui: bool) -> str {
     let has_pg = project_has_nv_kind(project, "TPostgresConnection")
     let has_mysql = project_has_nv_kind(project, "TMysqlConnection")
     let has_mongo = project_has_nv_kind(project, "TMongoConnection")
     let has_redis = project_has_nv_kind(project, "TRedisConnection")
     let has_kv = project_has_nv_kind(project, "TKvStore")
     let has_parquet = project_has_nv_kind(project, "TParquetStore")
+    let needs_tsv = has_pg
+        || has_mysql
+        || has_mongo
+        || has_redis
+        || has_parquet
+        || project_needs_sqlite_runtime(project)
+        || project_has_nv_kind(project, "TClickHouseConnection")
+        || project_has_nv_kind(project, "TOlapEngine")
     let out = ""
+
+    if needs_tsv {
+        out = "${out}// Pure TSV table parser (caps: []) for async DB query outputs delivered via async_exec_done\n"
+        out = "${out}pub fn db_parse_tsv(raw: str) -> (Vec<str>, Vec<Vec<str>>) {\n"
+        out = "${out}    let cols: Vec<str> = []\n"
+        out = "${out}    let rows: Vec<Vec<str>> = []\n"
+        out = "${out}    let is_header = true\n"
+        out = "${out}    for line in raw.lines() {\n"
+        out = "${out}        let t = line.trim()\n"
+        out = "${out}        if t.is_empty() || t.starts_with(\"(\") { continue }\n"
+        out = "${out}        let parts: Vec<str> = []\n"
+        out = "${out}        for cell in line.split(\"\\t\") { parts.push(cell.clone()) }\n"
+        out = "${out}        if is_header { cols = parts; is_header = false } else { rows.push(parts) }\n"
+        out = "${out}    }\n"
+        out = "${out}    (cols, rows)\n"
+        out = "${out}}\n\n"
+    }
 
     if has_pg {
         out = "${out}// PostgreSQL adapter (supports native psql DSNs and docker://<container>/<user>/<db>)\n"
+        if is_gui {
+            out = "${out}pub fn pg_query_async(tag: str, dsn: str, sql: str) -> bool needs { std.sys.Env, std.sys.Fs, blood_swift_kit.Bridge } {\n"
+            out = "${out}    if dsn.starts_with(\"docker://\") {\n"
+            out = "${out}        let rest = dsn[9..dsn.len()].clone()\n"
+            out = "${out}        let parts = rest.split(\"/\")\n"
+            out = "${out}        let ctr = if parts.len() > 0 { parts[0].clone() } else { \"vb-postgres\" }\n"
+            out = "${out}        let usr = if parts.len() > 1 { parts[1].clone() } else { \"postgres\" }\n"
+            out = "${out}        let dbn = if parts.len() > 2 { parts[2].clone() } else { \"postgres\" }\n"
+            out = "${out}        return rad_spawn_async(tag, \"docker\", [\"exec\", ctr, \"psql\", \"-U\", usr, \"-d\", dbn, \"-A\", \"-F\", \"\\t\", \"-c\", sql.clone()], 15000u64)\n"
+            out = "${out}    }\n"
+            out = "${out}    rad_spawn_async(tag, \"psql\", [dsn.clone(), \"-A\", \"-F\", \"\\t\", \"-c\", sql.clone()], 15000u64)\n"
+            out = "${out}}\n\n"
+            out = "${out}pub fn pg_exec_async(tag: str, dsn: str, sql: str) -> bool needs { std.sys.Env, std.sys.Fs, blood_swift_kit.Bridge } {\n"
+            out = "${out}    if dsn.starts_with(\"docker://\") {\n"
+            out = "${out}        let rest = dsn[9..dsn.len()].clone()\n"
+            out = "${out}        let parts = rest.split(\"/\")\n"
+            out = "${out}        let ctr = if parts.len() > 0 { parts[0].clone() } else { \"vb-postgres\" }\n"
+            out = "${out}        let usr = if parts.len() > 1 { parts[1].clone() } else { \"postgres\" }\n"
+            out = "${out}        let dbn = if parts.len() > 2 { parts[2].clone() } else { \"postgres\" }\n"
+            out = "${out}        return rad_spawn_async(tag, \"docker\", [\"exec\", ctr, \"psql\", \"-U\", usr, \"-d\", dbn, \"-v\", \"ON_ERROR_STOP=1\", \"-c\", sql.clone()], 15000u64)\n"
+            out = "${out}    }\n"
+            out = "${out}    rad_spawn_async(tag, \"psql\", [dsn.clone(), \"-v\", \"ON_ERROR_STOP=1\", \"-c\", sql.clone()], 15000u64)\n"
+            out = "${out}}\n\n"
+        }
+        out = "${out}// CLI/tests ONLY — NEVER call on GUI event loop; use pg_query_async + db_parse_tsv instead.\n"
         out = "${out}pub fn pg_query_table(dsn: str, sql: str) -> (Vec<str>, Vec<Vec<str>>) needs { std.sys.Process } {\n"
         out = "${out}    let cmd = if dsn.starts_with(\"docker://\") {\n"
         out = "${out}        let rest = dsn[9..dsn.len()].clone()\n"
@@ -48,8 +98,8 @@ pub fn emit_extra_db_helpers(project: visual_blood_core.Project) -> str {
         out = "${out}    } else {\n"
         out = "${out}        std.sys.Command { program: \"psql\", args: [dsn.clone(), \"-A\", \"-F\", \"\\t\", \"-c\", sql.clone()], cwd: \".\", stdout: std.sys.Stream.Capture, stderr: std.sys.Stream.MergeStdout, timeout_ns: 15000000000u64 }\n"
         out = "${out}    }\n"
-        out = "${out}    let cols: Vec<str> = []\n    let rows: Vec<Vec<str>> = []\n"
-        out = "${out}    try {\n        let res = std.sys.Process.run_status(cmd)?\n        let is_header = true\n        for line in res.stdout.lines() {\n            let t = line.trim()\n            if t.is_empty() || t.starts_with(\"(\") { continue }\n            let parts: Vec<str> = []\n            for cell in line.split(\"\\t\") { parts.push(cell.clone()) }\n            if is_header { cols = parts; is_header = false } else { rows.push(parts) }\n        }\n    } catch { _ => () }\n    (cols, rows)\n}\n\n"
+        out = "${out}    try { db_parse_tsv(std.sys.Process.run_status(cmd)?.stdout) } catch { _ => ([], []) }\n}\n\n"
+        out = "${out}// CLI/tests ONLY — NEVER call on GUI event loop; use pg_exec_async instead.\n"
         out = "${out}pub fn pg_exec(dsn: str, sql: str) -> bool needs { std.sys.Process } {\n"
         out = "${out}    let cmd = if dsn.starts_with(\"docker://\") {\n"
         out = "${out}        let rest = dsn[9..dsn.len()].clone()\n"
@@ -66,6 +116,33 @@ pub fn emit_extra_db_helpers(project: visual_blood_core.Project) -> str {
 
     if has_mysql {
         out = "${out}// MariaDB / MySQL adapter (supports native mysql DSNs and docker://<container>/<user>/<pass>/<db>)\n"
+        if is_gui {
+            out = "${out}pub fn mysql_query_async(tag: str, dsn: str, sql: str) -> bool needs { std.sys.Env, std.sys.Fs, blood_swift_kit.Bridge } {\n"
+            out = "${out}    if dsn.starts_with(\"docker://\") {\n"
+            out = "${out}        let rest = dsn[9..dsn.len()].clone()\n"
+            out = "${out}        let parts = rest.split(\"/\")\n"
+            out = "${out}        let ctr = if parts.len() > 0 { parts[0].clone() } else { \"vb-mariadb\" }\n"
+            out = "${out}        let usr = if parts.len() > 1 { parts[1].clone() } else { \"root\" }\n"
+            out = "${out}        let pwd = if parts.len() > 2 { parts[2].clone() } else { \"\" }\n"
+            out = "${out}        let dbn = if parts.len() > 3 { parts[3].clone() } else { \"crmdb\" }\n"
+            out = "${out}        return rad_spawn_async(tag, \"docker\", [\"exec\", ctr, \"mariadb\", \"-u$${usr}\", \"-p$${pwd}\", dbn, \"--batch\", \"-e\", sql.clone()], 15000u64)\n"
+            out = "${out}    }\n"
+            out = "${out}    rad_spawn_async(tag, \"mysql\", [\"--batch\", \"-e\", sql.clone(), dsn.clone()], 15000u64)\n"
+            out = "${out}}\n\n"
+            out = "${out}pub fn mysql_exec_async(tag: str, dsn: str, sql: str) -> bool needs { std.sys.Env, std.sys.Fs, blood_swift_kit.Bridge } {\n"
+            out = "${out}    if dsn.starts_with(\"docker://\") {\n"
+            out = "${out}        let rest = dsn[9..dsn.len()].clone()\n"
+            out = "${out}        let parts = rest.split(\"/\")\n"
+            out = "${out}        let ctr = if parts.len() > 0 { parts[0].clone() } else { \"vb-mariadb\" }\n"
+            out = "${out}        let usr = if parts.len() > 1 { parts[1].clone() } else { \"root\" }\n"
+            out = "${out}        let pwd = if parts.len() > 2 { parts[2].clone() } else { \"\" }\n"
+            out = "${out}        let dbn = if parts.len() > 3 { parts[3].clone() } else { \"crmdb\" }\n"
+            out = "${out}        return rad_spawn_async(tag, \"docker\", [\"exec\", ctr, \"mariadb\", \"-u$${usr}\", \"-p$${pwd}\", dbn, \"-e\", sql.clone()], 15000u64)\n"
+            out = "${out}    }\n"
+            out = "${out}    rad_spawn_async(tag, \"mysql\", [\"-e\", sql.clone(), dsn.clone()], 15000u64)\n"
+            out = "${out}}\n\n"
+        }
+        out = "${out}// CLI/tests ONLY — NEVER call on GUI event loop; use mysql_query_async + db_parse_tsv instead.\n"
         out = "${out}pub fn mysql_query_table(dsn: str, sql: str) -> (Vec<str>, Vec<Vec<str>>) needs { std.sys.Process } {\n"
         out = "${out}    let cmd = if dsn.starts_with(\"docker://\") {\n"
         out = "${out}        let rest = dsn[9..dsn.len()].clone()\n"
@@ -78,8 +155,8 @@ pub fn emit_extra_db_helpers(project: visual_blood_core.Project) -> str {
         out = "${out}    } else {\n"
         out = "${out}        std.sys.Command { program: \"mysql\", args: [\"--batch\", \"-e\", sql.clone(), dsn.clone()], cwd: \".\", stdout: std.sys.Stream.Capture, stderr: std.sys.Stream.MergeStdout, timeout_ns: 15000000000u64 }\n"
         out = "${out}    }\n"
-        out = "${out}    let cols: Vec<str> = []\n    let rows: Vec<Vec<str>> = []\n"
-        out = "${out}    try {\n        let res = std.sys.Process.run_status(cmd)?\n        let is_header = true\n        for line in res.stdout.lines() {\n            if line.trim().is_empty() { continue }\n            let parts: Vec<str> = []\n            for cell in line.split(\"\\t\") { parts.push(cell.clone()) }\n            if is_header { cols = parts; is_header = false } else { rows.push(parts) }\n        }\n    } catch { _ => () }\n    (cols, rows)\n}\n\n"
+        out = "${out}    try { db_parse_tsv(std.sys.Process.run_status(cmd)?.stdout) } catch { _ => ([], []) }\n}\n\n"
+        out = "${out}// CLI/tests ONLY — NEVER call on GUI event loop; use mysql_exec_async instead.\n"
         out = "${out}pub fn mysql_exec(dsn: str, sql: str) -> bool needs { std.sys.Process } {\n"
         out = "${out}    let cmd = if dsn.starts_with(\"docker://\") {\n"
         out = "${out}        let rest = dsn[9..dsn.len()].clone()\n"
@@ -97,6 +174,36 @@ pub fn emit_extra_db_helpers(project: visual_blood_core.Project) -> str {
 
     if has_mongo {
         out = "${out}// MongoDB OP_MSG / BSON adapter (supports native mongosh URI and docker://<container>/<db>)\n"
+        if is_gui {
+            out = "${out}pub fn mongo_find_async(tag: str, uri: str, collection: str, filter_json: str) -> bool needs { std.sys.Env, std.sys.Fs, blood_swift_kit.Bridge } {\n"
+            out = "${out}    let flt = if filter_json.trim().is_empty() { \"{}\" } else { filter_json.trim().clone() }\n"
+            out = "${out}    let js = \"db.getCollection('$${collection}').find($${flt}).limit(200).forEach(d => print(JSON.stringify(d)))\"\n"
+            out = "${out}    if uri.starts_with(\"docker://\") {\n"
+            out = "${out}        let rest = uri[9..uri.len()].clone()\n"
+            out = "${out}        let parts = rest.split(\"/\")\n"
+            out = "${out}        let ctr = if parts.len() > 0 { parts[0].clone() } else { \"vb-mongo\" }\n"
+            out = "${out}        let dbn = if parts.len() > 1 { parts[1].clone() } else { \"appdb\" }\n"
+            out = "${out}        return rad_spawn_async(tag, \"docker\", [\"exec\", ctr, \"mongosh\", \"--quiet\", dbn, \"--eval\", js], 15000u64)\n"
+            out = "${out}    }\n"
+            out = "${out}    rad_spawn_async(tag, \"mongosh\", [\"--quiet\", uri.clone(), \"--eval\", js], 15000u64)\n"
+            out = "${out}}\n\n"
+            out = "${out}pub fn mongo_insert_async(tag: str, uri: str, collection: str, doc_json: str) -> bool needs { std.sys.Env, std.sys.Fs, blood_swift_kit.Bridge } {\n"
+            out = "${out}    let js = \"db.getCollection('$${collection}').insertOne($${doc_json})\"\n"
+            out = "${out}    if uri.starts_with(\"docker://\") {\n"
+            out = "${out}        let rest = uri[9..uri.len()].clone()\n"
+            out = "${out}        let parts = rest.split(\"/\")\n"
+            out = "${out}        let ctr = if parts.len() > 0 { parts[0].clone() } else { \"vb-mongo\" }\n"
+            out = "${out}        let dbn = if parts.len() > 1 { parts[1].clone() } else { \"appdb\" }\n"
+            out = "${out}        return rad_spawn_async(tag, \"docker\", [\"exec\", ctr, \"mongosh\", \"--quiet\", dbn, \"--eval\", js], 15000u64)\n"
+            out = "${out}    }\n"
+            out = "${out}    rad_spawn_async(tag, \"mongosh\", [\"--quiet\", uri.clone(), \"--eval\", js], 15000u64)\n"
+            out = "${out}}\n\n"
+            out = "${out}pub fn mongo_delete_async(tag: str, uri: str, collection: str, filter_json: str) -> bool needs { std.sys.Env, std.sys.Fs, blood_swift_kit.Bridge } {\n"
+            out = "${out}    let js = \"db.getCollection('$${collection}').deleteOne($${filter_json})\"\n"
+            out = "${out}    rad_spawn_async(tag, \"mongosh\", [\"--quiet\", uri.clone(), \"--eval\", js], 15000u64)\n"
+            out = "${out}}\n\n"
+        }
+        out = "${out}// CLI/tests ONLY — NEVER call on GUI event loop; use mongo_find_async instead.\n"
         out = "${out}pub fn mongo_find_table(uri: str, collection: str, filter_json: str) -> (Vec<str>, Vec<Vec<str>>) needs { std.sys.Process } {\n"
         out = "${out}    let flt = if filter_json.trim().is_empty() { \"{}\" } else { filter_json.trim().clone() }\n"
         out = "${out}    let js = \"db.getCollection('$${collection}').find($${flt}).limit(200).forEach(d => print(JSON.stringify(d)))\"\n"
@@ -112,6 +219,7 @@ pub fn emit_extra_db_helpers(project: visual_blood_core.Project) -> str {
         out = "${out}    let cols: Vec<str> = [\"Collection\", \"Document\"]\n    let rows: Vec<Vec<str>> = []\n"
         out = "${out}    try { for ln in std.sys.Process.run_status(cmd)?.stdout.lines() { if !ln.trim().is_empty() { rows.push([collection.clone(), ln.trim().clone()]) } } } catch { _ => () }\n"
         out = "${out}    (cols, rows)\n}\n\n"
+        out = "${out}// CLI/tests ONLY — NEVER call on GUI event loop; use mongo_insert_async instead.\n"
         out = "${out}pub fn mongo_insert_doc(uri: str, collection: str, doc_json: str) -> bool needs { std.sys.Process } {\n"
         out = "${out}    let js = \"db.getCollection('$${collection}').insertOne($${doc_json})\"\n"
         out = "${out}    let cmd = if uri.starts_with(\"docker://\") {\n"
@@ -124,6 +232,7 @@ pub fn emit_extra_db_helpers(project: visual_blood_core.Project) -> str {
         out = "${out}        std.sys.Command { program: \"mongosh\", args: [\"--quiet\", uri.clone(), \"--eval\", js], cwd: \".\", stdout: std.sys.Stream.Capture, stderr: std.sys.Stream.MergeStdout, timeout_ns: 15000000000u64 }\n"
         out = "${out}    }\n"
         out = "${out}    try { let res = std.sys.Process.run_status(cmd)?; match res.status { .Code { code } => code == 0, _ => false } } catch { _ => false }\n}\n\n"
+        out = "${out}// CLI/tests ONLY — NEVER call on GUI event loop; use mongo_delete_async instead.\n"
         out = "${out}pub fn mongo_delete_doc(uri: str, collection: str, filter_json: str) -> bool needs { std.sys.Process } {\n"
         out = "${out}    let js = \"db.getCollection('$${collection}').deleteOne($${filter_json})\"\n"
         out = "${out}    let cmd = std.sys.Command { program: \"mongosh\", args: [\"--quiet\", uri.clone(), \"--eval\", js], cwd: \".\", stdout: std.sys.Stream.Capture, stderr: std.sys.Stream.MergeStdout, timeout_ns: 15000000000u64 }\n"
@@ -132,6 +241,29 @@ pub fn emit_extra_db_helpers(project: visual_blood_core.Project) -> str {
 
     if has_redis {
         out = "${out}// Redis / Valkey RESP client adapter (supports native redis-cli URI and docker://<container>)\n"
+        if is_gui {
+            out = "${out}pub fn redis_cmd_async(tag: str, uri: str, cmd_args: Vec<str>) -> bool needs { std.sys.Env, std.sys.Fs, blood_swift_kit.Bridge } {\n"
+            out = "${out}    if uri.starts_with(\"docker://\") {\n"
+            out = "${out}        let rest = uri[9..uri.len()].clone()\n"
+            out = "${out}        let ctr = rest.split(\"/\")[0].clone()\n"
+            out = "${out}        let args: Vec<str> = [\"exec\", ctr, \"redis-cli\"]\n"
+            out = "${out}        for a in cmd_args { args.push(a.clone()) }\n"
+            out = "${out}        return rad_spawn_async(tag, \"docker\", args, 5000u64)\n"
+            out = "${out}    }\n"
+            out = "${out}    let args: Vec<str> = [\"-u\", uri.clone()]\n"
+            out = "${out}    for a in cmd_args { args.push(a.clone()) }\n"
+            out = "${out}    rad_spawn_async(tag, \"redis-cli\", args, 5000u64)\n"
+            out = "${out}}\n\n"
+            out = "${out}pub fn redis_get_async(tag: str, uri: str, key: str) -> bool needs { std.sys.Env, std.sys.Fs, blood_swift_kit.Bridge } { redis_cmd_async(tag, uri, [\"GET\", key.clone()]) }\n"
+            out = "${out}pub fn redis_set_async(tag: str, uri: str, key: str, val: str) -> bool needs { std.sys.Env, std.sys.Fs, blood_swift_kit.Bridge } { redis_cmd_async(tag, uri, [\"SET\", key.clone(), val.clone()]) }\n"
+            out = "${out}pub fn redis_del_async(tag: str, uri: str, key: str) -> bool needs { std.sys.Env, std.sys.Fs, blood_swift_kit.Bridge } { redis_cmd_async(tag, uri, [\"DEL\", key.clone()]) }\n"
+            out = "${out}pub fn redis_publish_async(tag: str, uri: str, channel: str, msg: str) -> bool needs { std.sys.Env, std.sys.Fs, blood_swift_kit.Bridge } { redis_cmd_async(tag, uri, [\"PUBLISH\", channel.clone(), msg.clone()]) }\n"
+            out = "${out}pub fn redis_list_async(tag: str, uri: str) -> bool needs { std.sys.Env, std.sys.Fs, blood_swift_kit.Bridge } {\n"
+            out = "${out}    let lua = \"local r={} for _,k in ipairs(redis.call('KEYS','*')) do r[#r+1]=k..'\\t'..tostring(redis.call('GET',k)) end return r\"\n"
+            out = "${out}    redis_cmd_async(tag, uri, [\"--raw\", \"EVAL\", lua, \"0\"])\n"
+            out = "${out}}\n\n"
+        }
+        out = "${out}// CLI/tests ONLY — NEVER call on GUI event loop; use redis_*_async instead.\n"
         out = "${out}pub fn redis_cmd(uri: str, cmd_args: Vec<str>) -> str needs { std.sys.Process } {\n"
         out = "${out}    let cmd = if uri.starts_with(\"docker://\") {\n"
         out = "${out}        let rest = uri[9..uri.len()].clone()\n"
@@ -145,6 +277,7 @@ pub fn emit_extra_db_helpers(project: visual_blood_core.Project) -> str {
         out = "${out}        std.sys.Command { program: \"redis-cli\", args: args, cwd: \".\", stdout: std.sys.Stream.Capture, stderr: std.sys.Stream.MergeStdout, timeout_ns: 5000000000u64 }\n"
         out = "${out}    }\n"
         out = "${out}    try { std.sys.Process.run_status(cmd)?.stdout.trim().clone() } catch { _ => \"\" }\n}\n\n"
+        out = "${out}// CLI/tests ONLY — NEVER call on GUI event loop; use redis_get_async / redis_set_async / redis_del_async / redis_publish_async instead.\n"
         out = "${out}pub fn redis_get(uri: str, key: str) -> str needs { std.sys.Process } { redis_cmd(uri, [\"GET\", key.clone()]) }\n"
         out = "${out}pub fn redis_set(uri: str, key: str, val: str) -> bool needs { std.sys.Process } { redis_cmd(uri, [\"SET\", key.clone(), val.clone()]).contains(\"OK\") }\n"
         out = "${out}pub fn redis_del(uri: str, key: str) -> bool needs { std.sys.Process } { !redis_cmd(uri, [\"DEL\", key.clone()]).is_empty() }\n"
@@ -183,11 +316,17 @@ pub fn emit_extra_db_helpers(project: visual_blood_core.Project) -> str {
 
     if has_parquet {
         out = "${out}// Columnar Parquet / Arrow analytics adapter (pkg/parquet + pkg/arrow compatible)\n"
+        if is_gui {
+            out = "${out}pub fn parquet_read_async(tag: str, path: str, limit: i64) -> bool needs { std.sys.Env, std.sys.Fs, blood_swift_kit.Bridge } {\n"
+            out = "${out}    let sql = \"SELECT * FROM read_parquet('$${path}') LIMIT $${limit};\"\n"
+            out = "${out}    rad_spawn_async(tag, \"duckdb\", [\"-separator\", \"\\t\", \"-c\", sql], 15000u64)\n"
+            out = "${out}}\n\n"
+        }
+        out = "${out}// CLI/tests ONLY — NEVER call on GUI event loop; use parquet_read_async + db_parse_tsv instead.\n"
         out = "${out}pub fn parquet_read_table(path: str, limit: i64) -> (Vec<str>, Vec<Vec<str>>) needs { std.sys.Process } {\n"
         out = "${out}    let sql = \"SELECT * FROM read_parquet('$${path}') LIMIT $${limit};\"\n"
         out = "${out}    let cmd = std.sys.Command { program: \"duckdb\", args: [\"-separator\", \"\\t\", \"-c\", sql], cwd: \".\", stdout: std.sys.Stream.Capture, stderr: std.sys.Stream.MergeStdout, timeout_ns: 15000000000u64 }\n"
-        out = "${out}    let cols: Vec<str> = []\n    let rows: Vec<Vec<str>> = []\n"
-        out = "${out}    try {\n        let res = std.sys.Process.run_status(cmd)?\n        let is_header = true\n        for line in res.stdout.lines() {\n            if line.trim().is_empty() { continue }\n            let parts: Vec<str> = []\n            for cell in line.split(\"\\t\") { parts.push(cell.clone()) }\n            if is_header { cols = parts; is_header = false } else { rows.push(parts) }\n        }\n    } catch { _ => () }\n    (cols, rows)\n}\n\n"
+        out = "${out}    try { db_parse_tsv(std.sys.Process.run_status(cmd)?.stdout) } catch { _ => ([], []) }\n}\n\n"
     }
 
     out
