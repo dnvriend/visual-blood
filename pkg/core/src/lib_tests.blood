@@ -264,13 +264,18 @@ test "Phase 3 palette components & blood-aws 2.0.0 registry coverage" {
         .None => assert false,
     }
     match registry_find("TStatusBarIcon") {
-        .Some(pkg) => assert pkg.helpers.contains("blood_swift_kit.status_item_widget"),
+        .Some(pkg) => {
+            assert pkg.helpers.contains("blood_swift_kit.status_item_widget")
+            assert pkg.helpers.contains("blood_swift_kit.widget_layer")
+            assert pkg.helpers.contains("blood_swift_kit.status_item_composite")
+        },
         .None => assert false,
     }
     match registry_find("TMacTelemetry") {
         .Some(pkg) => {
             assert pkg.required_caps.is_empty()
             assert pkg.helpers.contains("mac_telemetry_json")
+            assert pkg.helpers.contains("mac_set_public_ip_enabled")
             assert pkg.helpers.contains("mac_login_item_get")
             assert pkg.helpers.contains("mac_login_item_set")
         },

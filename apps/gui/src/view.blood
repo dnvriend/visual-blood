@@ -116,7 +116,7 @@ fn render_component_node(c: visual_blood_core.Component, action_prefix: str) -> 
         "TDataGrid" => {
             let cols = split_pipe(if c.text.is_empty() { c.label } else { c.text })
             let sample_rows: Vec<Vec<str>> = [
-                ["blood-swift-kit", "v0.15.0 @_cdecl", "0.2 ms", "Healthy"],
+                ["blood-swift-kit", "v0.16.0 @_cdecl", "0.2 ms", "Healthy"],
                 ["visual-blood", "Pure Blood RAD", "0.4 ms", "Healthy"],
                 ["bsqlite", "SQLite WAL", "0.8 ms", "Healthy"],
             ]

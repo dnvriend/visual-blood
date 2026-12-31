@@ -3,10 +3,10 @@ Lock {
     LockedDep {
       name: "blood_swift_kit"
       url: "file:///Users/dennisvriend/projects/blood-swift-kit"
-      version: "0.15.0"
-      ref: "refs/tags/v0.15.0"
-      commit: "a6b9feb371fadaff96de71436fc4a5929f192812"
-      hash: "blake3:9400c9d72f652fb2d677a28fb419b6c3bee75600638000c0dbd6e2e4b871bcad"
+      version: "0.16.0"
+      ref: "refs/tags/v0.16.0"
+      commit: "ca4411c89e9f9273ae2a1c1c9beb719742849f5b"
+      hash: "blake3:7794c0c87ff57c6572b4e6941aea1d2f9bd06fab68b4c3785e422eea85ec83d8"
       path: "pkg/blood_swift_kit"
       allow_ffi: true
     }

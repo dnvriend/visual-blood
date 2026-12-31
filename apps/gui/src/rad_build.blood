@@ -1446,7 +1446,7 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
     out = "${out}pub struct TPieChart { pub caption: str, pub style: str = \"donut\", pub center_label: str = \"total\", pub points: Vec<Vec<str>>, pub visible: bool = true }\n"
     out = "${out}pub struct TLogViewer { pub caption: str, pub text: str, pub filter: str = \"\", pub auto_scroll: bool = false, pub visible: bool = true }\n"
     if has_status_bar {
-        out = "${out}pub struct TStatusBarIcon { pub symbol: str = \"\", pub title: str = \"\", pub tooltip: str = \"\", pub pie_slices: Vec<blood_swift_kit.PieSlice> = [], pub pie_donut: bool = false, pub popover_mode: bool = true, pub popover_w: f64 = 380.0, pub popover_h: f64 = 520.0, pub menu_bar_only: bool = true, pub enabled: bool = true, pub widget_kind: str = \"\", pub widget_values: Vec<f64> = [], pub widget_color: str = \"\", pub widget_color2: str = \"\", pub widget_top_text: str = \"\", pub widget_bottom_text: str = \"\", pub extra_status_items: Vec<blood_swift_kit.StatusItem> = [] }\n"
+        out = "${out}pub struct TStatusBarIcon { pub symbol: str = \"\", pub title: str = \"\", pub tooltip: str = \"\", pub pie_slices: Vec<blood_swift_kit.PieSlice> = [], pub pie_donut: bool = false, pub popover_mode: bool = true, pub popover_w: f64 = 380.0, pub popover_h: f64 = 520.0, pub menu_bar_only: bool = true, pub enabled: bool = true, pub widget_kind: str = \"\", pub widget_values: Vec<f64> = [], pub widget_color: str = \"\", pub widget_color2: str = \"\", pub widget_top_text: str = \"\", pub widget_bottom_text: str = \"\", pub widget_layers: Vec<blood_swift_kit.WidgetLayer> = [], pub extra_status_items: Vec<blood_swift_kit.StatusItem> = [] }\n"
     }
     if project_has_visual_kind(project, "TViewport3D") {
         out = "${out}pub struct TViewport3D { pub caption: str, pub viewport_id: str = \"main\", pub camera_mode: str = \"free\", pub model_path: str = \"\", pub wireframe: bool = false, pub show_gizmos: bool = true, pub show_grid: bool = true, pub fov_deg: f64 = 42.0, pub time_sec: f64 = 0.0, pub selected_pick_id: u32 = 0u32, pub visible: bool = true }\n"
@@ -1527,6 +1527,7 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
         out = "${out}                    sb_menu\n"
         out = "${out}                )\n"
         out = "${out}                si.pie_donut = sb.pie_donut || si.pie_donut\n"
+        out = "${out}                si.widget_layers = sb.widget_layers.clone()\n"
         out = "${out}                status_item_opt = .Some(si)\n"
         out = "${out}            } else {\n"
         out = "${out}                status_item_opt = .Some(blood_swift_kit.StatusItem {\n"
@@ -1543,6 +1544,7 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
         out = "${out}                    widget_color2: sb.widget_color2.clone(),\n"
         out = "${out}                    widget_top_text: sb.widget_top_text.clone(),\n"
         out = "${out}                    widget_bottom_text: sb.widget_bottom_text.clone(),\n"
+        out = "${out}                    widget_layers: sb.widget_layers.clone(),\n"
         out = "${out}                })\n"
         out = "${out}            }\n"
         out = "${out}        }\n"
@@ -1878,7 +1880,7 @@ pub fn ensure_staged_pkg_ready(blood_bin: str, root: str) -> (bool, str) needs {
     let lock_path = "${root}/package.lock"
     let lock_body = try { std.sys.Fs.read_text(lock_path)? } catch { _ => "" }
     let blood_deps_ok = !lock_body.contains("anomalyco/blood.git") || lock_body.contains("refs/tags/v0.0.28")
-    if !lock_body.is_empty() && lock_body.contains("v0.15.0") && blood_deps_ok {
+    if !lock_body.is_empty() && lock_body.contains("v0.16.0") && blood_deps_ok {
         let (fetch_ok, _) = run_step(blood_bin, ["pkg", "fetch"], root)
         if fetch_ok {
             return (true, "")
@@ -2026,7 +2028,7 @@ pub fn build_project_bundle(s: IdeState, debug_mode: bool, force_release: bool, 
     }
     let eff_caps = visual_blood_core.emit_package_blood_caps(s.project, base_caps)
     let extra_deps = "${visual_blood_core.emit_package_blood_deps(s.project)}${emit_audio_ui_pkg_dep(s.project)}${emit_daw_pkg_deps(s.project)}${emit_timeline_scene3d_pkg_deps(s.project)}"
-    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"${short_ver}\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    deps: [\n${core_dep}${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.15.0\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"${short_ver}\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    deps: [\n${core_dep}${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.16.0\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
 
     let icon_file = ""
     if !opts.icon_path.trim().is_empty() && file_exists(opts.icon_path.trim()) {

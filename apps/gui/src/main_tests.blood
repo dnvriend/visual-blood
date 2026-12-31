@@ -960,6 +960,7 @@ test "Phase 3 components + blood-aws 2.0.0 + blood-smtp + CloudLens/SSO/Alerts/K
     assert gui_src.contains("pub fn alert_notify(")
     assert gui_src.contains("pub fn alert_popup(")
     assert gui_src.contains("pub fn mac_telemetry_json() -> str needs { blood_swift_kit.Bridge }")
+    assert gui_src.contains("pub fn mac_set_public_ip_enabled(enabled: bool) needs { blood_swift_kit.Bridge }")
     assert gui_src.contains("pub fn mac_login_item_get() -> bool needs { blood_swift_kit.Bridge }")
     assert gui_src.contains("pub fn mac_login_item_set(enabled: bool) -> bool needs { blood_swift_kit.Bridge }")
     assert gui_src.contains("pub fn ext_default_dir(app_slug: str) -> str needs { std.sys.Env }")
@@ -1001,6 +1002,7 @@ test "Phase 3 components + blood-aws 2.0.0 + blood-smtp + CloudLens/SSO/Alerts/K
     assert comps_json.contains("aws_elasticache_iam_token")
     assert comps_json.contains("office_read_sheet_table")
     assert comps_json.contains("mac_telemetry_json")
+    assert comps_json.contains("mac_set_public_ip_enabled")
     assert comps_json.contains("ext_discover_manifest_files")
     assert comps_json.contains("secret_scan_text")
 }
@@ -1811,7 +1813,7 @@ test "Audacity DAW components: live IDE previews, zero-overhead opt-in deps, TFr
         assert ws_txt.contains("\"audio_dsp\"")
         assert ws_txt.contains("\"audio_io\"")
         assert !ws_txt.contains("\"audio_ui\"")
-        let pkg_manifest = "Package {\n    name: \"audacity_studio_unit\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"audacity_studio_unit.main\"\n    caps: [.Fs, .Clock, .Random, .Stdio, .Env, .Process, .Scheduler]\n    deps: [\n${emit_daw_pkg_deps(s.project)}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.15.0\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+        let pkg_manifest = "Package {\n    name: \"audacity_studio_unit\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"audacity_studio_unit.main\"\n    caps: [.Fs, .Clock, .Random, .Stdio, .Env, .Process, .Scheduler]\n    deps: [\n${emit_daw_pkg_deps(s.project)}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.16.0\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
         std.sys.write_text("${stage_dir}/package.blood", pkg_manifest)?
     }
 }
@@ -1913,7 +1915,7 @@ test "Menu-bar companion app codegen: TPieChart, TStatusBarIcon, TTimer, TProces
     assert win_json.contains("Scheduled Jobs")
 }
 
-test "BloodSwiftKit v0.15.0 multi-slot TStatusBarIcon, TMacTelemetry & TExtensionHost codegen" {
+test "BloodSwiftKit v0.16.0 composite/multi-slot TStatusBarIcon, TMacTelemetry & TExtensionHost codegen" {
     let f = visual_blood_core.Form {
         id: "frmStats",
         title: "BloodStats",
@@ -1927,7 +1929,7 @@ test "BloodSwiftKit v0.15.0 multi-slot TStatusBarIcon, TMacTelemetry & TExtensio
                 id: "tray_stats",
                 kind: "TStatusBarIcon",
                 target: "popover",
-                query: "symbol=cpu.fill;widget_kind=sparkline;widget_color=#38BDF8;width=420;height=540;menu_bar_only=true",
+                query: "symbol=cpu.fill;widget_kind=tachometer;widget_color=#38BDF8;width=420;height=540;menu_bar_only=true",
             },
             visual_blood_core.NonVisual {
                 id: "mac_hw",
@@ -1955,22 +1957,27 @@ test "BloodSwiftKit v0.15.0 multi-slot TStatusBarIcon, TMacTelemetry & TExtensio
         forms: [f],
     }
     let src = emit_project_main("blood_stats_unit", p, "dark")
-    // Upgraded TStatusBarIcon fields + multi-slot status_items handoff
+    // Upgraded TStatusBarIcon fields + composite widget_layers & multi-slot status_items handoff
     assert src.contains("pub widget_kind: str = \"\"")
     assert src.contains("pub widget_values: Vec<f64> = []")
     assert src.contains("pub widget_color: str = \"\"")
     assert src.contains("pub widget_color2: str = \"\"")
     assert src.contains("pub widget_top_text: str = \"\"")
     assert src.contains("pub widget_bottom_text: str = \"\"")
+    assert src.contains("pub widget_layers: Vec<blood_swift_kit.WidgetLayer> = []")
     assert src.contains("pub extra_status_items: Vec<blood_swift_kit.StatusItem> = []")
+    assert src.contains("si.widget_layers = sb.widget_layers.clone()")
+    assert src.contains("widget_layers: sb.widget_layers.clone(),")
     assert src.contains("status_items_vec = sb.extra_status_items.clone()")
     assert src.contains("if !status_items_vec.is_empty()")
     assert src.contains("status_item_opt = .None")
     assert src.contains("blood_swift_kit.status_item_widget(")
     assert src.contains("status_items: status_items_vec,")
-    assert src.contains("widget_kind: \"sparkline\"")
-    // TMacTelemetry helpers
+    assert src.contains("widget_kind: \"tachometer\"")
+    // TMacTelemetry helpers (including v0.16.0 opt-in public IP control)
     assert src.contains("blood_swift_kit.sys_telemetry_json()")
+    assert src.contains("pub fn mac_set_public_ip_enabled(enabled: bool) needs { blood_swift_kit.Bridge }")
+    assert src.contains("blood_swift_kit.set_public_ip_enabled(enabled)")
     assert src.contains("blood_swift_kit.login_item_get()")
     assert src.contains("blood_swift_kit.login_item_set(enabled)")
     // TExtensionHost helpers + automatic rad_exec_cli_env emission without TProcessRunner
@@ -1988,18 +1995,20 @@ test "BloodSwiftKit v0.15.0 multi-slot TStatusBarIcon, TMacTelemetry & TExtensio
     assert kind_symbol("TMacTelemetry") == "cpu.fill"
     assert kind_symbol("TExtensionHost") == "puzzlepiece.extension.fill"
 
-    // Verify stage_project_sources writes clean v0.15.0 project sources
+    // Verify stage_project_sources writes clean v0.16.0 project sources
     provide { std.sys.Host } {
         let s = new_state_in_memory()
         s.project = p
-        let stage_dir = "/tmp/vb-feat22-stage-check"
+        let stage_dir = "/tmp/vb-feat26-stage-check"
         std.sys.Fs.make_dir_all("${stage_dir}/src")?
         let ok_src = stage_project_sources(s, "blood_stats_unit", "${stage_dir}/src")
         assert ok_src
         let main_txt = std.sys.Fs.read_text("${stage_dir}/src/main.blood")?
         assert main_txt.contains("status_item_widget(")
+        assert main_txt.contains("widget_layers: sb.widget_layers.clone()")
+        assert main_txt.contains("mac_set_public_ip_enabled(")
         assert main_txt.contains("ext_discover_manifest_files(")
-        let pkg_manifest = "Package {\n    name: \"blood_stats_unit\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"blood_stats_unit.main\"\n    caps: [.Fs, .Clock, .Stdio, .Env, .Process]\n    test_caps: [.Fs, .Clock, .Stdio, .Env, .Process]\n    deps: [\n        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.15.0\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+        let pkg_manifest = "Package {\n    name: \"blood_stats_unit\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"blood_stats_unit.main\"\n    caps: [.Fs, .Clock, .Stdio, .Env, .Process]\n    test_caps: [.Fs, .Clock, .Stdio, .Env, .Process]\n    deps: [\n        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.16.0\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
         std.sys.write_text("${stage_dir}/package.blood", pkg_manifest)?
     }
 }

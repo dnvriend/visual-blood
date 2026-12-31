@@ -1617,7 +1617,7 @@ pub fn emit_component_runtime_helpers(project: visual_blood_core.Project) -> str
         out = "${out}}\n\n"
     }
 
-    // --- Phase 3.23: TAlertNotifier (BloodSwiftKit v0.15.0 native macOS banners, sounds & P1 popups) ---
+    // --- Phase 3.23: TAlertNotifier (BloodSwiftKit v0.16.0 native macOS banners, sounds & P1 popups) ---
     if project_has_nv_kind(project, "TAlertNotifier") {
         out = "${out}// TAlertNotifier: native macOS Notification Center banners, system alarm sounds & floating P1 popups\n"
         out = "${out}pub fn alert_notify(title: str, subtitle: str, body: str, sound_name: str, urgency: u8) needs { blood_swift_kit.Bridge } {\n"
@@ -1687,11 +1687,14 @@ pub fn emit_component_runtime_helpers(project: visual_blood_core.Project) -> str
         out = "${out}}\n\n"
     }
 
-    // --- Phase 3.25: TMacTelemetry (BloodSwiftKit v0.15.0 native macOS hardware telemetry & SMAppService Login Item) ---
+    // --- Phase 3.25: TMacTelemetry (BloodSwiftKit v0.16.0 native macOS deep hardware telemetry, opt-in public IP & SMAppService Login Item) ---
     if project_has_nv_kind(project, "TMacTelemetry") {
-        out = "${out}// TMacTelemetry: native macOS hardware telemetry FFI & Launch at Login (SMAppService)\n"
+        out = "${out}// TMacTelemetry: native macOS hardware telemetry FFI, opt-in public IP & Launch at Login (SMAppService)\n"
         out = "${out}pub fn mac_telemetry_json() -> str needs { blood_swift_kit.Bridge } {\n"
         out = "${out}    blood_swift_kit.sys_telemetry_json()\n"
+        out = "${out}}\n\n"
+        out = "${out}pub fn mac_set_public_ip_enabled(enabled: bool) needs { blood_swift_kit.Bridge } {\n"
+        out = "${out}    blood_swift_kit.set_public_ip_enabled(enabled)\n"
         out = "${out}}\n\n"
         out = "${out}pub fn mac_login_item_get() -> bool needs { blood_swift_kit.Bridge } {\n"
         out = "${out}    blood_swift_kit.login_item_get()\n"
