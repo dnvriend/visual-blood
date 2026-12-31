@@ -1500,7 +1500,7 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
     out = "${out}${emit_obs_runtime_helpers(project, true)}"
     out = "${out}${form_structs}"
     let obs_field = if has_obs { "    pub obs: ObsContext = ObsContext {}\n" } else { "" }
-    out = "${out}pub struct App {\n    pub running: bool = true\n    pub active_modal: str = \"\"\n${obs_field}${app_fields}}\n\n"
+    out = "${out}pub struct App {\n    pub running: bool = true\n    pub active_modal: str = \"\"\n    pub extra_panels: Vec<blood_swift_kit.Panel> = []\n${obs_field}${app_fields}}\n\n"
     out = "${out}pub fn close_app(mut app: App) {\n    app.running = false\n}\n\n"
     out = "${out}${lifecycle_fns}"
     out = "${out}${data_fns}"
@@ -1509,6 +1509,7 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
     out = "${out}fn render_app(app: App) -> blood_swift_kit.Window {\n"
     out = "${out}    let panels: Vec<blood_swift_kit.Panel> = []\n"
     out = "${out}${panels_code}"
+    out = "${out}    for ep in app.extra_panels {\n        panels.push(ep.clone())\n    }\n"
     out = "${out}    let menus: Vec<blood_swift_kit.Menu> = []\n"
     out = "${out}${menus_code}"
     out = "${out}    let modal_sheet = Option<blood_swift_kit.Node>.None\n"

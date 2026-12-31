@@ -2199,6 +2199,8 @@ test "FEAT-30: comprehensive async codegen across DB, REST, Chat, Obs, CloudLens
     assert src.contains("pub fn signalr_broadcast_async(")
     assert src.contains("pub fn scrape_url_html_async(")
     assert src.contains("pub fn llm_complete_async(")
+    assert src.contains("pub extra_panels: Vec<blood_swift_kit.Panel> = []")
+    assert src.contains("for ep in app.extra_panels")
 
     // CLI server codegen stays 100% free of blood_swift_kit!
     let cli_src = emit_cli_server_main("async_audit_cli", p)
