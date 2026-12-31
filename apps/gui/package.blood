@@ -15,7 +15,7 @@ Package {
             name: "blood_swift_kit"
             source: .Git {
                 url: "file:///Users/dennisvriend/projects/blood-swift-kit"
-                tag: "v0.16.1"
+                tag: "v0.17.0"
                 path: "pkg/blood_swift_kit"
             }
             caps: []

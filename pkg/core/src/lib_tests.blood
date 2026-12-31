@@ -281,6 +281,20 @@ test "Phase 3 palette components & blood-aws 2.0.0 registry coverage" {
         },
         .None => assert false,
     }
+    match registry_find("TProcessRunner") {
+        .Some(pkg) => {
+            assert pkg.required_caps.contains(".Process")
+            assert pkg.required_caps.contains(".Env")
+            assert pkg.required_caps.contains(".Fs")
+            assert pkg.helpers.contains("rad_spawn_async")
+            assert pkg.helpers.contains("rad_spawn_async_env")
+            assert pkg.helpers.contains("rad_take_async_result")
+            assert pkg.helpers.contains("rad_find_bin")
+            assert pkg.helpers.contains("rad_exec_cli")
+            assert pkg.helpers.contains("rad_exec_cli_env")
+        },
+        .None => assert false,
+    }
     match registry_find("TExtensionHost") {
         .Some(pkg) => {
             assert pkg.required_caps.contains(".Process")
@@ -290,6 +304,10 @@ test "Phase 3 palette components & blood-aws 2.0.0 registry coverage" {
             assert pkg.helpers.contains("ext_discover_manifest_files")
             assert pkg.helpers.contains("ext_read_text")
             assert pkg.helpers.contains("ext_write_text")
+            assert pkg.helpers.contains("ext_spawn_scraper_async")
+            assert pkg.helpers.contains("ext_spawn_action_async")
+            assert pkg.helpers.contains("ext_take_async_result")
+            assert pkg.helpers.contains("ext_open_app_async")
             assert pkg.helpers.contains("ext_run_scraper")
             assert pkg.helpers.contains("ext_run_action")
             assert pkg.helpers.contains("ext_open_app")

@@ -967,11 +967,18 @@ test "Phase 3 components + blood-aws 2.0.0 + blood-smtp + CloudLens/SSO/Alerts/K
     assert gui_src.contains("pub fn ext_discover_manifest_files(dir: str) -> Vec<(str, str)> needs { std.sys.Fs }")
     assert gui_src.contains("pub fn ext_read_text(path: str) -> str needs { std.sys.Fs }")
     assert gui_src.contains("pub fn ext_write_text(path: str, body: str) -> bool needs { std.sys.Fs }")
+    assert gui_src.contains("pub fn ext_spawn_scraper_async(")
+    assert gui_src.contains("pub fn ext_spawn_action_async(")
+    assert gui_src.contains("pub fn ext_take_async_result(tag: str) -> str needs { blood_swift_kit.Bridge }")
+    assert gui_src.contains("pub fn ext_open_app_async(app_name: str) -> bool needs { std.sys.Env, std.sys.Fs, blood_swift_kit.Bridge }")
     assert gui_src.contains("pub fn ext_run_scraper(")
     assert gui_src.contains("pub fn ext_run_action(")
     assert gui_src.contains("pub fn ext_open_app(app_name: str) -> bool needs { std.sys.Process }")
     assert gui_src.contains("pub fn argocd_list_apps_json(")
     assert gui_src.contains("pub fn certmanager_list_certs_json(")
+    assert gui_src.contains("pub fn rad_spawn_async_env(")
+    assert gui_src.contains("pub fn rad_spawn_async(")
+    assert gui_src.contains("pub fn rad_take_async_result(tag: str) -> str needs { blood_swift_kit.Bridge }")
     assert gui_src.contains("pub fn rad_exec_cli_env(")
     assert gui_src.contains("pub fn refresh_phase3form_jq_1(mut app: App)")
     assert gui_src.contains("pub fn refresh_phase3form_olap_1(mut app: App)")
@@ -1813,7 +1820,7 @@ test "Audacity DAW components: live IDE previews, zero-overhead opt-in deps, TFr
         assert ws_txt.contains("\"audio_dsp\"")
         assert ws_txt.contains("\"audio_io\"")
         assert !ws_txt.contains("\"audio_ui\"")
-        let pkg_manifest = "Package {\n    name: \"audacity_studio_unit\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"audacity_studio_unit.main\"\n    caps: [.Fs, .Clock, .Random, .Stdio, .Env, .Process, .Scheduler]\n    deps: [\n${emit_daw_pkg_deps(s.project)}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.16.1\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+        let pkg_manifest = "Package {\n    name: \"audacity_studio_unit\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"audacity_studio_unit.main\"\n    caps: [.Fs, .Clock, .Random, .Stdio, .Env, .Process, .Scheduler]\n    deps: [\n${emit_daw_pkg_deps(s.project)}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.17.0\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
         std.sys.write_text("${stage_dir}/package.blood", pkg_manifest)?
     }
 }
@@ -1893,7 +1900,11 @@ test "Menu-bar companion app codegen: TPieChart, TStatusBarIcon, TTimer, TProces
     assert src.contains("blood_swift_kit.settings_group(")
     assert src.contains("pub struct TStatusBarIcon")
     assert src.contains("pub fn rad_find_bin")
+    assert src.contains("pub fn rad_spawn_async_env(")
+    assert src.contains("pub fn rad_spawn_async(")
+    assert src.contains("pub fn rad_take_async_result(")
     assert src.contains("pub fn rad_exec_cli")
+    assert src.contains("\"async_exec_done\" => on_form_event(mut app, \"async_exec_done\", \"$${e.number}|$${e.value}\"),")
     assert src.contains("menu_bar_only: true")
     assert src.contains("status_item_widget(")
     assert src.contains("status_items: status_items_vec")
@@ -1995,7 +2006,7 @@ test "BloodSwiftKit v0.16.0 composite/multi-slot TStatusBarIcon, TMacTelemetry &
     assert kind_symbol("TMacTelemetry") == "cpu.fill"
     assert kind_symbol("TExtensionHost") == "puzzlepiece.extension.fill"
 
-    // Verify stage_project_sources writes clean v0.16.0 project sources
+    // Verify stage_project_sources writes clean v0.17.0 project sources
     provide { std.sys.Host } {
         let s = new_state_in_memory()
         s.project = p
@@ -2008,7 +2019,70 @@ test "BloodSwiftKit v0.16.0 composite/multi-slot TStatusBarIcon, TMacTelemetry &
         assert main_txt.contains("widget_layers: sb.widget_layers.clone()")
         assert main_txt.contains("mac_set_public_ip_enabled(")
         assert main_txt.contains("ext_discover_manifest_files(")
-        let pkg_manifest = "Package {\n    name: \"blood_stats_unit\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"blood_stats_unit.main\"\n    caps: [.Fs, .Clock, .Stdio, .Env, .Process]\n    test_caps: [.Fs, .Clock, .Stdio, .Env, .Process]\n    deps: [\n        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.16.1\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+        assert main_txt.contains("rad_spawn_async_env(")
+        assert main_txt.contains("ext_spawn_scraper_async(")
+        assert main_txt.contains("ext_spawn_action_async(")
+        assert main_txt.contains("ext_take_async_result(")
+        assert main_txt.contains("ext_open_app_async(")
+        assert main_txt.contains("\"async_exec_done\" => on_form_event(mut app, \"async_exec_done\", \"$${e.number}|$${e.value}\"),")
+        let pkg_manifest = "Package {\n    name: \"blood_stats_unit\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"blood_stats_unit.main\"\n    caps: [.Fs, .Clock, .Stdio, .Env, .Process]\n    test_caps: [.Fs, .Clock, .Stdio, .Env, .Process]\n    deps: [\n        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.17.0\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
         std.sys.write_text("${stage_dir}/package.blood", pkg_manifest)?
     }
+}
+
+test "BloodSwiftKit v0.17.0 non-blocking async TProcessRunner & TExtensionHost codegen" {
+    let f = visual_blood_core.Form {
+        id: "frmAsync",
+        title: "AsyncHost",
+        width: 420,
+        height: 500,
+        components: [
+            visual_blood_core.Component { id: "lbl_status", kind: "TLabel", label: "Status", text: "Idle" },
+        ],
+        non_visuals: [
+            visual_blood_core.NonVisual {
+                id: "ext_host",
+                kind: "TExtensionHost",
+                target: "blood-stats",
+                query: "protocol=bloodstats.extension.v1",
+            },
+        ],
+    }
+    let p = visual_blood_core.Project {
+        name: "AsyncHost",
+        main_form: "frmAsync",
+        active_form: "frmAsync",
+        forms: [f],
+    }
+    let src = emit_project_main("async_host_unit", p, "dark")
+    // TProcessRunner async helpers (emitted automatically for TExtensionHost)
+    assert src.contains("pub fn rad_spawn_async_env(tag: str, program: str, args: Vec<str>, env_pairs: Vec<str>, timeout_ms: u64) -> bool needs { std.sys.Env, std.sys.Fs, blood_swift_kit.Bridge }")
+    assert src.contains("pub fn rad_spawn_async(tag: str, program: str, args: Vec<str>, timeout_ms: u64) -> bool needs { std.sys.Env, std.sys.Fs, blood_swift_kit.Bridge }")
+    assert src.contains("pub fn rad_take_async_result(tag: str) -> str needs { blood_swift_kit.Bridge }")
+    assert src.contains("blood_swift_kit.spawn_async(tag, bin, args, full_env, eff_timeout)")
+    assert src.contains("blood_swift_kit.take_async_result(tag)")
+    assert src.contains("full_env.push(\"PATH=$${rad_finder_path(home)}\")")
+    assert src.contains("full_env.push(\"HOME=$${home}\")")
+    // TExtensionHost async-first helpers
+    assert src.contains("pub fn ext_spawn_scraper_async(tag: str, cmd: str, args: Vec<str>, ext_id: str, config_json: str, config_path: str, state_dir: str, timeout_ms: u64) -> bool needs { std.sys.Env, std.sys.Fs, blood_swift_kit.Bridge }")
+    assert src.contains("pub fn ext_spawn_action_async(tag: str, cmd: str, args: Vec<str>, action_id: str, ext_id: str, config_json: str, config_path: str, state_dir: str, timeout_ms: u64) -> bool needs { std.sys.Env, std.sys.Fs, blood_swift_kit.Bridge }")
+    assert src.contains("pub fn ext_take_async_result(tag: str) -> str needs { blood_swift_kit.Bridge }")
+    assert src.contains("pub fn ext_open_app_async(app_name: str) -> bool needs { std.sys.Env, std.sys.Fs, blood_swift_kit.Bridge }")
+    assert src.contains("\"BLOODSTATS_ASYNC=1\",")
+    assert src.contains("rad_spawn_async_env(tag, eff_cmd, args, envs, eff_t)")
+    assert src.contains("rad_spawn_async_env(tag, eff_cmd, eff_args, envs, eff_t)")
+    assert src.contains("rad_spawn_async_env(\"ext:open:$${target}\", \"/usr/bin/open\", [\"-a\", target.clone()], [], 5000u64)")
+    // Event dispatch packs exit_code|tag cleanly to on_form_event
+    assert src.contains("\"async_exec_done\" => on_form_event(mut app, \"async_exec_done\", \"$${e.number}|$${e.value}\"),")
+
+    // Unconditional async_exec_done dispatch even without TProcessRunner or TExtensionHost
+    let plain = visual_blood_core.Project {
+        name: "PlainApp",
+        main_form: "frmPlain",
+        active_form: "frmPlain",
+        forms: [visual_blood_core.Form { id: "frmPlain", title: "Plain" }],
+    }
+    let plain_src = emit_project_main("plain_app_unit", plain, "dark")
+    assert plain_src.contains("\"async_exec_done\" => on_form_event(mut app, \"async_exec_done\", \"$${e.number}|$${e.value}\"),")
+    assert !plain_src.contains("pub fn rad_spawn_async_env(")
 }

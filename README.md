@@ -6,7 +6,7 @@
 
 **Agent-first, 100% pure Blood native macOS visual RAD IDE and application builder** — **164 built-in components** across **16 categories**, zero Swift/Objective-C in `apps/` or `pkg/`, zero Homebrew runtime dependencies, and realtime AI parity over MCP.
 
-Built with **[Blood `0.0.28`](https://github.com/anomalyco/blood)** · Powered by **[`blood-swift-kit` `v0.16.1`](https://github.com/dnvriend/blood-swift-kit)** · **[`blood-aws 2.0.0`](https://github.com/guizmaii-opensource/blood-aws)**
+Built with **[Blood `0.0.28`](https://github.com/anomalyco/blood)** · Powered by **[`blood-swift-kit` `v0.17.0`](https://github.com/dnvriend/blood-swift-kit)** · **[`blood-aws 2.0.0`](https://github.com/guizmaii-opensource/blood-aws)**
 
 ---
 
@@ -61,7 +61,7 @@ Visual Blood ships **78 native macOS visual controls** ([`pkg/core/src/palette.b
 | **AWS SDK v2.0.0 & CloudLens** | **14** | `TAwsService`, `TAwsS3`, `TAwsDynamoDB`, `TAwsSqs`, `TAwsSns`, `TAwsLambda` (strict runtime + Extensions + OTel), `TAwsEventBridge`, `TAwsBedrock`, `TAwsIamSts`, `TAwsCloudFront` (signed URLs & cookies), `TAwsElastiCache` (IAM tokens), `TCloudLensAwsScraper` (`cloudlens-collector-aws`), `TCloudLensEngine` (`cloudlens-engine`), `TAwsSsoAuth` (IAM Identity Center SSO auto-login) |
 | **Business & Documents** | **11** | `TPdfDocument`, `TOfficeDocument` (DOCX/XLSX/PPTX), `TTemplateEngine`, `TScriptSandbox` (`caps: []`), `TRssFeed`, `TCsvStore`, `TXmlParser` (`camt.053`), `TDecimal`, `TFileWatcher`, `TArchive`, `TPrinter` (CUPS) |
 | **EnterpriseAI** | **9** | `TJobQueue`, `TWorkflowGraph`, `TAgentRunner` (approval gates), `TSmtpMailer` (port 465 implicit TLS + outbox), `TLlmClient`, `TMailer`, `TVoiceRecorder`, `TScheduler`, `TSwarmBus` |
-| **Auth, Observability & macOS** | **14** | `TUserStore`, `TAuthMiddleware`, `TAuthProvider`, `TLogger` (JSONL), `TOtelExporter`, `TSecretScanner` (zero-echo sniffer), `TKubeArgoClient` (read-only kubectl/ArgoCD/cert-manager), `TMainMenu`, `TStatusBarIcon` (single, multi-slot & composite `widget_layers` `NSStatusItem` Retina widgets incl. `tachometer`/`network_arrows` + `NSPopover` + `LSUIElement`), `TAlertNotifier` (macOS Notification Center + named system alarm sounds + floating P1 popups), `TMacTelemetry` (deep Apple Silicon IOHID/IOReport/NVMe SMART/CoreWLAN/Bluetooth/`proc_pid_rusage` telemetry FFI + opt-in public IP + `SMAppService` Launch at Login), `TExtensionHost` (`bloodstats.extension.v1` local extension host I/O), `TTimer`, `TProcessRunner` |
+| **Auth, Observability & macOS** | **14** | `TUserStore`, `TAuthMiddleware`, `TAuthProvider`, `TLogger` (JSONL), `TOtelExporter`, `TSecretScanner` (zero-echo sniffer), `TKubeArgoClient` (read-only kubectl/ArgoCD/cert-manager), `TMainMenu`, `TStatusBarIcon` (single, multi-slot & composite `widget_layers` `NSStatusItem` pre-rasterized Retina widgets incl. `tachometer`/`network_arrows` + lazy `NSPopover` + `LSUIElement`), `TAlertNotifier` (macOS Notification Center + named system alarm sounds + floating P1 popups), `TMacTelemetry` (background zero-stall Apple Silicon IOHID/IOReport/NVMe SMART/CoreWLAN/Bluetooth/`proc_pid_rusage` telemetry FFI + opt-in public IP + `SMAppService` Launch at Login), `TExtensionHost` (async-first `bloodstats.extension.v1` non-blocking local extension host I/O), `TTimer`, `TProcessRunner` (async-first non-blocking `rad_spawn_async` + `async_exec_done`) |
 
 > **Standalone Reusable Packages:** Both the 4 Audacity DAW packages (`visual_blood_audio_store`, `visual_blood_audio_dsp`, `visual_blood_audio_io`, `visual_blood_daw_ui`) and the pure-Blood 3D/Timeline packages (`visual_blood_timeline_ui`, `visual_blood_scene3d`) have zero circular dependencies and can be imported individually into any external Blood `0.0.28` project — see **[`docs/components.md`](docs/components.md)**, **[`projects/audacity-studio/README.md`](projects/audacity-studio/README.md)**, and **[`projects/scene3d-studio/README.md`](projects/scene3d-studio/README.md)**.
 
@@ -106,7 +106,7 @@ More details in **[`docs/examples.md`](docs/examples.md)**.
 
 ```sh
 make build        # compile release CLI, drivers staticlib, and native macOS GUI
-make test         # run all 113 Blood unit, core, CLI, and headless GUI tests
+make test         # run all 114 Blood unit, core, CLI, and headless GUI tests
 make dist         # sign and package dist/visual-blood and dist/VisualBlood.app
 make run-gui      # launch native macOS VisualBlood.app
 make media-stills # regenerate canonical Bloodshot hero, architecture, workspace, palette & OG PNGs
