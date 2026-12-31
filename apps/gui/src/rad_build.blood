@@ -132,6 +132,7 @@ pub fn control_props_for_kind(kind: str) -> Vec<str> {
         | "TUndoHistoryPanel" | "TAudacityWorkbench" => ["caption", "visible"],
         "TChart" => ["caption", "style", "points", "visible"],
         "TPieChart" => ["caption", "style", "center_label", "points", "visible"],
+        "TLogViewer" => ["caption", "text", "filter", "auto_scroll", "visible"],
         "TViewport3D" => ["caption", "viewport_id", "camera_mode", "model_path", "wireframe", "show_gizmos", "show_grid", "fov_deg", "time_sec", "selected_pick_id", "visible"],
         "TMetalSurface" | "TBgpuViewport" => ["caption", "surface_id", "tick_fps", "visible"],
         "TAssetBrowser3D" => ["caption", "root_dir", "filter_kind", "show_presets", "selected_asset", "visible"],
@@ -191,6 +192,7 @@ fn control_struct_type(kind: str) -> str {
         | "TUndoHistoryPanel" | "TAudacityWorkbench" => "TDawControl",
         "TChart" => "TChart",
         "TPieChart" => "TPieChart",
+        "TLogViewer" => "TLogViewer",
         "TViewport3D" => "TViewport3D",
         "TMetalSurface" | "TBgpuViewport" => "TMetalSurface",
         "TAssetBrowser3D" => "TAssetBrowser3D",
@@ -395,6 +397,10 @@ fn emit_control_expr_with_children(project: visual_blood_core.Project, form: vis
         "TSplitView" => "blood_swift_kit.hsplit(${children_expr})",
         "TChart" => "blood_swift_kit.chart(form.${fid}.caption.clone(), form.${fid}.style.clone(), form.${fid}.points.clone())",
         "TPieChart" => "blood_swift_kit.Node { kind: \"chart\", label: form.${fid}.caption.clone(), style: form.${fid}.style.clone(), value: form.${fid}.center_label.clone(), rows: form.${fid}.points.clone() }",
+        "TLogViewer" => {
+            let lh = if c.h > 80 { c.h } else { 260 }
+            "blood_swift_kit.with_frame(blood_swift_kit.log_viewer(form.${fid}.text.clone(), form.${fid}.filter.clone(), form.${fid}.auto_scroll), 0.0, ${lh}.0)"
+        },
         "TViewport3D" => "blood_swift_kit.metal_viewport(form.${fid}.viewport_id.clone(), \"${ev}\")",
         "TMetalSurface" | "TBgpuViewport" => "blood_swift_kit.metal_surface(form.${fid}.surface_id.clone(), \"${ev}\")",
         "TAssetBrowser3D" => "rad_asset_browser3d_node(form.${fid}, \"${ev}\")",
@@ -486,6 +492,7 @@ fn emit_control_init(f: visual_blood_core.Form, c: visual_blood_core.Component) 
             let pts_lit = emit_chart_points_literal(c.text)
             "TPieChart { caption: \"${lbl}\", style: \"donut\", center_label: \"total\", points: ${pts_lit}, visible: true }"
         },
+        "TLogViewer" => "TLogViewer { caption: \"${lbl}\", text: \"${txt}\", filter: \"\", auto_scroll: false, visible: true }",
         "TViewport3D" => {
             let vid = if txt.is_empty() { "main" } else { txt }
             "TViewport3D { caption: \"${lbl}\", viewport_id: \"${vid}\", camera_mode: \"free\", model_path: \"\", wireframe: false, show_gizmos: true, show_grid: true, fov_deg: 42.0, time_sec: 0.0, selected_pick_id: 0u32, visible: true }"
@@ -1409,6 +1416,7 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
     out = "${out}pub struct TChatView { pub caption: str, pub system_prompt: str = \"\", pub placeholder: str = \"Ask anything... (Press Enter to send)\", pub draft: str = \"\", pub binding: str = \"\", pub profiles: Vec<str> = [], pub profile: str = \"\", pub selected_profile_index: i64 = 0, pub models: Vec<str> = [], pub model: str = \"\", pub selected_model_index: i64 = 0, pub show_system: bool = true, pub enter_to_submit: bool = true, pub auto_scroll: bool = true, pub messages: Vec<ChatMessage> = [], pub streaming: bool = false, pub token_count: i64 = 0, pub visible: bool = true }\n"
     out = "${out}pub struct TChart { pub caption: str, pub style: str = \"bar\", pub points: Vec<Vec<str>>, pub visible: bool = true }\n"
     out = "${out}pub struct TPieChart { pub caption: str, pub style: str = \"donut\", pub center_label: str = \"total\", pub points: Vec<Vec<str>>, pub visible: bool = true }\n"
+    out = "${out}pub struct TLogViewer { pub caption: str, pub text: str, pub filter: str = \"\", pub auto_scroll: bool = false, pub visible: bool = true }\n"
     if has_status_bar {
         out = "${out}pub struct TStatusBarIcon { pub symbol: str = \"\", pub title: str = \"\", pub tooltip: str = \"\", pub pie_slices: Vec<blood_swift_kit.PieSlice> = [], pub pie_donut: bool = false, pub popover_mode: bool = true, pub popover_w: f64 = 380.0, pub popover_h: f64 = 520.0, pub menu_bar_only: bool = true, pub enabled: bool = true }\n"
     }
@@ -1817,7 +1825,7 @@ pub fn ensure_staged_pkg_ready(blood_bin: str, root: str) -> (bool, str) needs {
     let lock_path = "${root}/package.lock"
     let lock_body = try { std.sys.Fs.read_text(lock_path)? } catch { _ => "" }
     let blood_deps_ok = !lock_body.contains("anomalyco/blood.git") || lock_body.contains("refs/tags/v0.0.28")
-    if !lock_body.is_empty() && lock_body.contains("v0.11.1") && blood_deps_ok {
+    if !lock_body.is_empty() && lock_body.contains("v0.12.0") && blood_deps_ok {
         let (fetch_ok, _) = run_step(blood_bin, ["pkg", "fetch"], root)
         if fetch_ok {
             return (true, "")
@@ -1965,7 +1973,7 @@ pub fn build_project_bundle(s: IdeState, debug_mode: bool, force_release: bool, 
     }
     let eff_caps = visual_blood_core.emit_package_blood_caps(s.project, base_caps)
     let extra_deps = "${visual_blood_core.emit_package_blood_deps(s.project)}${emit_audio_ui_pkg_dep(s.project)}${emit_daw_pkg_deps(s.project)}${emit_timeline_scene3d_pkg_deps(s.project)}"
-    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"${short_ver}\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    deps: [\n${core_dep}${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.11.1\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"${short_ver}\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    deps: [\n${core_dep}${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.12.0\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
 
     let icon_file = ""
     if !opts.icon_path.trim().is_empty() && file_exists(opts.icon_path.trim()) {

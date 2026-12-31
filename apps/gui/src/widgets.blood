@@ -32,6 +32,7 @@ pub fn kind_symbol(kind: str) -> str {
         "TDataGrid" => "tablecells",
         "TChart" => "chart.xyaxis.line",
         "TPieChart" => "chart.pie.fill",
+        "TLogViewer" => "text.alignleft",
         "TMarkdown" => "doc.richtext",
         "TToast" => "bell.badge",
         "TMenuButton" => "ellipsis.circle",

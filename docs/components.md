@@ -1,19 +1,19 @@
-# Visual Blood — Complete Component Palette (155 Components)
+# Visual Blood — Complete Component Palette (156 Components)
 
-Visual Blood ships **155 built-in components** across **16 categories**: **76 native macOS visual controls** (declared in [`pkg/core/src/palette.blood`](../pkg/core/src/palette.blood)) and **79 non-visual capability components** (declared in [`pkg/core/src/registry.blood`](../pkg/core/src/registry.blood)).
+Visual Blood ships **156 built-in components** across **16 categories**: **77 native macOS visual controls** (declared in [`pkg/core/src/palette.blood`](../pkg/core/src/palette.blood)) and **79 non-visual capability components** (declared in [`pkg/core/src/registry.blood`](../pkg/core/src/registry.blood)).
 
 All non-visual components use **zero-overhead opt-in codegen**: dependencies, capability ceilings (`caps: [...]`), and runtime helpers are emitted **only** for components placed on a form in the active project.
 
 ---
 
-## Visual Controls (76 Controls)
+## Visual Controls (77 Controls)
 
 | Category | Count | Components |
 |---|---:|---|
 | **Standard** | 11 | `TLabel`, `TButton`, `TDestructiveButton`, `TTextField`, `TSecureField`, `TFilterBar`, `TSwitch`, `TBadge`, `TCheckBox`, `TMemo`, `TMarkdown` |
 | **Choices** | 7 | `TComboBox`, `TPopUpButton`, `TListBox`, `TOutlineList`, `TRadioGroup`, `TSegmentedControl`, `TMenuButton` |
 | **Values** | 5 | `TSlider`, `TStepper`, `TDatePicker`, `TTimePicker`, `TColorPicker` |
-| **Display** | 9 | `TProgressBar`, `TGauge`, `TSpinner`, `TSeparator`, `TSymbol`, `TChart`, `TPieChart` (Swift Charts pie/donut with color-coded legend), `TImage`, `TEmptyState` |
+| **Display** | 10 | `TProgressBar`, `TGauge`, `TSpinner`, `TSeparator`, `TSymbol`, `TChart`, `TPieChart` (Swift Charts pie/donut with color-coded legend), `TLogViewer` (`NSTextView` monospace severity-highlighted log & error viewer with `⌘F` find), `TImage`, `TEmptyState` |
 | **Layout** | 8 | `TTabControl`, `TCard`, `TVStack`, `THStack`, `TSplitView`, `TDisclosureGroup`, `TDropZone`, `TFrame` (recursive reusable visual composite component) |
 | **Data** | 1 | `TDataGrid` (sortable, selectable table with live `TDataSource` / service binding) |
 | **Business** | 1 | `TFormBuilder` (structured printable business form -> text, PDF, or `TPrinter`) |
