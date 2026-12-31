@@ -1880,7 +1880,7 @@ pub fn ensure_staged_pkg_ready(blood_bin: str, root: str) -> (bool, str) needs {
     let lock_path = "${root}/package.lock"
     let lock_body = try { std.sys.Fs.read_text(lock_path)? } catch { _ => "" }
     let blood_deps_ok = !lock_body.contains("anomalyco/blood.git") || lock_body.contains("refs/tags/v0.0.28")
-    if !lock_body.is_empty() && lock_body.contains("v0.16.0") && blood_deps_ok {
+    if !lock_body.is_empty() && lock_body.contains("v0.16.1") && blood_deps_ok {
         let (fetch_ok, _) = run_step(blood_bin, ["pkg", "fetch"], root)
         if fetch_ok {
             return (true, "")
@@ -2028,7 +2028,7 @@ pub fn build_project_bundle(s: IdeState, debug_mode: bool, force_release: bool, 
     }
     let eff_caps = visual_blood_core.emit_package_blood_caps(s.project, base_caps)
     let extra_deps = "${visual_blood_core.emit_package_blood_deps(s.project)}${emit_audio_ui_pkg_dep(s.project)}${emit_daw_pkg_deps(s.project)}${emit_timeline_scene3d_pkg_deps(s.project)}"
-    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"${short_ver}\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    deps: [\n${core_dep}${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.16.0\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"${short_ver}\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    deps: [\n${core_dep}${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.16.1\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
 
     let icon_file = ""
     if !opts.icon_path.trim().is_empty() && file_exists(opts.icon_path.trim()) {

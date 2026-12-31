@@ -6,7 +6,7 @@
 
 **Agent-first, 100% pure Blood native macOS visual RAD IDE and application builder** — **164 built-in components** across **16 categories**, zero Swift/Objective-C in `apps/` or `pkg/`, zero Homebrew runtime dependencies, and realtime AI parity over MCP.
 
-Built with **[Blood `0.0.28`](https://github.com/anomalyco/blood)** · Powered by **[`blood-swift-kit` `v0.16.0`](https://github.com/dnvriend/blood-swift-kit)** · **[`blood-aws 2.0.0`](https://github.com/guizmaii-opensource/blood-aws)**
+Built with **[Blood `0.0.28`](https://github.com/anomalyco/blood)** · Powered by **[`blood-swift-kit` `v0.16.1`](https://github.com/dnvriend/blood-swift-kit)** · **[`blood-aws 2.0.0`](https://github.com/guizmaii-opensource/blood-aws)**
 
 ---
 
