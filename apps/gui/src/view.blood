@@ -82,7 +82,10 @@ fn render_component_node(c: visual_blood_core.Component, action_prefix: str) -> 
         "TToast" => blood_swift_kit.toast(c.label, if c.text.is_empty() { "checkmark.circle.fill" } else { c.text }, "ok"),
         "TChart" => blood_swift_kit.chart(c.label, "bar", parse_chart_points(c.text)),
         "TPieChart" => blood_swift_kit.pie_chart(c.label, "donut", parse_chart_points(c.text)),
-        "TLogViewer" => blood_swift_kit.with_frame(blood_swift_kit.log_viewer(c.text, "", false), 0.0, 180.0),
+        "TLogViewer" => {
+            let lh = if c.h > 80 { c.h.to_f64() } else { 180.0 }
+            blood_swift_kit.with_frame(blood_swift_kit.log_viewer(c.text, "", false), 0.0, lh)
+        },
         "TMenuButton" => {
             let mitems: Vec<blood_swift_kit.MenuItem> = []
             for label in split_pipe(c.text) {
@@ -105,15 +108,15 @@ fn render_component_node(c: visual_blood_core.Component, action_prefix: str) -> 
             let sel = if tabs.is_empty() { "" } else { tabs[0].clone() }
             blood_swift_kit.tab_strip(tabs, [], sel, "top", act)
         },
-        "TVStack" => blood_swift_kit.card(c.label, "Vertical Stack Container", []),
-        "THStack" => blood_swift_kit.card(c.label, "Horizontal Stack Container", []),
-        "TSplitView" => blood_swift_kit.card(c.label, "Split View Container", []),
+        "TVStack" => blood_swift_kit.card(c.label, "", []),
+        "THStack" => blood_swift_kit.card(c.label, "", []),
+        "TSplitView" => blood_swift_kit.card(c.label, "", []),
         "TDisclosureGroup" => blood_swift_kit.disclosure_group(c.label, is_truthy(c.text), []),
         "TEmptyState" => blood_swift_kit.empty_state(c.label, "checkmark.seal", c.text),
         "TDataGrid" => {
             let cols = split_pipe(if c.text.is_empty() { c.label } else { c.text })
             let sample_rows: Vec<Vec<str>> = [
-                ["blood-swift-kit", "v0.6.0 @_cdecl", "0.2 ms", "Healthy"],
+                ["blood-swift-kit", "v0.13.1 @_cdecl", "0.2 ms", "Healthy"],
                 ["visual-blood", "Pure Blood RAD", "0.4 ms", "Healthy"],
                 ["bsqlite", "SQLite WAL", "0.8 ms", "Healthy"],
             ]

@@ -10,11 +10,25 @@ Built with **[Blood `0.0.28`](https://github.com/anomalyco/blood)** · Powered b
 
 ---
 
-## Live IDE Screenshot
+## Live IDE Screenshots — Example App: [`PlasmaUI`](https://github.com/dnvriend/plasma-ui)
+
+Real Retina captures of **Visual Blood** (Blood `0.0.28`) designing and coding **[`dnvriend/plasma-ui`](https://github.com/dnvriend/plasma-ui)** — a 3-form native macOS top-right menu bar companion app (`LSUIElement`) built 100% in pure Blood with `TStatusBarIcon`, `TPieChart`, `TLogViewer`, `TSettingsGroup`, `TTimer`, and `TProcessRunner`.
+
+### Main Form Designer (`plasma_form` — Popover, Gauges, Donut Chart & Non-Visual Tray)
 
 <div align="center">
-  <img alt="Visual Blood running natively on macOS" src="docs/screenshots/visual-blood-ide.png" width="100%">
+  <img alt="Visual Blood RAD Form Designer editing PlasmaUI main popover form" src="docs/screenshots/visual-blood-ide.png" width="100%">
 </div>
+
+### Multi-Form Design & Pure Blood `0.0.28` Code Editor
+
+| Job Log & Error Viewer Form (`job_viewer` + `TLogViewer`) | macOS Settings Config Form (`settings_form` + `TSettingsGroup`) |
+|---|---|
+| ![Visual Blood designing PlasmaUI Job Log & Error Viewer](docs/screenshots/visual-blood-plasma-viewer.png) | ![Visual Blood designing PlasmaUI macOS Config panel](docs/screenshots/visual-blood-plasma-settings.png) |
+
+| Blood `0.0.28` Code Editor (`✓ 0 errors`, LLDB Gutter) | Compiled Native macOS App (`PlasmaUI.app` Running Live) |
+|---|---|
+| ![Visual Blood Blood 0.0.28 code editor on PlasmaUI](docs/screenshots/visual-blood-plasma-code.png) | ![Compiled native macOS PlasmaUI.app running from Visual Blood](docs/screenshots/visual-blood-plasma-runtime.png) |
 
 ---
 
