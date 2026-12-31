@@ -205,7 +205,7 @@ test "ComponentPackage registry covers Phase 1 & 2 with zero-overhead opt-in dep
     assert palette_find("TGrpcClient").is_non_visual
 }
 
-test "Phase 3 palette components & blood-aws 1.5.0 registry coverage" {
+test "Phase 3 palette components & blood-aws 2.0.0 registry coverage" {
     let phase3_kinds = [
         ("TJobQueue", "EnterpriseAI"),
         ("TWorkflowGraph", "EnterpriseAI"),
@@ -227,6 +227,11 @@ test "Phase 3 palette components & blood-aws 1.5.0 registry coverage" {
         ("TRssFeed", "Business"),
         ("TAwsCloudFront", "AWS"),
         ("TAwsElastiCache", "AWS"),
+        ("TCloudLensAwsScraper", "AWS"),
+        ("TCloudLensEngine", "AWS"),
+        ("TAwsSsoAuth", "AWS"),
+        ("TAlertNotifier", "macOS"),
+        ("TKubeArgoClient", "Observability"),
         ("TSecretScanner", "Observability"),
     ]
     for (kind, cat) in phase3_kinds {
@@ -249,7 +254,11 @@ test "Phase 3 palette components & blood-aws 1.5.0 registry coverage" {
         .None => assert false,
     }
     match registry_find("TAwsLambda") {
-        .Some(pkg) => assert pkg.description.contains("1.5.0"),
+        .Some(pkg) => assert pkg.description.contains("2.0.0"),
+        .None => assert false,
+    }
+    match registry_find("TAwsS3") {
+        .Some(pkg) => assert pkg.dep_source.contains("v2.0.0"),
         .None => assert false,
     }
 }

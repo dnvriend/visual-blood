@@ -4,9 +4,9 @@
 
 # Visual Blood
 
-**Agent-first, 100% pure Blood native macOS visual RAD IDE and application builder** — **157 built-in components** across **16 categories**, zero Swift/Objective-C in `apps/` or `pkg/`, zero Homebrew runtime dependencies, and realtime AI parity over MCP.
+**Agent-first, 100% pure Blood native macOS visual RAD IDE and application builder** — **162 built-in components** across **16 categories**, zero Swift/Objective-C in `apps/` or `pkg/`, zero Homebrew runtime dependencies, and realtime AI parity over MCP.
 
-Built with **[Blood `0.0.28`](https://github.com/anomalyco/blood)** · Powered by **[`blood-swift-kit` `v0.13.1`](https://github.com/dnvriend/blood-swift-kit)** · **[`blood-aws 1.5.0`](https://github.com/guizmaii-opensource/blood-aws)**
+Built with **[Blood `0.0.28`](https://github.com/anomalyco/blood)** · Powered by **[`blood-swift-kit` `v0.14.0`](https://github.com/dnvriend/blood-swift-kit)** · **[`blood-aws 2.0.0`](https://github.com/guizmaii-opensource/blood-aws)**
 
 ---
 
@@ -32,23 +32,23 @@ Real Retina captures of **Visual Blood** (Blood `0.0.28`) designing and coding *
 
 ---
 
-## Architecture, Workspace & 157-Component Palette
+## Architecture, Workspace & 162-Component Palette
 
 | Architecture | Visual RAD Workspace |
 |---|---|
 | ![Visual Blood Architecture](docs/media/architecture.png) | ![Visual Blood IDE Workspace](docs/media/feature-ide.png) |
 
 <div align="center">
-  <img alt="Visual Blood 157-Component Palette" src="docs/media/feature-palette.png" width="100%">
+  <img alt="Visual Blood 162-Component Palette" src="docs/media/feature-palette.png" width="100%">
 </div>
 
 > **Canonical Media & GitHub Social Preview:** [`docs/media/og-social.png`](docs/media/og-social.png) (`1280×640`) — regenerated with `make media-stills` from [`media/bloodshot/main.blood`](media/bloodshot/main.blood) using [Bloodshot](https://github.com/anomalyco/bloodshot).
 
 ---
 
-## Component Palette at a Glance (157 Components)
+## Component Palette at a Glance (162 Components)
 
-Visual Blood ships **78 native macOS visual controls** ([`pkg/core/src/palette.blood`](pkg/core/src/palette.blood)) and **79 non-visual capability components** ([`pkg/core/src/registry.blood`](pkg/core/src/registry.blood)) with **zero-overhead opt-in codegen** — dependencies, Blood capability ceilings (`caps: [...]`), and runtime helpers are emitted only for components actually placed on a form.
+Visual Blood ships **78 native macOS visual controls** ([`pkg/core/src/palette.blood`](pkg/core/src/palette.blood)) and **84 non-visual capability components** ([`pkg/core/src/registry.blood`](pkg/core/src/registry.blood)) with **zero-overhead opt-in codegen** — dependencies, Blood capability ceilings (`caps: [...]`), and runtime helpers are emitted only for components actually placed on a form.
 
 | Category | Count | Highlights |
 |---|---:|---|
@@ -58,10 +58,10 @@ Visual Blood ships **78 native macOS visual controls** ([`pkg/core/src/palette.b
 | **Audio & DAW Engines (Non-Visual)** | **5** | `TAudioProject` (`visual_blood_audio_store` SQLite `.vba` NLE + mipmaps + CoW undo), `TAudioDspRack` (`visual_blood_audio_dsp` `caps: []` FFT/STFT + 27 effects), `TAudioIoEngine` & `TAudioRecorder` (`visual_blood_audio_io` CoreAudio + WAV/FLAC/AIFF/CAF/M4A/MP3), `TAudioEngine` (Takt synth/sequencer) |
 | **Data & OLAP** | **18** | `TSqliteConnection`, `TPostgresConnection`, `TMysqlConnection`, `TMongoConnection`, `TRedisConnection`, `TKvStore`, `TParquetStore`, `TBloodDB`, `TDataFrame`, `TVectorIndex`, `TSearchEngine`, `TClickHouseConnection`, `TOlapEngine`, `TGeoSpatial`, `TQuery`, `TDataSource`, `TRestConnection`, `TRestQuery` |
 | **Web / MCP & Realtime** | **12** | `TMcpServer`, `THttpServer`, `TRestEndpoint`, `TRestClient`, `TGrpcClient`, `TWebScraper`, `TBrowserBot`, `TNatsBroker`, `TMqttClient`, `TRabbitMqClient`, `TGraphQlServer`, `TSignalRHub` |
-| **AWS SDK v1.5.0** | **11** | `TAwsService`, `TAwsS3`, `TAwsDynamoDB`, `TAwsSqs`, `TAwsSns`, `TAwsLambda` (Extensions + typed events + `baws add otel`), `TAwsEventBridge`, `TAwsBedrock`, `TAwsIamSts`, `TAwsCloudFront` (signed URLs & cookies), `TAwsElastiCache` (ElastiCache & MemoryDB IAM tokens) |
+| **AWS SDK v2.0.0 & CloudLens** | **14** | `TAwsService`, `TAwsS3`, `TAwsDynamoDB`, `TAwsSqs`, `TAwsSns`, `TAwsLambda` (strict runtime + Extensions + OTel), `TAwsEventBridge`, `TAwsBedrock`, `TAwsIamSts`, `TAwsCloudFront` (signed URLs & cookies), `TAwsElastiCache` (IAM tokens), `TCloudLensAwsScraper` (`cloudlens-collector-aws`), `TCloudLensEngine` (`cloudlens-engine`), `TAwsSsoAuth` (IAM Identity Center SSO auto-login) |
 | **Business & Documents** | **11** | `TPdfDocument`, `TOfficeDocument` (DOCX/XLSX/PPTX), `TTemplateEngine`, `TScriptSandbox` (`caps: []`), `TRssFeed`, `TCsvStore`, `TXmlParser` (`camt.053`), `TDecimal`, `TFileWatcher`, `TArchive`, `TPrinter` (CUPS) |
 | **EnterpriseAI** | **9** | `TJobQueue`, `TWorkflowGraph`, `TAgentRunner` (approval gates), `TSmtpMailer` (port 465 implicit TLS + outbox), `TLlmClient`, `TMailer`, `TVoiceRecorder`, `TScheduler`, `TSwarmBus` |
-| **Auth, Observability & macOS** | **10** | `TUserStore`, `TAuthMiddleware`, `TAuthProvider`, `TLogger` (JSONL), `TOtelExporter`, `TSecretScanner` (zero-echo sniffer), `TMainMenu`, `TStatusBarIcon` (`NSStatusItem` Retina pie + `NSPopover` + `LSUIElement`), `TTimer`, `TProcessRunner` |
+| **Auth, Observability & macOS** | **12** | `TUserStore`, `TAuthMiddleware`, `TAuthProvider`, `TLogger` (JSONL), `TOtelExporter`, `TSecretScanner` (zero-echo sniffer), `TKubeArgoClient` (read-only kubectl/ArgoCD/cert-manager), `TMainMenu`, `TStatusBarIcon` (`NSStatusItem` Retina pie + `NSPopover` + `LSUIElement`), `TAlertNotifier` (macOS Notification Center + named system alarm sounds + floating P1 popups), `TTimer`, `TProcessRunner` |
 
 > **Standalone Reusable Packages:** Both the 4 Audacity DAW packages (`visual_blood_audio_store`, `visual_blood_audio_dsp`, `visual_blood_audio_io`, `visual_blood_daw_ui`) and the pure-Blood 3D/Timeline packages (`visual_blood_timeline_ui`, `visual_blood_scene3d`) have zero circular dependencies and can be imported individually into any external Blood `0.0.28` project — see **[`docs/components.md`](docs/components.md)**, **[`projects/audacity-studio/README.md`](projects/audacity-studio/README.md)**, and **[`projects/scene3d-studio/README.md`](projects/scene3d-studio/README.md)**.
 
@@ -81,7 +81,7 @@ Open any `.vbf.json` in Visual Blood via **File → Open Project** or drive it l
 | [`projects/bedrock-chat-studio`](projects/bedrock-chat-studio/app.vbf.json) | Streaming native macOS LLM chatbot studio (`TChatView` + `TAwsBedrock`) |
 | [`projects/enterprise-ai-workflow`](projects/enterprise-ai-workflow/README.md) | `TJobQueue`, `TWorkflowGraph`, `TAgentRunner`, `TNatsBroker`, `TSmtpMailer` (port 465 implicit TLS) |
 | [`projects/analytics-search-hub`](projects/analytics-search-hub/README.md) | `TOlapEngine`, `TClickHouseConnection`, `TSearchEngine`, `TVectorIndex`, `TGeoSpatial` |
-| [`projects/aws-cloud-studio`](projects/aws-cloud-studio/README.md) | `blood-aws 1.5.0` (`TAwsCloudFront`, `TAwsElastiCache`, `TAwsLambda` Extensions + OTel) + `TOfficeDocument`, `TTemplateEngine`, `TScriptSandbox`, `TRssFeed` |
+| [`projects/aws-cloud-studio`](projects/aws-cloud-studio/README.md) | `blood-aws 2.0.0` (`TAwsCloudFront`, `TAwsElastiCache`, `TAwsLambda` strict runtime + Extensions + OTel) + `TOfficeDocument`, `TTemplateEngine`, `TScriptSandbox`, `TRssFeed` |
 | [`projects/aws-s3-explorer`](projects/aws-s3-explorer/app.vbf.json) | Multi-form pure-Blood S3 browser with profile switcher, folder navigation & inline viewer modal |
 | [`projects/jsonplaceholder-explorer`](projects/jsonplaceholder-explorer/app.vbf.json) | 3-level live REST master-detail cascade (`TRestConnection` → `TRestQuery` → `TDataGrid`) |
 | [`projects/rest-auth-server`](projects/rest-auth-server/app.vbf.json) | Full-stack JSON REST API + SQLite `TUserStore` + `TAuthMiddleware` + OpenAPI 3.1 |
@@ -95,7 +95,7 @@ More details in **[`docs/examples.md`](docs/examples.md)**.
 
 ## Documentation
 
-- **[Component Catalog (`docs/components.md`)](docs/components.md)** — all 157 visual & non-visual components + Standalone Package Reusability Guide
+- **[Component Catalog (`docs/components.md`)](docs/components.md)** — all 162 visual & non-visual components + Standalone Package Reusability Guide
 - **[Example Projects (`docs/examples.md`)](docs/examples.md)** — walkthrough of all 12 included `.vbf.json` demos
 - **[Architecture (`docs/architecture.md`)](docs/architecture.md)** — workspace layout, zero-overhead opt-in codegen, and MCP parity
 - **[Vision & Roadmap (`VISION.md`)](VISION.md)** — long-term goals and epics
@@ -151,7 +151,7 @@ Visual Blood stands on the shoulders of an extraordinary open-source Blood commu
 ### AWS Cloud, Web, Messaging & Realtime
 | Project | Author / Org | Palette Component(s) |
 |---|---|---|
-| **[guizmaii-opensource/blood-aws](https://github.com/guizmaii-opensource/blood-aws)** | [@guizmaii-opensource](https://github.com/guizmaii-opensource) | `TAwsService`, `TAwsS3`, `TAwsDynamoDB`, `TAwsSqs`, `TAwsSns`, `TAwsLambda`, `TAwsEventBridge`, `TAwsBedrock`, `TAwsIamSts`, `TAwsCloudFront`, `TAwsElastiCache` (`v1.5.0`) |
+| **[guizmaii-opensource/blood-aws](https://github.com/guizmaii-opensource/blood-aws)** | [@guizmaii-opensource](https://github.com/guizmaii-opensource) | `TAwsService`, `TAwsS3`, `TAwsDynamoDB`, `TAwsSqs`, `TAwsSns`, `TAwsLambda`, `TAwsEventBridge`, `TAwsBedrock`, `TAwsIamSts`, `TAwsCloudFront`, `TAwsElastiCache` (`v2.0.0`) |
 | **[pnocera/nats-blood](https://github.com/pnocera/nats-blood)** | [@pnocera](https://github.com/pnocera) | `TNatsBroker` — Core NATS messaging |
 | **[infinitytmbots/mqtt.blood](https://github.com/infinitytmbots/mqtt.blood)** | [@infinitytmbots](https://github.com/infinitytmbots) | `TMqttClient` — MQTT pub/sub broker client |
 | **[infinitytmbots/amqp.blood](https://github.com/infinitytmbots/amqp.blood)** | [@infinitytmbots](https://github.com/infinitytmbots) | `TRabbitMqClient` — AMQP / RabbitMQ client |

@@ -724,17 +724,21 @@ pub fn project_is_menu_bar_only(project: visual_blood_core.Project) -> bool {
 
 fn emit_process_runner_helpers(has_proc: bool) -> str {
     if !has_proc { return "" }
-    let out = "// --- Local CLI Process Runner Helpers (TProcessRunner) ---\n"
+    let out = "// --- Local CLI Process Runner Helpers (TProcessRunner / CloudLens / AWS SSO / Kube) ---\n"
+    out = "${out}pub fn rad_finder_path(home: str) -> str {\n"
+    out = "${out}    \"$${home}/.local/share/mise/shims:$${home}/.local/bin:$${home}/.blood/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\"\n"
+    out = "${out}}\n\n"
     out = "${out}pub fn rad_find_bin(name: str) -> str needs { std.sys.Env, std.sys.Fs } {\n"
     out = "${out}    if name.starts_with(\"/\") {\n"
     out = "${out}        return name.clone()\n"
     out = "${out}    }\n"
     out = "${out}    let home = match std.sys.Env.var(\"HOME\") {\n"
     out = "${out}        .Some(h) => h,\n"
-    out = "${out}        .None => \"/Users/dennisvriend\",\n"
+    out = "${out}        .None => \"/tmp\",\n"
     out = "${out}    }\n"
     out = "${out}    let candidates: Vec<str> = [\n"
     out = "${out}        \"$${home}/.local/bin/$${name}\",\n"
+    out = "${out}        \"$${home}/.local/share/mise/shims/$${name}\",\n"
     out = "${out}        \"$${home}/.blood/bin/$${name}\",\n"
     out = "${out}        \"/opt/homebrew/bin/$${name}\",\n"
     out = "${out}        \"/usr/local/bin/$${name}\",\n"
@@ -746,12 +750,22 @@ fn emit_process_runner_helpers(has_proc: bool) -> str {
     out = "${out}    }\n"
     out = "${out}    name.clone()\n"
     out = "${out}}\n\n"
-    out = "${out}pub fn rad_exec_cli(program: str, args: Vec<str>, timeout_ms: u64) -> (bool, str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {\n"
+    out = "${out}pub fn rad_exec_cli_env(program: str, args: Vec<str>, env_pairs: Vec<str>, timeout_ms: u64) -> (bool, str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {\n"
+    out = "${out}    let home = match std.sys.Env.var(\"HOME\") {\n"
+    out = "${out}        .Some(h) => h,\n"
+    out = "${out}        .None => \"/tmp\",\n"
+    out = "${out}    }\n"
     out = "${out}    let bin = rad_find_bin(program)\n"
     out = "${out}    let t_ns = if timeout_ms == 0u64 { 10000000000u64 } else { timeout_ms * 1000000u64 }\n"
+    out = "${out}    let env_args: Vec<str> = [\"PATH=$${rad_finder_path(home)}\"]\n"
+    out = "${out}    for kv in env_pairs {\n"
+    out = "${out}        if !kv.trim().is_empty() { env_args.push(kv.clone()) }\n"
+    out = "${out}    }\n"
+    out = "${out}    env_args.push(bin)\n"
+    out = "${out}    for a in args { env_args.push(a.clone()) }\n"
     out = "${out}    let cmd = std.sys.Command {\n"
-    out = "${out}        program: bin,\n"
-    out = "${out}        args: args.clone(),\n"
+    out = "${out}        program: \"/usr/bin/env\",\n"
+    out = "${out}        args: env_args,\n"
     out = "${out}        cwd: \"\",\n"
     out = "${out}        stdout: std.sys.Stream.Capture,\n"
     out = "${out}        stderr: std.sys.Stream.MergeStdout,\n"
@@ -768,6 +782,9 @@ fn emit_process_runner_helpers(has_proc: bool) -> str {
     out = "${out}        err => (false, \"Process error: $${std.text.show(err)}\"),\n"
     out = "${out}    }\n"
     out = "${out}}\n\n"
+    out = "${out}pub fn rad_exec_cli(program: str, args: Vec<str>, timeout_ms: u64) -> (bool, str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {\n"
+    out = "${out}    rad_exec_cli_env(program, args, [], timeout_ms)\n"
+    out = "${out}}\n\n"
     out
 }
 
@@ -782,6 +799,10 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
     let (tm_fname, tm_nvid, tm_raw_id, tm_ms) = project_primary_timer(project)
     let has_timer = !tm_fname.is_empty()
     let has_proc_runner = project_has_nv_kind_rad(project, "TProcessRunner")
+        || project_has_nv_kind_rad(project, "TCloudLensAwsScraper")
+        || project_has_nv_kind_rad(project, "TCloudLensEngine")
+        || project_has_nv_kind_rad(project, "TAwsSsoAuth")
+        || project_has_nv_kind_rad(project, "TKubeArgoClient")
     let is_menu_bar_only = project_is_menu_bar_only(project)
     let app_name = escape_blood_str(if project.name.is_empty() { main_id.clone() } else { project.name.clone() })
     let app_theme = escape_blood_str(appearance)
@@ -1828,7 +1849,7 @@ pub fn ensure_staged_pkg_ready(blood_bin: str, root: str) -> (bool, str) needs {
     let lock_path = "${root}/package.lock"
     let lock_body = try { std.sys.Fs.read_text(lock_path)? } catch { _ => "" }
     let blood_deps_ok = !lock_body.contains("anomalyco/blood.git") || lock_body.contains("refs/tags/v0.0.28")
-    if !lock_body.is_empty() && lock_body.contains("v0.13.1") && blood_deps_ok {
+    if !lock_body.is_empty() && lock_body.contains("v0.14.0") && blood_deps_ok {
         let (fetch_ok, _) = run_step(blood_bin, ["pkg", "fetch"], root)
         if fetch_ok {
             return (true, "")
@@ -1976,7 +1997,7 @@ pub fn build_project_bundle(s: IdeState, debug_mode: bool, force_release: bool, 
     }
     let eff_caps = visual_blood_core.emit_package_blood_caps(s.project, base_caps)
     let extra_deps = "${visual_blood_core.emit_package_blood_deps(s.project)}${emit_audio_ui_pkg_dep(s.project)}${emit_daw_pkg_deps(s.project)}${emit_timeline_scene3d_pkg_deps(s.project)}"
-    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"${short_ver}\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    deps: [\n${core_dep}${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.13.1\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"${short_ver}\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    deps: [\n${core_dep}${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.14.0\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
 
     let icon_file = ""
     if !opts.icon_path.trim().is_empty() && file_exists(opts.icon_path.trim()) {

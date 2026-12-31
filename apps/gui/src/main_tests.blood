@@ -885,7 +885,7 @@ test "TRestConnection + TRestQuery + TDataSource scripted variables and 3-level 
     assert win_json.contains("nv_path")
 }
 
-test "Phase 3 components + blood-aws 1.5.0 + blood-smtp: codegen, bindings, inspector, autocomplete" {
+test "Phase 3 components + blood-aws 2.0.0 + blood-smtp + CloudLens/SSO/Alerts/Kube: codegen, bindings, inspector, autocomplete" {
     let f = visual_blood_core.Form {
         id: "Phase3Form",
         title: "Phase 3 Ecosystem Suite",
@@ -918,6 +918,11 @@ test "Phase 3 components + blood-aws 1.5.0 + blood-smtp: codegen, bindings, insp
             visual_blood_core.NonVisual { id: "rss_1", kind: "TRssFeed", target: "https://hnrss.org/frontpage", transport: "rss" },
             visual_blood_core.NonVisual { id: "cf_1", kind: "TAwsCloudFront", target: "https://d111111abcdef8.cloudfront.net/a.pdf", transport: "signed_url" },
             visual_blood_core.NonVisual { id: "ec_1", kind: "TAwsElastiCache", target: "cluster.cache.amazonaws.com", transport: "elasticache", port: 6379 },
+            visual_blood_core.NonVisual { id: "cl_aws", kind: "TCloudLensAwsScraper", target: "default", query: "region=eu-central-1" },
+            visual_blood_core.NonVisual { id: "cl_eng", kind: "TCloudLensEngine", target: "spec-bundle.json", query: "profile=default" },
+            visual_blood_core.NonVisual { id: "sso_1", kind: "TAwsSsoAuth", target: "default", query: "auto_login=true" },
+            visual_blood_core.NonVisual { id: "alrt_1", kind: "TAlertNotifier", target: "Sosumi", query: "banners=true;popup=true" },
+            visual_blood_core.NonVisual { id: "k8s_1", kind: "TKubeArgoClient", target: "", query: "argocd_ns=argocd" },
             visual_blood_core.NonVisual { id: "scent_1", kind: "TSecretScanner", target: "src/config.env", transport: "strict" },
         ],
     }
@@ -947,6 +952,14 @@ test "Phase 3 components + blood-aws 1.5.0 + blood-smtp: codegen, bindings, insp
     assert gui_src.contains("pub fn aws_lambda_otel_init(")
     assert gui_src.contains("pub fn aws_cloudfront_sign_url(")
     assert gui_src.contains("pub fn aws_elasticache_iam_token(")
+    assert gui_src.contains("pub fn cloudlens_scrape_aws(")
+    assert gui_src.contains("pub fn cloudlens_eval_snapshots(")
+    assert gui_src.contains("pub fn aws_sso_login_profile(")
+    assert gui_src.contains("pub fn alert_notify(")
+    assert gui_src.contains("pub fn alert_popup(")
+    assert gui_src.contains("pub fn argocd_list_apps_json(")
+    assert gui_src.contains("pub fn certmanager_list_certs_json(")
+    assert gui_src.contains("pub fn rad_exec_cli_env(")
     assert gui_src.contains("pub fn refresh_phase3form_jq_1(mut app: App)")
     assert gui_src.contains("pub fn refresh_phase3form_olap_1(mut app: App)")
     assert gui_src.contains("pub fn refresh_phase3form_doc_1(mut app: App)")
@@ -1784,7 +1797,7 @@ test "Audacity DAW components: live IDE previews, zero-overhead opt-in deps, TFr
         assert ws_txt.contains("\"audio_dsp\"")
         assert ws_txt.contains("\"audio_io\"")
         assert !ws_txt.contains("\"audio_ui\"")
-        let pkg_manifest = "Package {\n    name: \"audacity_studio_unit\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"audacity_studio_unit.main\"\n    caps: [.Fs, .Clock, .Random, .Stdio, .Env, .Process, .Scheduler]\n    deps: [\n${emit_daw_pkg_deps(s.project)}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.13.1\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+        let pkg_manifest = "Package {\n    name: \"audacity_studio_unit\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"audacity_studio_unit.main\"\n    caps: [.Fs, .Clock, .Random, .Stdio, .Env, .Process, .Scheduler]\n    deps: [\n${emit_daw_pkg_deps(s.project)}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.14.0\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
         std.sys.write_text("${stage_dir}/package.blood", pkg_manifest)?
     }
 }

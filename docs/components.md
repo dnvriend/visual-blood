@@ -1,6 +1,6 @@
-# Visual Blood — Complete Component Palette (157 Components)
+# Visual Blood — Complete Component Palette (162 Components)
 
-Visual Blood ships **157 built-in components** across **16 categories**: **78 native macOS visual controls** (declared in [`pkg/core/src/palette.blood`](../pkg/core/src/palette.blood)) and **79 non-visual capability components** (declared in [`pkg/core/src/registry.blood`](../pkg/core/src/registry.blood)).
+Visual Blood ships **162 built-in components** across **16 categories**: **78 native macOS visual controls** (declared in [`pkg/core/src/palette.blood`](../pkg/core/src/palette.blood)) and **84 non-visual capability components** (declared in [`pkg/core/src/registry.blood`](../pkg/core/src/registry.blood)).
 
 All non-visual components use **zero-overhead opt-in codegen**: dependencies, capability ceilings (`caps: [...]`), and runtime helpers are emitted **only** for components placed on a form in the active project.
 
@@ -24,7 +24,7 @@ All non-visual components use **zero-overhead opt-in codegen**: dependencies, ca
 
 ---
 
-## Non-Visual Capability Components (79 Components)
+## Non-Visual Capability Components (84 Components)
 
 ### Data (18 Components)
 | Component | Backing Package / Engine | Highlights |
@@ -48,20 +48,23 @@ All non-visual components use **zero-overhead opt-in codegen**: dependencies, ca
 | `TRestConnection` | Core REST | Base REST API connection with headers & auth |
 | `TRestQuery` | Core REST | Parameterized REST query with master-detail cascades |
 
-### AWS — `blood-aws 1.5.0` (11 Components)
+### AWS — `blood-aws 2.0.0` & CloudLens (14 Components)
 | Component | Service | Highlights |
 |---|---|---|
-| `TAwsService` | Universal AWS SDK v1.5.0 | Unified client covering all `blood-aws` services |
-| `TAwsS3` | Amazon S3 | Pure-Blood SigV4 bucket/object browser, upload & download |
+| `TAwsService` | Universal AWS SDK v2.0.0 | Unified client covering all `blood-aws` services |
+| `TAwsS3` | Amazon S3 | Pure-Blood SigV4 bucket/object browser, upload & download (`blood-aws v2.0.0`) |
 | `TAwsDynamoDB` | Amazon DynamoDB | NoSQL scan/put/get bindable to `TDataGrid` |
 | `TAwsSqs` | Amazon SQS | Queue send & receive |
 | `TAwsSns` | Amazon SNS | Pub/sub topic notifications |
-| `TAwsLambda` | AWS Lambda v1.5.0 | Invocation, **Blood Lambda Extensions**, typed events (7+ sources), and **`baws add otel`** |
+| `TAwsLambda` | AWS Lambda v2.0.0 | Strict runtime & invocation, **Blood Lambda Extensions**, typed events (7+ sources), and **`baws add otel`** |
 | `TAwsEventBridge` | EventBridge + Scheduler | Event bus publishing & scheduled rules |
 | `TAwsBedrock` | Amazon Bedrock | Foundation model runtime invocation |
 | `TAwsIamSts` | IAM / STS / EC2 | Caller identity, AssumeRole & inventory |
-| `TAwsCloudFront` | CloudFront v1.5.0 | **Signed URLs**, **signed cookies** & cache invalidations |
-| `TAwsElastiCache` | ElastiCache / MemoryDB v1.5.0 | **IAM auth tokens** for Valkey/Redis TLS clusters |
+| `TAwsCloudFront` | CloudFront v2.0.0 | **Signed URLs**, **signed cookies** & cache invalidations |
+| `TAwsElastiCache` | ElastiCache / MemoryDB v2.0.0 | **IAM auth tokens** for Valkey/Redis TLS clusters |
+| `TCloudLensAwsScraper` | CloudLens AWS Collector | Read-only AWS snapshot collector (`cloudlens-collector-aws` · 60+ resource kinds, ACM certs, AWS Health, EKS, CloudWatch & Cost Explorer) |
+| `TCloudLensEngine` | CloudLens Engine | Deterministic multicloud Well-Architected evaluator (`cloudlens-engine eval` & `query`) |
+| `TAwsSsoAuth` | AWS IAM Identity Center | Zero-secret `~/.aws/config` + `~/.aws/sso/cache` expiry inspector & `aws sso login` trigger |
 
 ### Web / MCP & Messaging / Realtime (12 Components)
 | Component | Backing Package / Engine | Highlights |
@@ -110,11 +113,11 @@ All non-visual components use **zero-overhead opt-in codegen**: dependencies, ca
 | `TScene3DDirector` | `visual_blood_scene3d` (`pkg/scene3d`) + `visual_blood_timeline_ui` + `blood-swift-kit` v0.10.3 | `[.Fs, .Clock]` | Full 3D scene director binding `TViewport3D`, `TTimeline`, `StageObstacleGrid` clipping gate, `scene_brief.v1.json`, and `scene_to_timeline` adapter |
 | `TGlbLoader` | `visual_blood_scene3d` (`pkg/scene3d`) | `[.Fs]` | Lightweight standalone glTF 2.0 / `.glb` mesh & Linear Blend Skinning loader for simple 3D viewers without a timeline |
 
-### EnterpriseAI, Auth, Observability & macOS (19 Components)
+### EnterpriseAI, Auth, Observability & macOS (21 Components)
 - **EnterpriseAI (9)**: `TScheduler` (`pkg/schedule`), `TSwarmBus`, `TMailer` (`blood-mail`), `TSmtpMailer` (`jamesward/blood-smtp`, implicit-TLS port 465 + outbox), `TLlmClient` (`blood-open-responses` + `llama.blood`), `TVoiceRecorder` (`Vein`), `TJobQueue` (`systole`), `TWorkflowGraph` (`bloodgraph`), `TAgentRunner` (`dracula` with human approval gates)
 - **Auth (3)**: `TUserStore`, `TAuthMiddleware`, `TAuthProvider` (`blood-oath` + `blood-authkit`)
-- **Observability (3)**: `TLogger` (Loki-ready JSONL), `TOtelExporter` (`pkg/otel` + `maple-blood`), `TSecretScanner` (`blood-grimoire/scent-of-blood` — zero-exfiltration, zero-echo secret sniffer reporting only `line/kind/col`, bindable to `TDataGrid`)
-- **macOS (4)**: `TMainMenu` (native macOS menu bar items), `TStatusBarIcon` (`NSStatusItem` with dynamic Retina pie icon, live title, right-click menu & click-to-open `NSPopover` + `LSUIElement` menu-bar-only mode), `TTimer` (periodic live-refresh poll timer), `TProcessRunner` (local CLI runner with Finder-safe binary discovery)
+- **Observability (4)**: `TLogger` (Loki-ready JSONL), `TOtelExporter` (`pkg/otel` + `maple-blood`), `TSecretScanner` (`blood-grimoire/scent-of-blood` — zero-exfiltration, zero-echo secret sniffer reporting only `line/kind/col`, bindable to `TDataGrid`), `TKubeArgoClient` (strictly read-only `kubectl get`/`top`, ArgoCD `applications.argoproj.io` & `cert-manager` `certificates.cert-manager.io` health inspector)
+- **macOS (5)**: `TMainMenu` (native macOS menu bar items), `TStatusBarIcon` (`NSStatusItem` with dynamic Retina pie icon, live title, right-click menu & click-to-open `NSPopover` + `LSUIElement` menu-bar-only mode), `TAlertNotifier` (`BloodSwiftKit v0.14.0` Notification Center banners with foreground delegate, named system alarm sounds & floating Prio-1 alert popups), `TTimer` (periodic live-refresh poll timer), `TProcessRunner` (local CLI runner with Finder-safe `mise`/env binary discovery)
 
 ---
 
