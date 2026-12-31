@@ -1,0 +1,358 @@
+/// Generic After Effects-grade timeline data model (`caps: []`, zero 3D/audio dependencies).
+/// Reusable across compositors, NLE video editors, 3D scene directors, animation sequencers, and DAWs.
+namespace visual_blood_timeline_ui
+
+pub const TIMELINE_LABEL_W: f64 = 256.0
+pub const TIMELINE_RULER_H: f64 = 26.0
+pub const TIMELINE_ROW_H: f64 = 26.0
+pub const TIMELINE_VSCROLL_W: f64 = 14.0
+pub const TIMELINE_HSCROLL_H: f64 = 16.0
+pub const TIMELINE_MIN_SPAN_S: f64 = 0.10
+pub const TIMELINE_MIN_KF_GAP_S: f64 = 0.05
+
+@derive(Eq, std.Json)
+pub struct TimelineSpan {
+    pub id: str
+    pub label: str = ""
+    pub t_start: f64 = 0.0
+    pub t_end: f64 = 1.0
+    pub color: str = "#3B82F6"
+    pub draggable: bool = true
+    pub trimmable: bool = true
+}
+
+@derive(Eq, std.Json)
+pub struct TimelineKeyframe {
+    pub id: str
+    pub t: f64 = 0.0
+    pub label: str = ""
+    pub ease: str = "MinJerk"
+    pub color: str = "#38BDF8"
+    pub draggable: bool = true
+}
+
+@derive(Eq, std.Json)
+pub struct TimelineMarker {
+    pub id: str
+    pub t: f64 = 0.0
+    pub label: str = ""
+    pub color: str = "#F59E0B"
+}
+
+@derive(Eq, std.Json)
+pub struct TimelineSubtrack {
+    pub id: str
+    pub label: str
+    /// Track visual kind: `"keyframes"` | `"spans"` | `"markers"`.
+    pub kind: str = "keyframes"
+    pub spans: Vec<TimelineSpan> = []
+    pub keyframes: Vec<TimelineKeyframe> = []
+    pub markers: Vec<TimelineMarker> = []
+}
+
+@derive(Eq, std.Json)
+pub struct TimelineLayer {
+    pub id: str
+    pub label: str
+    pub badge: str = ""
+    pub parent_label: str = ""
+    pub visible: bool = true
+    pub mode_badge: str = ""
+    pub expanded: bool = false
+    pub color: str = "#10B981"
+    pub in_s: f64 = 0.0
+    pub out_s: f64 = 10.0
+    pub spans: Vec<TimelineSpan> = []
+    pub keyframes: Vec<TimelineKeyframe> = []
+    pub subtracks: Vec<TimelineSubtrack> = []
+}
+
+@derive(Eq, std.Json)
+pub struct TimelinePinnedRow {
+    pub id: str
+    pub label: str
+    pub badge: str = ""
+    pub count_label: str = ""
+    pub spans: Vec<TimelineSpan> = []
+    pub markers: Vec<TimelineMarker> = []
+}
+
+@derive(Eq, std.Json)
+pub struct TimelineModel {
+    pub duration_s: f64 = 10.0
+    pub fps: f64 = 30.0
+    pub playhead_s: f64 = 0.0
+    pub work_in_s: f64 = 0.0
+    pub work_out_s: f64 = 10.0
+    pub zoom: f64 = 1.0
+    pub scroll_y: f64 = 0.0
+    pub scroll_t: f64 = 0.0
+    pub selected_row_id: str = ""
+    pub selected_item_id: str = ""
+    pub pinned_rows: Vec<TimelinePinnedRow> = []
+    pub layers: Vec<TimelineLayer> = []
+}
+
+@derive(Eq)
+pub enum TimelineEvent {
+    None,
+    Scrub(f64),
+    SelectRow(str),
+    ToggleExpand(str),
+    ToggleVisible(str),
+    CycleModeBadge(str),
+    MoveKeyframe(str, str, f64),
+    MoveSpan(str, str, f64, f64),
+    TrimSpan(str, str, bool, f64),
+    Scroll(f64, f64),
+    Zoom(f64),
+}
+
+@derive(Copy, Eq)
+pub enum VisibleRow {
+    Layer(u64),
+    Subtrack(u64, u64),
+}
+
+pub fn clamp_f64(v: f64, lo: f64, hi: f64) -> f64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+/// Flatten scrollable layers and their expanded subtracks below the sticky header.
+pub fn flatten_visible_rows(model: TimelineModel) -> Vec<VisibleRow> {
+    let rows: Vec<VisibleRow> = []
+    for li in 0u64..model.layers.len() {
+        rows.push(.Layer(li))
+        if model.layers[li].expanded {
+            for si in 0u64..model.layers[li].subtracks.len() {
+                rows.push(.Subtrack(li, si))
+            }
+        }
+    }
+    rows
+}
+
+pub fn TimelineModel.safe_duration(m: TimelineModel) -> f64 {
+    if m.duration_s > 0.1 { m.duration_s } else { 10.0 }
+}
+
+pub fn TimelineModel.safe_zoom(m: TimelineModel) -> f64 {
+    clamp_f64(m.zoom, 1.0, 20.0)
+}
+
+pub fn TimelineModel.visible_duration(m: TimelineModel) -> f64 {
+    m.safe_duration() / m.safe_zoom()
+}
+
+pub fn TimelineModel.max_scroll_t(m: TimelineModel) -> f64 {
+    let dur = m.safe_duration()
+    let vis = m.visible_duration()
+    if dur > vis { dur - vis } else { 0.0 }
+}
+
+pub fn TimelineModel.clamp_t(m: TimelineModel, t: f64) -> f64 {
+    clamp_f64(t, 0.0, m.safe_duration())
+}
+
+pub fn TimelineModel.clamp_scroll_t(mut m: TimelineModel) {
+    m.scroll_t = clamp_f64(m.scroll_t, 0.0, m.max_scroll_t())
+}
+
+pub fn TimelineModel.sticky_height(m: TimelineModel) -> f64 {
+    TIMELINE_RULER_H + m.pinned_rows.len().to_f64() * TIMELINE_ROW_H
+}
+
+pub fn TimelineModel.viewport_height(m: TimelineModel, height: f64) -> f64 {
+    let vh = height - m.sticky_height() - TIMELINE_HSCROLL_H
+    if vh > TIMELINE_ROW_H { vh } else { TIMELINE_ROW_H }
+}
+
+pub fn TimelineModel.content_height(m: TimelineModel) -> f64 {
+    flatten_visible_rows(m).len().to_f64() * TIMELINE_ROW_H
+}
+
+pub fn TimelineModel.max_scroll_y(m: TimelineModel, height: f64) -> f64 {
+    let ch = m.content_height()
+    let vh = m.viewport_height(height)
+    if ch > vh { ch - vh } else { 0.0 }
+}
+
+pub fn TimelineModel.clamp_scroll_y(mut m: TimelineModel, height: f64) {
+    m.scroll_y = clamp_f64(m.scroll_y, 0.0, m.max_scroll_y(height))
+}
+
+pub fn TimelineModel.set_zoom(mut m: TimelineModel, new_zoom: f64, anchor_t: f64) {
+    let old_vis = m.visible_duration()
+    let rel = if old_vis > 0.001 { (anchor_t - m.scroll_t) / old_vis } else { 0.5 }
+    m.zoom = clamp_f64(new_zoom, 1.0, 20.0)
+    let new_vis = m.visible_duration()
+    m.scroll_t = anchor_t - rel * new_vis
+    m.clamp_scroll_t()
+}
+
+pub fn TimelineModel.find_layer_index(m: TimelineModel, id: str) -> Option<u64> {
+    for i in 0u64..m.layers.len() {
+        if m.layers[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// Build a rich 15s After Effects compositor demo with Position/Scale/Rotation/Opacity
+/// keyframes, effect spans, parented layers, and sticky Markers + Audio pinned rows.
+pub fn TimelineModel.demo_after_effects() -> TimelineModel {
+    TimelineModel {
+        duration_s: 15.0,
+        fps: 30.0,
+        playhead_s: 3.5,
+        work_in_s: 0.0,
+        work_out_s: 15.0,
+        zoom: 1.0,
+        scroll_y: 0.0,
+        scroll_t: 0.0,
+        selected_row_id: "title_hero",
+        selected_item_id: "pos_1",
+        pinned_rows: [
+            TimelinePinnedRow {
+                id: "markers",
+                label: "Markers",
+                badge: "⚑",
+                count_label: "3 cues",
+                markers: [
+                    TimelineMarker { id: "m_intro", t: 0.5, label: "Intro", color: "#F59E0B" },
+                    TimelineMarker { id: "m_logo", t: 5.0, label: "Logo Reveal", color: "#38BDF8" },
+                    TimelineMarker { id: "m_cta", t: 11.5, label: "CTA", color: "#10B981" },
+                ],
+            },
+            TimelinePinnedRow {
+                id: "audio",
+                label: "Audio Bed",
+                badge: "♫",
+                count_label: "2 clips",
+                spans: [
+                    TimelineSpan { id: "aud_bed", label: "Synth Bed — Intro", t_start: 0.0, t_end: 10.5, color: "#0284C7", draggable: true, trimmable: true },
+                    TimelineSpan { id: "aud_sting", label: "Outro Sting", t_start: 10.8, t_end: 14.8, color: "#7C3AED", draggable: true, trimmable: true },
+                ],
+            },
+        ],
+        layers: [
+            TimelineLayer {
+                id: "title_hero",
+                label: "Title_Hero",
+                badge: "T",
+                parent_label: "",
+                visible: true,
+                mode_badge: "Add",
+                expanded: true,
+                color: "#3B82F6",
+                in_s: 0.5,
+                out_s: 14.5,
+                keyframes: [
+                    TimelineKeyframe { id: "hero_k0", t: 0.5, label: "In", ease: "EaseOut", color: "#38BDF8" },
+                    TimelineKeyframe { id: "hero_k1", t: 5.0, label: "Hold", ease: "MinJerk", color: "#38BDF8" },
+                    TimelineKeyframe { id: "hero_k2", t: 13.5, label: "Out", ease: "EaseIn", color: "#38BDF8" },
+                ],
+                subtracks: [
+                    TimelineSubtrack {
+                        id: "title_pos",
+                        label: "Position",
+                        kind: "keyframes",
+                        keyframes: [
+                            TimelineKeyframe { id: "pos_0", t: 0.5, label: "Start", ease: "EaseOut", color: "#38BDF8" },
+                            TimelineKeyframe { id: "pos_1", t: 3.5, label: "Center", ease: "MinJerk", color: "#FACC15" },
+                            TimelineKeyframe { id: "pos_2", t: 9.0, label: "Drift", ease: "Linear", color: "#38BDF8" },
+                            TimelineKeyframe { id: "pos_3", t: 13.5, label: "Exit", ease: "EaseIn", color: "#38BDF8" },
+                        ],
+                    },
+                    TimelineSubtrack {
+                        id: "title_scale",
+                        label: "Scale",
+                        kind: "keyframes",
+                        keyframes: [
+                            TimelineKeyframe { id: "scl_0", t: 0.5, label: "90%", ease: "EaseOut", color: "#A78BFA" },
+                            TimelineKeyframe { id: "scl_1", t: 4.0, label: "100%", ease: "MinJerk", color: "#A78BFA" },
+                        ],
+                    },
+                    TimelineSubtrack {
+                        id: "title_rot",
+                        label: "Rotation",
+                        kind: "keyframes",
+                        keyframes: [
+                            TimelineKeyframe { id: "rot_0", t: 1.0, label: "-4°", ease: "EaseOut", color: "#F472B6" },
+                            TimelineKeyframe { id: "rot_1", t: 5.5, label: "0°", ease: "MinJerk", color: "#F472B6" },
+                        ],
+                    },
+                    TimelineSubtrack {
+                        id: "title_opacity",
+                        label: "Opacity",
+                        kind: "keyframes",
+                        keyframes: [
+                            TimelineKeyframe { id: "opa_0", t: 0.5, label: "0%", ease: "Linear", color: "#34D399" },
+                            TimelineKeyframe { id: "opa_1", t: 2.0, label: "100%", ease: "Linear", color: "#34D399" },
+                            TimelineKeyframe { id: "opa_2", t: 12.5, label: "100%", ease: "Linear", color: "#34D399" },
+                            TimelineKeyframe { id: "opa_3", t: 14.5, label: "0%", ease: "Linear", color: "#34D399" },
+                        ],
+                    },
+                    TimelineSubtrack {
+                        id: "title_fx",
+                        label: "Glow FX",
+                        kind: "spans",
+                        spans: [
+                            TimelineSpan { id: "fx_glow", label: "Deep Glow", t_start: 2.0, t_end: 11.5, color: "#F97316", draggable: true, trimmable: true },
+                        ],
+                    },
+                ],
+            },
+            TimelineLayer {
+                id: "lower_third",
+                label: "Lower_Third",
+                badge: "S",
+                parent_label: "Title_Hero",
+                visible: true,
+                mode_badge: "Normal",
+                expanded: false,
+                color: "#10B981",
+                in_s: 2.0,
+                out_s: 12.0,
+                spans: [
+                    TimelineSpan { id: "lt_bar", label: "Speaker Plate", t_start: 2.0, t_end: 12.0, color: "#10B981", draggable: true, trimmable: true },
+                ],
+                subtracks: [
+                    TimelineSubtrack {
+                        id: "lt_opacity",
+                        label: "Opacity",
+                        kind: "keyframes",
+                        keyframes: [
+                            TimelineKeyframe { id: "lt_o0", t: 2.0, label: "0%", ease: "Linear", color: "#34D399" },
+                            TimelineKeyframe { id: "lt_o1", t: 3.0, label: "100%", ease: "Linear", color: "#34D399" },
+                        ],
+                    },
+                ],
+            },
+            TimelineLayer {
+                id: "bg_plate",
+                label: "BG_Plate",
+                badge: "V",
+                parent_label: "",
+                visible: true,
+                mode_badge: "Screen",
+                expanded: false,
+                color: "#6366F1",
+                in_s: 0.0,
+                out_s: 15.0,
+                spans: [
+                    TimelineSpan { id: "bg_clip", label: "Studio Plate 4K", t_start: 0.0, t_end: 15.0, color: "#4F46E5", draggable: false, trimmable: true },
+                ],
+                subtracks: [
+                    TimelineSubtrack {
+                        id: "bg_grade",
+                        label: "Color Grade",
+                        kind: "spans",
+                        spans: [
+                            TimelineSpan { id: "grade_0", label: "LUT — Warm", t_start: 0.0, t_end: 15.0, color: "#0891B2", draggable: true, trimmable: true },
+                        ],
+                    },
+                ],
+            },
+        ],
+    }
+}

@@ -1,0 +1,712 @@
+/// Unit tests for `visual_blood_scene3d` (`blood test --guard`).
+namespace visual_blood_scene3d
+
+test "min_jerk endpoints and monotonicity" {
+    assert min_jerk(0.0) == 0.0
+    assert min_jerk(1.0) == 1.0
+    assert (min_jerk(0.5) - 0.5).abs() < 1e-9
+    assert min_jerk(0.25) < min_jerk(0.5)
+    assert min_jerk(0.5) < min_jerk(0.75)
+}
+
+test "deterministic f(t) spline and parent transform" {
+    let p = demo_space_scene()
+    let e0 = eval_scene(p, 0.0)
+    let e3 = eval_scene(p, 3.2)
+    let e3_again = eval_scene(p, 3.2)
+    // Exact determinism
+    assert e3.layers[2].pose.pos == e3_again.layers[2].pose.pos
+    // Ship moves between t=0 and t=3.2
+    assert e0.layers[2].pose.pos.sub(e3.layers[2].pose.pos).len() > 5.0
+    // Chase camera parented to lead_ship follows it at t=6.0
+    let e6 = eval_scene(p, 6.0)
+    let lead_pos = e6.layers[2].pose.pos
+    let chase_pos = e6.layers[1].pose.pos
+    assert chase_pos.sub(lead_pos).len() > 5.0
+    assert chase_pos.sub(lead_pos).len() < 16.0
+    assert e6.active_cut_id == "cut_chase"
+}
+
+test "fleet formation generates wingmen" {
+    let p = demo_space_scene()
+    let e = eval_scene(p, 2.5)
+    // jem_wedge (index 3) has count=3 -> 2 wingmen
+    assert e.layers[3].wingmen.len() == 2
+    let lead = e.layers[3].pose.pos
+    let w0 = e.layers[3].wingmen[0].pos
+    let w1 = e.layers[3].wingmen[1].pos
+    assert w0.sub(lead).len() > 3.0
+    assert w1.sub(lead).len() > 3.0
+    assert w0.sub(w1).len() > 5.0
+}
+
+test "walk speed validation catches > 1.6 m/s character sprint" {
+    let p = starter_scene("Walk Check")
+    // Default actor moves 6.5m in 6s (~1.08 m/s) -> valid, 0 warnings
+    let rep_ok = validate_scene(p)
+    assert rep_ok.ok
+    assert rep_ok.warnings == 0
+
+    // Make character sprint 20m in 2s (10 m/s > 1.6 m/s) -> WALK_SPEED warning
+    p.layers[1].waypoints = [
+        Waypoint { t: 0.0, pos: vec3(0.0, 0.0, 0.0), ease: .Linear },
+        Waypoint { t: 2.0, pos: vec3(20.0, 0.0, 0.0), ease: .Linear },
+    ]
+    let rep_fast = validate_scene(p)
+    assert rep_fast.ok
+    assert rep_fast.warnings == 1
+    assert rep_fast.findings[0].rule == "WALK_SPEED"
+}
+
+test "homeworld XZ drag, option-Y altitude drag, and stage deck snap" {
+    let cam_eye = vec3(0.0, 10.0, 15.0)
+    let handle = vec3(2.0, 4.0, 0.0)
+    // Ray downward at (5, 4, 2)
+    let ray = Ray { origin: vec3(5.0, 12.0, 2.0), dir: vec3(0.0, -1.0, 0.0) }
+    let .Some(xz_space) = drag_handle_position(ray, handle, false, cam_eye, .Space) else { assert false; return }
+    assert (xz_space.x - 5.0).abs() < 1e-6
+    assert (xz_space.y - 4.0).abs() < 1e-6
+    assert (xz_space.z - 2.0).abs() < 1e-6
+
+    // Stage mode snaps XZ drag to deck y = 0.0
+    let .Some(xz_stage) = drag_handle_position(ray, handle, false, cam_eye, .Stage) else { assert false; return }
+    assert xz_stage.y == 0.0
+
+    // Option-Y drag preserves X/Z and changes Y
+    let alt_ray = Ray { origin: cam_eye, dir: vec3(2.0, 7.5, 0.0).sub(cam_eye).normalize() }
+    let .Some(alt_hit) = drag_handle_position(alt_ray, handle, true, cam_eye, .Space) else { assert false; return }
+    assert (alt_hit.x - handle.x).abs() < 1e-6
+    assert (alt_hit.z - handle.z).abs() < 1e-6
+    assert (alt_hit.y - 7.5).abs() < 0.05
+}
+
+test "render packet builds instances, lines, dashed look-at rays, and active hints" {
+    let p = demo_space_scene()
+    let ev = eval_scene(p, 3.2)
+    assert ev.active_hints.len() >= 3 // phaser, shield, torpedo, pulse all active at t=3.2
+    let pkt = build_render_packet(p, ev, [0u32, 0u32, 1u32, 2u32, 3u32], "lead_ship", 0u32, true)
+    assert pkt.instances.len() >= 8
+    assert pkt.solid_lines.len() > 200
+    assert pkt.dashed_lines.len() > 20
+    assert pkt.handles.len() >= 6
+    let packed = pack_instances_f32(pkt.instances.view_of())
+    assert packed.len() == pkt.instances.len() * 22u64
+}
+
+test "scene_brief.v1 separates Locked constraints from Guided/Free hints and roundtrips JSON" {
+    let p = demo_space_scene()
+    let brief = export_scene_brief(p)
+    assert brief.schema == "scene_brief.v1"
+    assert brief.constraints.len() >= 4 // locked layers + locked camera cut + locked hints
+    assert brief.hints.len() >= 3       // guided/free layers + hints
+    assert brief.assets_used.len() == 3
+    assert brief.validation.ok
+
+    let encoded = try { encode_scene_brief_pretty(brief)? } catch { _ => { assert false; return } }
+    let decoded = try { decode_scene_brief(encoded)? } catch { _ => { assert false; return } }
+    assert decoded.project_name == "Orbital Perimeter Skirmish"
+    assert decoded.constraints.len() == brief.constraints.len()
+    assert decoded.hints.len() == brief.hints.len()
+}
+
+test "minimal valid glTF JSON parses into GPU triangle" {
+    // 1 triangle: (0,0,0), (1,0,0), (0,1,0) -> 36 bytes little-endian f32 in base64
+    let b64 = "AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"
+    let json = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":36,\"uri\":\"data:application/octet-stream;base64,$b64\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],\"nodes\":[{\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0}"
+    let mesh = try { parse_glb(std.bytes.of_str(json).view_of(), 2.0)? } catch { _ => { assert false; return } }
+    assert mesh.triangle_count == 1
+    assert mesh.vertex_count == 3
+    assert mesh.vertices.len() == 36
+}
+
+test "set_duration extends scene, layers, look-at spans, and tail camera cut cleanly" {
+    let p = demo_space_scene()
+    assert p.duration_s == 10.0
+    p.set_duration(60.0)
+    assert p.duration_s == 60.0
+    assert p.layers[2].out_s == 60.0
+    assert p.layers[2].look_at[0].t_end == 60.0
+    // First camera cut ended at 5.0 (preserved), second cut ended at 10.0 (extended to 60.0)
+    assert p.camera_cuts[0].t_end == 5.0
+    assert p.camera_cuts[1].t_end == 60.0
+    // Existing waypoints & hints stay intact
+    assert p.layers[2].waypoints.len() == 4
+    assert p.hints.len() == 6
+    let rep = validate_scene(p)
+    assert rep.ok
+}
+
+test "3D gizmo X/Y/Z axis-constrained drag keeps off-axis coordinates invariant" {
+    let cam_eye = vec3(12.0, 10.0, 16.0)
+    let anchor = vec3(1.0, 3.0, 2.0)
+
+    // Drag along X toward (6.5, 3.0, 2.0)
+    let rx = Ray { origin: cam_eye, dir: vec3(6.5, 3.0, 2.0).sub(cam_eye).normalize() }
+    let .Some(hx) = drag_along_axis(rx, anchor, vec3(1.0, 0.0, 0.0), cam_eye) else { assert false; return }
+    assert (hx.x - 6.5).abs() < 0.05
+    assert (hx.y - anchor.y).abs() < 1e-6
+    assert (hx.z - anchor.z).abs() < 1e-6
+
+    // Drag along Y (altitude) toward (1.0, 8.2, 2.0)
+    let ry = Ray { origin: cam_eye, dir: vec3(1.0, 8.2, 2.0).sub(cam_eye).normalize() }
+    let .Some(hy) = drag_along_axis(ry, anchor, vec3(0.0, 1.0, 0.0), cam_eye) else { assert false; return }
+    assert (hy.x - anchor.x).abs() < 1e-6
+    assert (hy.y - 8.2).abs() < 0.05
+    assert (hy.z - anchor.z).abs() < 1e-6
+
+    // Drag along Z toward (1.0, 3.0, -4.5)
+    let rz = Ray { origin: cam_eye, dir: vec3(1.0, 3.0, -4.5).sub(cam_eye).normalize() }
+    let .Some(hz) = drag_along_axis(rz, anchor, vec3(0.0, 0.0, 1.0), cam_eye) else { assert false; return }
+    assert (hz.x - anchor.x).abs() < 1e-6
+    assert (hz.y - anchor.y).abs() < 1e-6
+    assert (hz.z - (-4.5)).abs() < 0.05
+}
+
+test "direct body drag auto-keys new sorted waypoint or updates nearby waypoint within 0.25s" {
+    let p = demo_space_scene()
+    // lead_ship (layer 2) has waypoints at t=0.0, 3.2, 6.5, 10.0
+    assert p.layers[2].waypoints.len() == 4
+    // Moving at t=3.3 (within 0.25s of 3.2) updates waypoint 1 in place
+    let idx1 = move_layer_at_t(mut p, 2u64, 3.3, vec3(-2.0, 7.0, 1.0))
+    assert idx1 == 1u64
+    assert p.layers[2].waypoints.len() == 4
+    assert p.layers[2].waypoints[1].pos == vec3(-2.0, 7.0, 1.0)
+
+    // Moving at t=5.0 (far from 3.2 and 6.5) auto-inserts a sorted waypoint at index 2!
+    let idx2 = move_layer_at_t(mut p, 2u64, 5.0, vec3(1.0, 8.5, -2.0))
+    assert idx2 == 2u64
+    assert p.layers[2].waypoints.len() == 5
+    assert p.layers[2].waypoints[2].t == 5.0
+    assert p.layers[2].waypoints[2].pos == vec3(1.0, 8.5, -2.0)
+    assert validate_scene(p).ok
+}
+
+test "Blender Z-up <-> Godot/Metal Y-up coordinate round-trip is exact" {
+    // Captain in 02-deck: pos_bl = [-0.75, -1.65, 0.0] -> Y-up (-0.75, 0.0, +1.65)
+    let gd = blender_to_yup(-0.75, -1.65, 0.0)
+    assert (gd.x - (-0.75)).abs() < 1e-9
+    assert gd.y.abs() < 1e-9
+    assert (gd.z - 1.65).abs() < 1e-9
+
+    let bl = yup_to_blender(gd)
+    assert (bl[0] - (-0.75)).abs() < 1e-9
+    assert (bl[1] - (-1.65)).abs() < 1e-9
+    assert bl[2].abs() < 1e-9
+
+    // Camera crane drop: pos_bl = [1.1, -6.9, 3.85] -> Y-up (1.1, 3.85, 6.9)
+    let cgd = blender_to_yup(1.1, -6.9, 3.85)
+    assert (cgd.x - 1.1).abs() < 1e-9
+    assert (cgd.y - 3.85).abs() < 1e-9
+    assert (cgd.z - 6.9).abs() < 1e-9
+    let cbl = yup_to_blender(cgd)
+    assert (cbl[0] - 1.1).abs() < 1e-9
+    assert (cbl[1] - (-6.9)).abs() < 1e-9
+    assert (cbl[2] - 3.85).abs() < 1e-9
+}
+
+test "import_timeline_json parses 3D stage, actors, animated cameras, cuts, dialogue and dual-coord brief" {
+    let sample = r#"{
+      "scene_id": "02-deck",
+      "title": "Command Deck",
+      "stage": "ds9/ds9-ops",
+      "stage_glb": "/assets/stages/command-deck/stage.glb",
+      "fps": 30,
+      "duration_s": 24.0,
+      "actors": {
+        "captain": { "name": "Captain Aria", "pos_bl": [-0.75, -1.65, 0.0], "rot_z_deg": 10.0 },
+        "first_officer": { "name": "Major First Officer", "pos_bl": [-1.95, -2.15, 0.0], "rot_z_deg": 28.0 }
+      },
+      "lines": [
+        { "id": "r00_captain", "actor": "captain", "text": "Free sunlight.", "start_s": 1.0, "end_s": 8.0, "emotion": "proud" },
+        { "id": "r01_first_officer", "actor": "first_officer", "text": "Twelve worker bees.", "start_s": 8.5, "end_s": 15.0, "emotion": "alert" }
+      ],
+      "cameras": {
+        "00_crane": { "pos_bl": [1.1, -6.9, 3.85], "tgt_bl": [0.0, -1.9, 1.1], "pos_end_bl": [0.15, -5.55, 1.68], "fov_deg": 49.0 },
+        "01_master": { "pos_bl": [0.25, -6.75, 1.92], "tgt_bl": [0.0, -2.0, 1.32], "fov_deg": 48.0 }
+      },
+      "camera_cuts": [
+        { "index": 0, "camera": "00_crane", "start_frame": 0, "end_frame": 360 },
+        { "index": 1, "camera": "01_master", "start_frame": 360, "end_frame": 720 }
+      ]
+    }"#
+    let actor_glbs: Map<str, str> = Map.new()
+    let _ = actor_glbs.insert("captain", "/tmp/captain.glb")
+    let p = match try import_timeline_json(sample, "02-deck", "/tmp/ep", actor_glbs, "/assets", "/tmp/ep/scenes/02-deck/work/mix.wav") {
+        .Ok(proj) => proj
+        .Err(_) => { assert false; return }
+    }
+    assert p.scene_id == "02-deck"
+    assert p.mode is .Stage
+    assert (p.duration_s - 24.0).abs() < 1e-6
+    assert p.dialogue.len() == 2
+    assert p.dialogue[0].speaker == "captain"
+    assert p.camera_cuts.len() == 2
+    assert p.audio_path == "/tmp/ep/scenes/02-deck/work/mix.wav"
+    // Stage + 2 cameras + 2 actors = 5 layers
+    assert p.layers.len() == 5
+    // Verify captain's Y-up position and baked GLB binding
+    let .Some(ti) = p.find_layer_index("captain") else { assert false; return }
+    assert p.layers[ti].asset_path == "/tmp/captain.glb"
+    assert p.layers[ti].preserve_scale
+    assert (p.layers[ti].waypoints[0].pos.z - 1.65).abs() < 1e-6
+    assert (p.layers[ti].rot_z_deg - 10.0).abs() < 1e-6
+    // Verify animated camera has 2 waypoints (crane drop!)
+    let .Some(ci) = p.find_layer_index("cam_00_crane") else { assert false; return }
+    assert p.layers[ci].waypoints.len() == 2
+    // Verify dual-coordinate brief exports BOTH Y-up `pos` and Blender Z-up `pos_bl`
+    let brief = export_scene_brief(p)
+    assert brief.source_episode == "/tmp/ep"
+    assert brief.scene_id == "02-deck"
+    let found_captain = false
+    for c in brief.constraints {
+        if c.id == "captain" {
+            found_captain = true
+            assert (c.pos_bl[0] - (-0.75)).abs() < 1e-6
+            assert (c.pos_bl[1] - (-1.65)).abs() < 1e-6
+            assert c.pos_bl[2].abs() < 1e-6
+            assert (c.rot_z_deg - 10.0).abs() < 1e-6
+        }
+    }
+    assert found_captain
+}
+
+test "3D talking head mounting transform and Active Cut camera evaluation across cut boundaries" {
+    let sample = r#"{
+      "scene_id": "02-deck",
+      "title": "Command Deck",
+      "stage": "ds9/ds9-ops",
+      "stage_glb": "",
+      "fps": 30,
+      "duration_s": 20.0,
+      "actors": {
+        "captain": { "name": "Captain Aria", "head_char": "captain", "pos_bl": [-0.75, -1.65, 0.0], "rot_z_deg": 10.0 }
+      },
+      "lines": [],
+      "cameras": {
+        "00_crane": { "pos_bl": [1.0, -7.0, 4.0], "tgt_bl": [0.0, -2.0, 1.0], "pos_end_bl": [0.0, -5.0, 1.6], "tgt_end_bl": [-1.0, -2.0, 1.5], "fov_deg": 48.0 },
+        "01_closeup": { "pos_bl": [0.5, -4.0, 1.6], "tgt_bl": [-0.75, -1.65, 1.5], "fov_deg": 36.0 }
+      },
+      "camera_cuts": [
+        { "index": 0, "camera": "00_crane", "start_frame": 0, "end_frame": 300 },
+        { "index": 1, "camera": "01_closeup", "start_frame": 300, "end_frame": 600 }
+      ]
+    }"#
+    let p = match try import_timeline_json(sample, "02-deck", "/tmp/ep", Map.new(), "/assets", "") {
+        .Ok(proj) => proj
+        .Err(_) => { assert false; return }
+    }
+    let .Some(ti) = p.find_layer_index("captain") else { assert false; return }
+    assert p.layers[ti].head_asset_path == "/assets/3d/heads/captain/head.glb"
+
+    // Verify mounted 3D head matrix is upright (+Y), facing +Z, scaled 0.10, at neck socket y=1.71
+    let hm = build_head_model(vec3(-0.75, 0.0, 1.65), 1.71, 0.10, vec3(0.0, 0.0, 1.0))
+    let head_origin = hm.transform_point(vec3(0.0, 0.0, 0.0))
+    let head_top = hm.transform_point(vec3(0.0, 1.0, 0.0))
+    let head_nose = hm.transform_point(vec3(0.0, 0.0, 1.0))
+    assert (head_origin.y - 1.71).abs() < 1e-6
+    assert (head_top.y - 1.81).abs() < 1e-6
+    assert (head_nose.z - 1.75).abs() < 1e-6
+
+    // Verify build_render_packet emits the head instance with Captain's exact pick_id and hides active camera frustum
+    let eval0 = eval_scene(p, 5.0)
+    let .Some((eye0, tgt0, fov0, cid0)) = eval_active_cut_camera(p, eval0) else { assert false; return }
+    assert cid0 == "cam_00_crane"
+    assert (fov0 - 48.0).abs() < 1e-6
+    // Midpoint of crane drop & Look-At pan (t=5s of 0..10s): eye.y near 2.8, tgt.x near -0.5
+    assert (eye0.y - 2.8).abs() < 0.05
+    assert (tgt0.x - (-0.5)).abs() < 0.05
+
+    // After cut boundary (t=15s): switches cleanly to 01_closeup (fov 36 deg)
+    let eval1 = eval_scene(p, 15.0)
+    let .Some((_, _, fov1, cid1)) = eval_active_cut_camera(p, eval1) else { assert false; return }
+    assert cid1 == "cam_01_closeup"
+    assert (fov1 - 36.0).abs() < 1e-6
+
+    // Head slot on captain emits a MeshInstance with slot 77 and Captain's pick_id
+    let slots: Vec<u32> = [0u32, 0u32, 55u32]
+    let hslots: Vec<u32> = [0u32, 0u32, 77u32]
+    let hy: Vec<f64> = [1.6, 1.6, 1.71]
+    let pkt = build_render_packet(p, eval1, slots.view_of(), "", 0u32, true, -1, hslots.view_of(), hy.view_of(), cid1)
+    let found_head = false
+    let found_hidden_cam = false
+    for inst in pkt.instances {
+        if inst.mesh_slot == 77u32 {
+            found_head = true
+            assert inst.pick_id == PICK_LAYER_BASE + ti.to_u32()
+        }
+        if inst.pick_id == PICK_LAYER_BASE + 1u32 {
+            found_hidden_cam = true
+        }
+    }
+    assert found_head
+    assert !found_hidden_cam
+}
+
+priv fn push_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 0xFFu32).to_u8())
+    out.push(((v >> 8u32) & 0xFFu32).to_u8())
+    out.push(((v >> 16u32) & 0xFFu32).to_u8())
+    out.push(((v >> 24u32) & 0xFFu32).to_u8())
+}
+
+priv fn push_f32_le(mut out: Vec<u8>, v: f32) {
+    push_u32_le(mut out, v.to_bits())
+}
+
+test "glTF 2.0 LBS skinning, animation sampling, subtract_origin, and Head bone attachment match Godot" {
+    // Build a binary GLB with 1 skin (joint = Head under actor_rig at [-0.75, 0, 1.65]),
+    // 1 animation shifting Head from (0, 1.5, 0) at t=0 to (0, 1.7, 0.2) at t=1,
+    // and skinned body_mesh under actor_rig (testing glTF §3.7.3.1 no double-transform).
+    let bin: Vec<u8> = []
+    // acc 0: POSITION (3 x VEC3 = 36 bytes, offset 0) in bind world space around (-0.75, 1.5, 1.65)
+    push_f32_le(mut bin, -0.75f32); push_f32_le(mut bin, 1.5f32); push_f32_le(mut bin, 1.65f32)
+    push_f32_le(mut bin, -0.25f32); push_f32_le(mut bin, 1.5f32); push_f32_le(mut bin, 1.65f32)
+    push_f32_le(mut bin, -0.75f32); push_f32_le(mut bin, 1.8f32); push_f32_le(mut bin, 1.65f32)
+    // acc 1: JOINTS_0 (3 x VEC4 u8 = 12 bytes, offset 36) -> all joint 0
+    for _ in 0..12 { bin.push(0u8) }
+    // acc 2: WEIGHTS_0 (3 x VEC4 f32 = 48 bytes, offset 48) -> [1,0,0,0] x 3
+    for _ in 0..3 {
+        push_f32_le(mut bin, 1.0f32); push_f32_le(mut bin, 0.0f32); push_f32_le(mut bin, 0.0f32); push_f32_le(mut bin, 0.0f32)
+    }
+    // acc 3: inverseBindMatrices (1 x MAT4 = 64 bytes, offset 96) = T(+0.75, -1.5, -1.65)
+    push_f32_le(mut bin, 1.0f32); push_f32_le(mut bin, 0.0f32); push_f32_le(mut bin, 0.0f32); push_f32_le(mut bin, 0.0f32)
+    push_f32_le(mut bin, 0.0f32); push_f32_le(mut bin, 1.0f32); push_f32_le(mut bin, 0.0f32); push_f32_le(mut bin, 0.0f32)
+    push_f32_le(mut bin, 0.0f32); push_f32_le(mut bin, 0.0f32); push_f32_le(mut bin, 1.0f32); push_f32_le(mut bin, 0.0f32)
+    push_f32_le(mut bin, 0.75f32); push_f32_le(mut bin, -1.5f32); push_f32_le(mut bin, -1.65f32); push_f32_le(mut bin, 1.0f32)
+    // acc 4: anim timestamps (2 x SCALAR = 8 bytes, offset 160) -> [0.0, 1.0]
+    push_f32_le(mut bin, 0.0f32); push_f32_le(mut bin, 1.0f32)
+    // acc 5: anim Head translation (2 x VEC3 = 24 bytes, offset 168) -> [(0, 1.5, 0), (0, 1.7, 0.2)]
+    push_f32_le(mut bin, 0.0f32); push_f32_le(mut bin, 1.5f32); push_f32_le(mut bin, 0.0f32)
+    push_f32_le(mut bin, 0.0f32); push_f32_le(mut bin, 1.7f32); push_f32_le(mut bin, 0.2f32)
+    assert bin.len() == 192u64
+
+    let json_str = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":192}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":12},{\"buffer\":0,\"byteOffset\":48,\"byteLength\":48},{\"buffer\":0,\"byteOffset\":96,\"byteLength\":64},{\"buffer\":0,\"byteOffset\":160,\"byteLength\":8},{\"buffer\":0,\"byteOffset\":168,\"byteLength\":24}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5121,\"count\":3,\"type\":\"VEC4\"},{\"bufferView\":2,\"componentType\":5126,\"count\":3,\"type\":\"VEC4\"},{\"bufferView\":3,\"componentType\":5126,\"count\":1,\"type\":\"MAT4\"},{\"bufferView\":4,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"},{\"bufferView\":5,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"JOINTS_0\":1,\"WEIGHTS_0\":2}}]}],\"skins\":[{\"joints\":[1],\"inverseBindMatrices\":3}],\"animations\":[{\"samplers\":[{\"input\":4,\"output\":5,\"interpolation\":\"LINEAR\"}],\"channels\":[{\"sampler\":0,\"target\":{\"node\":1,\"path\":\"translation\"}}]}],\"nodes\":[{\"name\":\"actor_rig\",\"translation\":[-0.75,0.0,1.65],\"children\":[1,2]},{\"name\":\"Head\",\"translation\":[0.0,1.5,0.0]},{\"name\":\"body_mesh\",\"mesh\":0,\"skin\":0}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0}"
+
+    let jb = std.bytes.of_str(json_str)
+    while (jb.len() % 4u64) != 0u64 { jb.push(0x20u8) }
+    let total_len = 12u64 + 8u64 + jb.len() + 8u64 + bin.len()
+    let glb: Vec<u8> = Vec.with_capacity(total_len)
+    push_u32_le(mut glb, 0x46546C67u32) // "glTF"
+    push_u32_le(mut glb, 2u32)
+    push_u32_le(mut glb, total_len.to_u32())
+    push_u32_le(mut glb, jb.len().to_u32())
+    push_u32_le(mut glb, 0x4E4F534Au32) // "JSON"
+    for b in jb { glb.push(b) }
+    push_u32_le(mut glb, bin.len().to_u32())
+    push_u32_le(mut glb, 0x004E4942u32) // "BIN\0"
+    for b in bin { glb.push(b) }
+
+    let orig = vec3(-0.75, 0.0, 1.65)
+    let mesh = try { parse_glb(glb.view_of(), 0.0, true, 0.5, .Some(orig))? } catch { _ => { assert false; return } }
+    assert mesh.triangle_count == 1
+    assert mesh.has_head_bone
+    // Vertex 0 animated by (+0, +0.1, +0.1) in world space -> (-0.75, 1.6, 1.75), minus orig -> (0.0, 1.6, 0.1)
+    assert (mesh.vertices[0].to_f64() - 0.0).abs() < 1e-4
+    assert (mesh.vertices[1].to_f64() - 1.6).abs() < 1e-4
+    assert (mesh.vertices[2].to_f64() - 0.1).abs() < 1e-4
+    // Head bone matrix also has orig subtracted -> (0.0, 1.6, 0.1)
+    assert (mesh.head_bone_mat.cols[3][0] - 0.0).abs() < 1e-4
+    assert (mesh.head_bone_mat.cols[3][1] - 1.6).abs() < 1e-4
+    assert (mesh.head_bone_mat.cols[3][2] - 0.1).abs() < 1e-4
+
+    // Mount 3D head via head_local_mats = HeadBone * T(0, 0.12, 0.04) * S(0.10) on actor at orig:
+    let p = new_stage_scene("s_lbs", "LBS Test", "generic", "")
+    p.layers = [SceneLayer {
+        id: "captain", name: "Captain", kind: .Character, authority: .Locked,
+        asset_path: "work/captain.glb", head_asset_path: "heads/captain/head.glb",
+        head_scale: 0.10, head_pos_gltf: vec3(0.0, 0.12, 0.04),
+        preserve_scale: true, scale: 1.0, rot_z_deg: 10.0, baked_rot_z_deg: 10.0,
+        in_s: 0.0, out_s: 10.0,
+        waypoints: [Waypoint { t: 0.0, pos: orig, ease: .MinJerk }],
+    }]
+    let ev = eval_scene(p, 0.5)
+    let local_mount = Mat4.from_trs(0.0, 0.12, 0.04, 0.0, 0.0, 0.0, 1.0, 0.10, 0.10, 0.10)
+    let hlm: Vec<Option<Mat4>> = [.Some(mesh.head_bone_mat.mul(local_mount))]
+    let pkt = build_render_packet(p, ev, [10u32], "", 0u32, false, -1, [20u32], [1.62], "", hlm.view_of())
+    let head_found = false
+    for inst in pkt.instances {
+        if inst.mesh_slot == 20u32 {
+            head_found = true
+            let hp = inst.model.transform_point(vec3(0.0, 0.0, 0.0))
+            assert (hp.x - (-0.75)).abs() < 1e-4
+            assert (hp.y - 1.72).abs() < 1e-4
+            assert (hp.z - 1.79).abs() < 1e-4
+        }
+    }
+    assert head_found
+}
+
+priv fn push_test_quad(mut verts: Vec<f32>, mut idxs: Vec<u32>, a: Vec3, b: Vec3, c: Vec3, d: Vec3) {
+    let base = (verts.len() / 12u64).to_u32()
+    let pts = [a, b, c, d]
+    for p in pts {
+        verts.push(p.x.to_f32()); verts.push(p.y.to_f32()); verts.push(p.z.to_f32())
+        verts.push(0.0f32); verts.push(1.0f32); verts.push(0.0f32)
+        verts.push(0.7f32); verts.push(0.7f32); verts.push(0.7f32); verts.push(1.0f32)
+        verts.push(0.0f32); verts.push(0.5f32)
+    }
+    idxs.push(base); idxs.push(base + 1u32); idxs.push(base + 2u32)
+    idxs.push(base); idxs.push(base + 2u32); idxs.push(base + 3u32)
+}
+
+test "StageObstacleGrid detects actor clipping a table, emits suggested pos_bl in brief, and clears to 0 warnings once nudged" {
+    // Build a synthetic stage mesh:
+    // - Floor slab at y = 0.0 (MUST be ignored!)
+    // - Ceiling slab at y = 3.2 (MUST be ignored!)
+    // - Solid Ops table box at x in [-1.0..1.0], y in [0.0..0.95], z in [-0.6..1.5]
+    let verts: Vec<f32> = []
+    let idxs: Vec<u32> = []
+    // Floor y=0.0
+    push_test_quad(mut verts, mut idxs, vec3(-5.0, 0.0, -5.0), vec3(5.0, 0.0, -5.0), vec3(5.0, 0.0, 5.0), vec3(-5.0, 0.0, 5.0))
+    // Ceiling y=3.2
+    push_test_quad(mut verts, mut idxs, vec3(-5.0, 3.2, -5.0), vec3(5.0, 3.2, -5.0), vec3(5.0, 3.2, 5.0), vec3(-5.0, 3.2, 5.0))
+    // Table top at y=0.95
+    push_test_quad(mut verts, mut idxs, vec3(-1.0, 0.95, -0.6), vec3(1.0, 0.95, -0.6), vec3(1.0, 0.95, 1.5), vec3(-1.0, 0.95, 1.5))
+    // Table front face at z=1.5, y in [0.0..0.95]
+    push_test_quad(mut verts, mut idxs, vec3(-1.0, 0.0, 1.5), vec3(1.0, 0.0, 1.5), vec3(1.0, 0.95, 1.5), vec3(-1.0, 0.95, 1.5))
+
+    let stage_mesh = GpuMesh {
+        vertices: verts,
+        indices: idxs,
+        vertex_count: 16u64,
+        triangle_count: 8u64,
+        node_count: 1u64,
+        material_count: 1u64,
+        raw_bounds: Bounds { lo: vec3(-5.0, 0.0, -5.0), hi: vec3(5.0, 3.2, 5.0) },
+        norm_scale: 1.0,
+    }
+    let grid = build_stage_obstacle_grid(stage_mesh, 0.0, 0.10)
+    // Open floor away from table must be clear, table interior must be occupied
+    assert !grid.is_occupied(-2.2, 2.2)
+    assert grid.is_occupied(-0.75, 1.40)
+
+    let p = new_stage_scene("test_clip", "Console Table Clip Test", "generic", "")
+    p.camera_cuts = []
+    p.hints = []
+    p.layers = [
+        SceneLayer {
+            id: "first_officer", name: "First Officer", kind: .Character, authority: .Locked,
+            in_s: 0.0, out_s: 10.0,
+            waypoints: [Waypoint { t: 0.0, pos: vec3(-2.2, 0.0, 2.2), ease: .MinJerk }],
+        },
+        SceneLayer {
+            id: "captain", name: "Captain Aria", kind: .Character, authority: .Locked,
+            in_s: 0.0, out_s: 10.0,
+            waypoints: [Waypoint { t: 0.0, pos: vec3(-0.75, 0.0, 1.40), ease: .MinJerk }],
+        },
+    ]
+
+    let rep = validate_scene_with_stage(p, .Some(grid.clone()), 0.0)
+    assert rep.ok
+    assert rep.warnings == 1u64
+    assert rep.findings.len() == 1u64
+    assert rep.findings[0].rule == "STAGE_CLIP"
+    assert rep.findings[0].target == "captain"
+    assert rep.findings[0].suggested_pos_bl.len() == 3u64
+    let .Some(spos) = rep.findings[0].suggested_pos else { assert false; return }
+
+    // Brief embeds the STAGE_CLIP warning + suggested_pos_bl cleanly
+    let brief = export_scene_brief(p, .Some(grid.clone()), 0.0)
+    assert brief.validation.warnings == 1u64
+    assert brief.validation.findings[0].rule == "STAGE_CLIP"
+
+    // Nudging Captain to suggested_pos clears clipping to 0 warnings!
+    p.layers[1].waypoints[0].pos = spos
+    let rep_after = validate_scene_with_stage(p, .Some(grid), 0.0)
+    assert rep_after.ok
+    assert rep_after.warnings == 0u64
+    assert rep_after.findings.is_empty()
+}
+
+test "Y-axis yaw normalization, Ry(+90 deg) parity on body+head+facing, Rotate-Y ring gizmo, and brief export" {
+    // 1. Wrap-around strictly into (-180, 180]
+    assert (normalize_yaw_deg(10.0 + 90.0) - 100.0).abs() < 1e-9
+    assert (normalize_yaw_deg(100.0 + 90.0) - (-170.0)).abs() < 1e-9
+    assert (normalize_yaw_deg(-180.0) - 180.0).abs() < 1e-9
+    assert (normalize_yaw_deg(180.0) - 180.0).abs() < 1e-9
+    assert (normalize_yaw_deg(-90.0 - 90.0) - 180.0).abs() < 1e-9
+    assert normalize_yaw_deg(360.0).abs() < 1e-9
+
+    // 2. Ray-plane yaw drag angle matches +Y right-handed convention (+Z=0, +X=+pi/2)
+    let r_z = Ray { origin: vec3(0.0, 4.0, 1.0), dir: vec3(0.0, -1.0, 0.0) }
+    let .Some(az) = drag_yaw_angle_rad(r_z, vec3(0.0, 1.0, 0.0)) else { assert false; return }
+    assert az.abs() < 1e-6
+    let r_x = Ray { origin: vec3(1.0, 4.0, 0.0), dir: vec3(0.0, -1.0, 0.0) }
+    let .Some(ax) = drag_yaw_angle_rad(r_x, vec3(0.0, 1.0, 0.0)) else { assert false; return }
+    assert (ax - (PI * 0.5)).abs() < 1e-6
+
+    // 3. Baked character at rot_z == baked_rot_z (10 deg) -> delta == 0 (identity rotation)
+    let orig = vec3(-0.9, 0.0, 2.4)
+    let p = new_stage_scene("yaw_test", "Yaw Parity", "generic", "")
+    p.camera_cuts = []
+    p.hints = []
+    p.layers = [SceneLayer {
+        id: "captain", name: "Captain Aria", kind: .Character, authority: .Locked,
+        asset_path: "work/captain.glb", head_asset_path: "heads/captain/head.glb",
+        head_scale: 0.10, preserve_scale: true, scale: 1.0,
+        rot_z_deg: 10.0, baked_rot_z_deg: 10.0,
+        in_s: 0.0, out_s: 10.0,
+        waypoints: [Waypoint { t: 0.0, pos: orig, ease: .MinJerk }],
+    }]
+    let ev0 = eval_scene(p, 0.0)
+    // Identity rotation matrix at delta == 0
+    assert (ev0.layers[0].pose.model.cols[0][0] - 1.0).abs() < 1e-6
+    assert ev0.layers[0].pose.model.cols[0][2].abs() < 1e-6
+
+    // Rotate Captain +90 deg -> 100 deg: body + head + facing arrow all rotate +90 deg CCW around +Y!
+    p.layers[0].rot_z_deg = normalize_yaw_deg(p.layers[0].rot_z_deg + 90.0)
+    assert (p.layers[0].rot_z_deg - 100.0).abs() < 1e-9
+    let ev90 = eval_scene(p, 0.0)
+    // Local +Z (0, 0, 1) rotates to (+1, 0, 0) under Ry(+90 deg)
+    let body_fwd = ev90.layers[0].pose.model.transform_dir(vec3(0.0, 0.0, 1.0))
+    assert (body_fwd.x - 1.0).abs() < 1e-6
+    assert body_fwd.z.abs() < 1e-6
+    // Facing arrow matches sin(100 deg), cos(100 deg)
+    let (s100, c100) = (100.0 * PI / 180.0).sin_cos()
+    assert (ev90.layers[0].pose.facing.x - s100).abs() < 1e-6
+    assert (ev90.layers[0].pose.facing.z - c100).abs() < 1e-6
+
+    // Head bone offset at local (0, 1.65, 0.2) rotates around Y by +90 deg -> (+0.2, 1.65, 0.0) + orig
+    let hlm: Vec<Option<Mat4>> = [.Some(Mat4.from_trs(0.0, 1.65, 0.2, 0.0, 0.0, 0.0, 1.0, 0.1, 0.1, 0.1))]
+    let pkt = build_render_packet(p, ev90, [10u32], "captain", 0u32, true, -1, [20u32], [1.62], "", hlm.view_of())
+    let found_head = false
+    let found_ring = false
+    for inst in pkt.instances {
+        if inst.mesh_slot == 20u32 {
+            found_head = true
+            let hp = inst.model.transform_point(vec3(0.0, 0.0, 0.0))
+            assert (hp.x - (orig.x + 0.2)).abs() < 1e-5
+            assert (hp.y - 1.65).abs() < 1e-5
+            assert (hp.z - orig.z).abs() < 1e-5
+        }
+        if inst.mesh_slot == MESH_SLOT_RING && inst.pick_id == PICK_GIZMO_ROT_Y {
+            found_ring = true
+        }
+    }
+    assert found_head
+    assert found_ring
+
+    // 4. Verify updated rot_z_deg (100.0) exports cleanly into scene_brief.v1.json
+    let brief = export_scene_brief(p)
+    assert brief.constraints.len() == 1u64
+    assert (brief.constraints[0].rot_z_deg - 100.0).abs() < 1e-6
+    assert (brief.constraints[0].waypoints[0].rot_z_deg - 100.0).abs() < 1e-6
+    let (rv, ri) = build_ring_mesh()
+    assert rv.len() > 100u64 && ri.len() > 100u64
+}
+
+test "find_stale_baked_actors detects interrupted-bake position/yaw drift while ignoring idle sway" {
+    let p = new_stage_scene("stale_test", "Stale GLB Check", "generic", "")
+    p.camera_cuts = []
+    p.hints = []
+    p.layers = [
+        SceneLayer {
+            id: "science_officer", name: "Science Officer", kind: .Character, authority: .Locked,
+            preserve_scale: true, rot_z_deg: 150.0, baked_rot_z_deg: 150.0,
+            in_s: 0.0, out_s: 10.0,
+            waypoints: [Waypoint { t: 0.0, pos: vec3(-1.40, 0.0, 1.40) }],
+        },
+        SceneLayer {
+            id: "cadet", name: "Cadet", kind: .Character, authority: .Locked,
+            preserve_scale: true, rot_z_deg: 110.4, baked_rot_z_deg: 111.88,
+            in_s: 0.0, out_s: 10.0,
+            waypoints: [Waypoint { t: 0.0, pos: vec3(-0.49, 0.0, 3.22) }],
+        },
+        SceneLayer {
+            id: "doctor", name: "Doctor", kind: .Character, authority: .Locked,
+            preserve_scale: true, rot_z_deg: 150.0, baked_rot_z_deg: 104.53,
+            in_s: 0.0, out_s: 10.0,
+            waypoints: [Waypoint { t: 0.0, pos: vec3(2.96, 0.07, 0.43) }],
+        },
+    ]
+    let origins: Vec<Option<Vec3>> = [
+        .Some(vec3(-1.3975, 0.0, 1.3991)),
+        .Some(vec3(-0.4878, 0.0, 3.2192)),
+        .Some(vec3(2.25, 0.0, 0.95)),
+    ]
+    let yaws: Vec<Option<f64>> = [.Some(150.0), .Some(111.88), .Some(104.53)]
+    let stale = find_stale_baked_actors(p, origins.view_of(), yaws.view_of())
+    assert stale.len() == 1u64
+    assert stale[0] == "doctor"
+}
+
+test "CameraController Orbit, Pan/Strafe, Dolly, Snaps, and ActiveCut pose adoption work cleanly" {
+    let cam = CameraController.for_mode(.Stage)
+    cam.target = vec3(0.0, 1.5, 0.0)
+    cam.yaw = 0.0
+    cam.pitch = 0.0
+    cam.dist = 6.0
+    cam.mode = .ActiveCamera
+
+    // Pan shifts target -X / -Y and switches out of ActiveCamera
+    cam.pan(100.0, 50.0)
+    assert cam.mode is .FreeCam
+    assert cam.target.x < -1.0
+    assert cam.target.y < 1.1
+
+    // Dolly moves along forward (-Z) without altering orbit radius
+    let pz = cam.target.z
+    let pd = cam.dist
+    cam.dolly(2.0, true)
+    assert cam.target.z < pz - 0.5
+    assert (cam.dist - pd).abs() < 1e-6
+    cam.dolly(-2.0, true)
+    assert (cam.target.z - pz).abs() < 1e-6
+
+    // Orbit updates yaw/pitch within safe vertical clamps
+    cam.orbit(100.0, 50.0)
+    assert cam.yaw < 0.0
+    assert cam.pitch > 0.0
+
+    // Snap presets & ActiveCut pose adoption
+    cam.snap(.Top3, true)
+    assert cam.pitch > 1.4
+    let eye = vec3(3.0, 2.5, 4.0)
+    let tgt = vec3(0.0, 1.5, 0.0)
+    cam.adopt_pose(eye, tgt)
+    assert cam.eye_pos().sub(eye).len() < 1e-5
+    let vp = cam.view_proj(16.0 / 9.0)
+    assert vp.cols[0][0].abs() > 0.1
+}
+
+test "scene_to_timeline maps Camera Cuts, Dialogue, Waypoints, Look-At, Hints, and Authority onto visual_blood_timeline_ui" {
+    let p = demo_space_scene()
+    p.dialogue = [
+        DialogueCue { id: "d1", speaker: "Commander", text: "Hold formation.", t_start: 0.5, t_end: 2.8, emotion: "calm" },
+        DialogueCue { id: "d2", speaker: "Pilot", text: "Engaging intercept vector.", t_start: 3.2, t_end: 5.5, emotion: "alert" },
+    ]
+    let lead_id = p.layers[0].id.clone()
+    let tl = scene_to_timeline(p, 2.5, lead_id.clone(), [lead_id.clone()])
+    assert tl.duration_s == p.duration_s
+    assert tl.fps == p.fps
+    assert (tl.playhead_s - 2.5).abs() < 1e-6
+    assert tl.pinned_rows.len() == 2u64
+    assert tl.pinned_rows[0].id == "pinned_camera_cuts"
+    assert tl.pinned_rows[0].spans.len() == p.camera_cuts.len()
+    assert tl.pinned_rows[1].id == "pinned_dialogue"
+    assert tl.pinned_rows[1].spans.len() == 2u64
+    assert tl.layers.len() == p.layers.len()
+    assert tl.layers[0].expanded
+    assert tl.layers[0].mode_badge == "LOCK" || tl.layers[0].mode_badge == "GUID" || tl.layers[0].mode_badge == "FREE"
+    assert !tl.layers[0].subtracks.is_empty()
+
+    // Draw JSON encodes cleanly via visual_blood_timeline_ui
+    let draw_json = visual_blood_timeline_ui.encode_timeline_draw_json(tl, 1080.0, 240.0)
+    assert draw_json.contains("Camera Cuts")
+    assert draw_json.contains("Dialogue")
+
+    // Interactive write-back mutates SceneProject cleanly
+    let orig_vis = p.layers[0].visible
+    assert apply_timeline_event_to_scene(mut p, .ToggleVisible(lead_id.clone()))
+    assert p.layers[0].visible == !orig_vis
+
+    let orig_auth = p.layers[0].authority
+    assert apply_timeline_event_to_scene(mut p, .CycleModeBadge(lead_id.clone()))
+    assert p.layers[0].authority != orig_auth
+
+    if !p.layers[0].waypoints.is_empty() {
+        assert apply_timeline_event_to_scene(mut p, .MoveKeyframe(lead_id.clone(), "wp_0", 1.25))
+        assert (p.layers[0].waypoints[0].t - 1.25).abs() < 1e-6
+    }
+}
+

@@ -1,0 +1,333 @@
+namespace visual_blood_gui
+
+// Zero-overhead opt-in codegen, package deps, and workspace staging for
+// "Timeline & Media" (TTimeline, TDirectorTimeline, TAudioTimelineSync) and
+// "3D & Scene" (TViewport3D, TMetalSurface, TBgpuViewport, TAssetBrowser3D, TScene3DDirector, TGlbLoader).
+
+pub fn project_has_timeline_ui(project: visual_blood_core.Project) -> bool {
+    project_has_visual_kind(project, "TTimeline")
+        || project_has_visual_kind(project, "TDirectorTimeline")
+        || project_has_nv_kind(project, "TScene3DDirector")
+}
+
+pub fn project_has_audio_sync(project: visual_blood_core.Project) -> bool {
+    project_has_nv_kind(project, "TAudioTimelineSync")
+}
+
+pub fn project_has_viewport3d(project: visual_blood_core.Project) -> bool {
+    project_has_visual_kind(project, "TViewport3D")
+        || project_has_nv_kind(project, "TScene3DDirector")
+}
+
+pub fn project_has_metal_surface(project: visual_blood_core.Project) -> bool {
+    project_has_visual_kind(project, "TMetalSurface")
+        || project_has_visual_kind(project, "TBgpuViewport")
+}
+
+pub fn project_has_asset_browser3d(project: visual_blood_core.Project) -> bool {
+    project_has_visual_kind(project, "TAssetBrowser3D")
+}
+
+pub fn project_has_glb_loader(project: visual_blood_core.Project) -> bool {
+    project_has_nv_kind(project, "TGlbLoader")
+        || project_has_nv_kind(project, "TScene3DDirector")
+}
+
+pub fn project_has_scene3d_pkg(project: visual_blood_core.Project) -> bool {
+    project_has_viewport3d(project)
+        || project_has_glb_loader(project)
+        || project_has_asset_browser3d(project)
+}
+
+pub fn project_has_any_timeline_or_scene3d(project: visual_blood_core.Project) -> bool {
+    project_has_timeline_ui(project) || project_has_scene3d_pkg(project)
+}
+
+/// Emit zero-overhead opt-in workspace dependencies ONLY for Timeline / 3D packages used on forms.
+/// - Plain button form -> ""
+/// - TTimeline-only form -> visual_blood_timeline_ui ONLY (zero visual_blood_scene3d!)
+/// - TViewport3D + TGlbLoader form -> visual_blood_scene3d ONLY (zero timeline UI in app deps!)
+/// - Full 3D Director form -> visual_blood_timeline_ui + visual_blood_scene3d
+pub fn emit_timeline_scene3d_pkg_deps(project: visual_blood_core.Project) -> str {
+    let out = ""
+    if project_has_timeline_ui(project) {
+        out = "${out}        Dep {\n            name: \"visual_blood_timeline_ui\"\n            caps: []\n        }\n"
+    }
+    if project_has_scene3d_pkg(project) {
+        out = "${out}        Dep {\n            name: \"visual_blood_scene3d\"\n            caps: []\n        }\n"
+    }
+    out
+}
+
+priv fn copy_scene_pkg_files(src_root: str, dst_root: str, files: Vec<str>) -> Result<(), str> needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all("${dst_root}/src")?
+        std.sys.write_text("${dst_root}/package.blood", std.sys.Fs.read_text("${src_root}/package.blood")?)?
+        for f in files {
+            std.sys.write_text("${dst_root}/src/${f}", std.sys.Fs.read_text("${src_root}/src/${f}")?)?
+        }
+        .Ok(())
+    } catch {
+        _ => .Err("stage ${dst_root}"),
+    }
+}
+
+/// Stage ONLY the Timeline / 3D packages referenced by `project` into `${root}` and update `${root}/workspace.blood`.
+/// Leaves `workspace.blood` untouched when no Timeline or 3D packages are used.
+pub fn stage_timeline_scene3d_workspace(project: visual_blood_core.Project, root: str) -> bool needs { std.sys.Fs } {
+    if !project_has_any_timeline_or_scene3d(project) {
+        return true
+    }
+    let members: Vec<str> = ["."]
+    if project_has_audio_ui(project) || project_has_audio_engine(project) {
+        members.push("audio_ui")
+    }
+    if project_has_audio_engine(project) {
+        members.push("audio_engine")
+    }
+    if project_has_daw_ui(project) {
+        members.push("daw_ui")
+    }
+    if project_has_daw_store(project) {
+        members.push("audio_store")
+    }
+    if project_has_daw_dsp(project) {
+        members.push("audio_dsp")
+    }
+    if project_has_daw_io(project) {
+        members.push("audio_io")
+    }
+
+    let base_pkg = "/Users/dennisvriend/projects/visual-blood/pkg"
+    let need_scene3d = project_has_scene3d_pkg(project)
+    // `visual_blood_scene3d` depends on `visual_blood_timeline_ui`, so stage `timeline_ui` whenever either is needed.
+    if project_has_timeline_ui(project) || need_scene3d {
+        let tl_files: Vec<str> = [
+            "model.blood",
+            "draw.blood",
+            "interact.blood",
+        ]
+        match copy_scene_pkg_files("${base_pkg}/timeline_ui", "${root}/timeline_ui", tl_files) {
+            .Ok(()) => members.push("timeline_ui"),
+            .Err(_) => return false,
+        }
+    }
+    if need_scene3d {
+        let s3d_files: Vec<str> = [
+            "lib.blood",
+            "math.blood",
+            "model.blood",
+            "camera.blood",
+            "glb.blood",
+            "eval.blood",
+            "collision.blood",
+            "render_packet.blood",
+            "brief.blood",
+            "episode.blood",
+            "timeline_adapter.blood",
+        ]
+        match copy_scene_pkg_files("${base_pkg}/scene3d", "${root}/scene3d", s3d_files) {
+            .Ok(()) => members.push("scene3d"),
+            .Err(_) => return false,
+        }
+    }
+
+    let list_str = ""
+    let i: u64 = 0
+    while i < members.len() {
+        if i > 0 { list_str = "${list_str}, " }
+        list_str = "${list_str}\"${members[i]}\""
+        i = i + 1
+    }
+    let ws = "Workspace {\n    toolchain: \"0.0.28\"\n    members: [${list_str}]\n}\n"
+    let ws_res: Result<(), str> = try {
+        std.sys.write_text("${root}/workspace.blood", ws)?
+        .Ok(())
+    } catch {
+        err => .Err("write workspace.blood: ${std.text.show(err)}"),
+    }
+    match ws_res {
+        .Ok(()) => true,
+        .Err(_) => false,
+    }
+}
+
+/// Emit strict zero-overhead opt-in runtime helpers for Timeline & Media and 3D & Scene components.
+pub fn emit_timeline_scene3d_runtime_helpers(project: visual_blood_core.Project) -> str {
+    let out = ""
+
+    // --- Category: Timeline & Media ---
+    if project_has_timeline_ui(project) {
+        out = "${out}// TTimeline / TDirectorTimeline: After Effects-grade timeline backed by visual_blood_timeline_ui (caps: [])\n"
+        out = "${out}pub fn timeline_build_model(tracks: Vec<str>, pinned_rows: Vec<str>, duration_s: f64, fps: f64, playhead_s: f64, zoom: f64) -> visual_blood_timeline_ui.TimelineModel {\n"
+        out = "${out}    let dur = if duration_s > 0.1 { duration_s } else { 10.0 }\n"
+        out = "${out}    let pinned: Vec<visual_blood_timeline_ui.TimelinePinnedRow> = []\n"
+        out = "${out}    let pi: u64 = 0\n"
+        out = "${out}    while pi < pinned_rows.len() {\n"
+        out = "${out}        pinned.push(visual_blood_timeline_ui.TimelinePinnedRow {\n"
+        out = "${out}            id: \"pinned_$${pi}\",\n"
+        out = "${out}            label: pinned_rows[pi].clone(),\n"
+        out = "${out}            badge: \"PIN\",\n"
+        out = "${out}            count_label: \"1\",\n"
+        out = "${out}            spans: [visual_blood_timeline_ui.TimelineSpan { id: \"ps_$${pi}\", label: pinned_rows[pi].clone(), t_start: 0.0, t_end: dur * 0.65, color: \"#E59A38\" }],\n"
+        out = "${out}        })\n"
+        out = "${out}        pi = pi + 1\n"
+        out = "${out}    }\n"
+        out = "${out}    let layers: Vec<visual_blood_timeline_ui.TimelineLayer> = []\n"
+        out = "${out}    let li: u64 = 0\n"
+        out = "${out}    while li < tracks.len() {\n"
+        out = "${out}        let col = if (li % 3u64) == 0u64 { \"#28B8E8\" } else if (li % 3u64) == 1u64 { \"#34C77B\" } else { \"#F26444\" }\n"
+        out = "${out}        layers.push(visual_blood_timeline_ui.TimelineLayer {\n"
+        out = "${out}            id: \"layer_$${li}\",\n"
+        out = "${out}            label: tracks[li].clone(),\n"
+        out = "${out}            badge: \"TRK\",\n"
+        out = "${out}            color: col,\n"
+        out = "${out}            in_s: 0.0,\n"
+        out = "${out}            out_s: dur,\n"
+        out = "${out}            keyframes: [visual_blood_timeline_ui.TimelineKeyframe { id: \"kf_$${li}_0\", t: dur * 0.2, label: \"K0\", color: \"#FFF3B0\" }],\n"
+        out = "${out}        })\n"
+        out = "${out}        li = li + 1\n"
+        out = "${out}    }\n"
+        out = "${out}    visual_blood_timeline_ui.TimelineModel {\n"
+        out = "${out}        duration_s: dur,\n"
+        out = "${out}        fps: if fps > 1.0 { fps } else { 30.0 },\n"
+        out = "${out}        playhead_s: playhead_s,\n"
+        out = "${out}        work_in_s: 0.0,\n"
+        out = "${out}        work_out_s: dur,\n"
+        out = "${out}        zoom: if zoom > 0.5 { zoom } else { 1.0 },\n"
+        out = "${out}        pinned_rows: pinned,\n"
+        out = "${out}        layers: layers,\n"
+        out = "${out}    }\n"
+        out = "${out}}\n\n"
+        out = "${out}pub fn timeline_draw_json(model: visual_blood_timeline_ui.TimelineModel, width: f64, height: f64) -> str {\n"
+        out = "${out}    visual_blood_timeline_ui.encode_timeline_draw_json(model, width, height)\n"
+        out = "${out}}\n\n"
+        out = "${out}pub fn director_timeline_draw_json(tracks: Vec<str>, duration_s: f64, playhead_s: f64, width: f64, height: f64) -> str {\n"
+        out = "${out}    let model = timeline_build_model(tracks, [\"Camera Cuts\"], duration_s, 30.0, playhead_s, 1.0)\n"
+        out = "${out}    visual_blood_timeline_ui.encode_timeline_draw_json(model, width, height)\n"
+        out = "${out}}\n\n"
+    }
+
+    if project_has_visual_kind(project, "TTimeline") {
+        out = "${out}pub fn rad_timeline_node(tl: TTimeline, action: str) -> blood_swift_kit.Node {\n"
+        out = "${out}    let model = timeline_build_model(tl.tracks.clone(), tl.pinned_rows.clone(), tl.duration_s, tl.fps, tl.playhead_s, tl.zoom)\n"
+        out = "${out}    let cmds = timeline_draw_json(model, 960.0, 220.0)\n"
+        out = "${out}    blood_swift_kit.draw_view_interactive(cmds, 960.0, 220.0, action, \"crosshair\", false)\n"
+        out = "${out}}\n\n"
+    }
+
+    if project_has_visual_kind(project, "TDirectorTimeline") {
+        out = "${out}pub fn rad_director_timeline_node(tl: TDirectorTimeline, action: str) -> blood_swift_kit.Node {\n"
+        out = "${out}    let cmds = director_timeline_draw_json(tl.tracks.clone(), tl.duration_s, tl.playhead_s, 960.0, 200.0)\n"
+        out = "${out}    blood_swift_kit.draw_view_interactive(cmds, 960.0, 200.0, action, \"crosshair\", false)\n"
+        out = "${out}}\n\n"
+    }
+
+    if project_has_audio_sync(project) {
+        out = "${out}// TAudioTimelineSync: native macOS AVAudioPlayer timeline sync (BloodSwiftKit v0.10.3)\n"
+        out = "${out}pub fn audio_sync_load(path: str) -> f64 needs { blood_swift_kit.Bridge } {\n"
+        out = "${out}    blood_swift_kit.audio_load(path)\n"
+        out = "${out}}\n\n"
+        out = "${out}pub fn audio_sync_play(at_sec: f64) -> bool needs { blood_swift_kit.Bridge } {\n"
+        out = "${out}    blood_swift_kit.audio_play(at_sec)\n"
+        out = "${out}}\n\n"
+        out = "${out}pub fn audio_sync_pause() needs { blood_swift_kit.Bridge } {\n"
+        out = "${out}    blood_swift_kit.audio_pause()\n"
+        out = "${out}}\n\n"
+        out = "${out}pub fn audio_sync_seek(sec: f64) needs { blood_swift_kit.Bridge } {\n"
+        out = "${out}    blood_swift_kit.audio_seek(sec)\n"
+        out = "${out}}\n\n"
+        out = "${out}pub fn audio_sync_set_volume(volume: f64, muted: bool) needs { blood_swift_kit.Bridge } {\n"
+        out = "${out}    let eff = if muted { 0.0f32 } else if volume < 0.0 { 0.0f32 } else if volume > 1.0 { 1.0f32 } else { volume.to_f32() }\n"
+        out = "${out}    blood_swift_kit.audio_set_volume(eff)\n"
+        out = "${out}}\n\n"
+        out = "${out}pub fn audio_sync_time() -> f64 needs { blood_swift_kit.Bridge } {\n"
+        out = "${out}    blood_swift_kit.audio_time()\n"
+        out = "${out}}\n\n"
+        out = "${out}pub fn audio_sync_stop() needs { blood_swift_kit.Bridge } {\n"
+        out = "${out}    blood_swift_kit.audio_stop()\n"
+        out = "${out}}\n\n"
+    }
+
+    // --- Category: 3D & Scene ---
+    if project_has_viewport3d(project) {
+        out = "${out}// TViewport3D: retained Metal 3 MTKView helpers (BloodSwiftKit v0.10.3 + visual_blood_scene3d)\n"
+        out = "${out}pub fn viewport3d_init(viewport_id: str) -> str needs { blood_swift_kit.Bridge } {\n"
+        out = "${out}    let ok = blood_swift_kit.metal_init(viewport_id)\n"
+        out = "${out}    if ok { blood_swift_kit.metal_device_name() } else { \"unavailable\" }\n"
+        out = "${out}}\n\n"
+        out = "${out}pub fn viewport3d_snapshot(viewport_id: str, path: str, width: u32, height: u32) -> bool needs { blood_swift_kit.Bridge } {\n"
+        out = "${out}    blood_swift_kit.metal_render_snapshot(viewport_id, path, width, height)\n"
+        out = "${out}}\n\n"
+        out = "${out}pub fn viewport3d_orbit(mut cam: visual_blood_scene3d.CameraController, dx: f64, dy: f64) {\n"
+        out = "${out}    cam.orbit(dx, dy)\n"
+        out = "${out}}\n\n"
+        out = "${out}pub fn viewport3d_pan(mut cam: visual_blood_scene3d.CameraController, dx: f64, dy: f64) {\n"
+        out = "${out}    cam.pan(dx, dy)\n"
+        out = "${out}}\n\n"
+        out = "${out}pub fn viewport3d_dolly(mut cam: visual_blood_scene3d.CameraController, delta: f64, is_stage: bool) {\n"
+        out = "${out}    cam.dolly(delta, is_stage)\n"
+        out = "${out}}\n\n"
+        out = "${out}pub fn viewport3d_snap(mut cam: visual_blood_scene3d.CameraController, preset: visual_blood_scene3d.CameraSnapPreset, is_stage: bool) {\n"
+        out = "${out}    cam.snap(preset, is_stage)\n"
+        out = "${out}}\n\n"
+    }
+
+    if project_has_metal_surface(project) {
+        out = "${out}// TMetalSurface / TBgpuViewport: raw CAMetalLayer opt-in scaffold for pure-Blood bgpu-metal (v0.10.3)\n"
+        out = "${out}pub fn metal_surface_attach_info(surface_id: str) -> (u64, u64, u32, u32) needs { blood_swift_kit.Bridge } {\n"
+        out = "${out}    let ns_view = blood_swift_kit.surface_ns_view(surface_id.clone())\n"
+        out = "${out}    let layer = blood_swift_kit.surface_metal_layer(surface_id.clone())\n"
+        out = "${out}    match blood_swift_kit.surface_drawable_size(surface_id) {\n"
+        out = "${out}        .Some((w, h)) => (ns_view, layer, w, h),\n"
+        out = "${out}        .None => (ns_view, layer, 0u32, 0u32),\n"
+        out = "${out}    }\n"
+        out = "${out}}\n\n"
+        out = "${out}pub fn metal_surface_enable_tick(surface_id: str, fps: u32) needs { blood_swift_kit.Bridge } {\n"
+        out = "${out}    blood_swift_kit.surface_set_tick(surface_id, fps)\n"
+        out = "${out}}\n\n"
+    }
+
+    if project_has_asset_browser3d(project) {
+        out = "${out}// TAssetBrowser3D: searchable .glb asset & procedural preset bin panel\n"
+        out = "${out}pub fn rad_asset_browser3d_node(bin: TAssetBrowser3D, action: str) -> blood_swift_kit.Node {\n"
+        out = "${out}    let rows: Vec<blood_swift_kit.Node> = []\n"
+        out = "${out}    if bin.show_presets {\n"
+        out = "${out}        rows.push(blood_swift_kit.icon_row(\"Primitive: Marker\", \"cube.fill\", \"blue\", 8.0, bin.selected_asset == \"preset:marker\", \"Procedural marker\", action.clone(), \"preset:marker\"))\n"
+        out = "${out}        rows.push(blood_swift_kit.icon_row(\"Primitive: Stand-In\", \"figure.stand\", \"green\", 8.0, bin.selected_asset == \"preset:standin\", \"Humanoid stand-in\", action.clone(), \"preset:standin\"))\n"
+        out = "${out}    }\n"
+        out = "${out}    blood_swift_kit.card(bin.caption.clone(), \"Root: $${bin.root_dir} · Filter: $${bin.filter_kind}\", rows)\n"
+        out = "${out}}\n\n"
+    }
+
+    if project_has_glb_loader(project) {
+        out = "${out}// TGlbLoader: standalone glTF 2.0 / .glb mesh + Linear Blend Skinning loader (visual_blood_scene3d)\n"
+        out = "${out}pub fn glb_load_mesh(path: str) -> Result<visual_blood_scene3d.GpuMesh, str> needs { std.sys.Fs } {\n"
+        out = "${out}    let raw = try { std.sys.Fs.read_bytes(path)? } catch { err => return .Err(\"read glb failed: $${std.text.show(err)}\") }\n"
+        out = "${out}    try { .Ok(visual_blood_scene3d.parse_glb(raw.view_of(), 0.0, true, 0.0, .None)?) } catch { err => .Err(err) }\n"
+        out = "${out}}\n\n"
+        out = "${out}pub fn glb_load_skinned_mesh(path: str, anim_t: f64) -> Result<visual_blood_scene3d.GpuMesh, str> needs { std.sys.Fs } {\n"
+        out = "${out}    let raw = try { std.sys.Fs.read_bytes(path)? } catch { err => return .Err(\"read glb failed: $${std.text.show(err)}\") }\n"
+        out = "${out}    try { .Ok(visual_blood_scene3d.parse_glb(raw.view_of(), 0.0, true, anim_t, .None)?) } catch { err => .Err(err) }\n"
+        out = "${out}}\n\n"
+        out = "${out}pub fn glb_mesh_stats(m: visual_blood_scene3d.GpuMesh) -> str {\n"
+        out = "${out}    \"tris=$${m.triangle_count} head_bone=$${m.has_head_bone}\"\n"
+        out = "${out}}\n\n"
+    }
+
+    if project_has_nv_kind(project, "TScene3DDirector") {
+        out = "${out}// TScene3DDirector: StageObstacleGrid clipping gate, scene_brief.v1.json, and scene_to_timeline adapter\n"
+        out = "${out}pub fn scene3d_check_clipping(grid: visual_blood_scene3d.StageObstacleGrid, pos: visual_blood_scene3d.Vec3, clear_radius: f64) -> visual_blood_scene3d.Vec3 {\n"
+        out = "${out}    grid.find_clear_position(pos, clear_radius, [])\n"
+        out = "${out}}\n\n"
+        out = "${out}pub fn scene3d_export_brief(p: visual_blood_scene3d.SceneProject) -> str {\n"
+        out = "${out}    let brief = visual_blood_scene3d.export_scene_brief(p, .None, 0.0, [])\n"
+        out = "${out}    try { visual_blood_scene3d.encode_scene_brief_pretty(brief)? } catch { _ => \"{}\" }\n"
+        out = "${out}}\n\n"
+        out = "${out}pub fn scene3d_to_timeline(p: visual_blood_scene3d.SceneProject, t: f64, selected_layer_id: str, expanded_ids: [str]) -> visual_blood_timeline_ui.TimelineModel {\n"
+        out = "${out}    visual_blood_scene3d.scene_to_timeline(p, t, selected_layer_id, expanded_ids)\n"
+        out = "${out}}\n\n"
+    }
+
+    out
+}

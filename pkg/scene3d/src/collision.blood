@@ -1,0 +1,357 @@
+/// Pure-Blood (`caps: []`) 2D/height-band Stage Obstacle Grid & Actor-vs-Stage clipping detector.
+/// Rasterizes stage triangles intersecting `[floor_y + 0.18 m .. floor_y + 1.80 m]` into a compact
+/// `0.10 m` occupancy grid (ignoring floor and ceiling) and computes collision-free nudges (`pos_bl`).
+namespace visual_blood_scene3d
+
+pub struct StageObstacleGrid {
+    pub cell_size: f64
+    pub floor_y: f64
+    pub min_x: f64
+    pub min_z: f64
+    pub nx: u64
+    pub nz: u64
+    pub cells: Vec<u8>
+}
+
+pub struct ActorClipReport {
+    pub actor_id: str
+    pub actor_name: str
+    pub pos: Vec3
+    pub penetration_m: f64
+    pub clip_cells: u64
+    pub suggested_pos: Vec3
+    pub suggested_pos_bl: Vec<f64>
+    pub nudge_dx: f64
+    pub nudge_dz: f64
+}
+
+priv fn tri_edge_2d(ax: f64, az: f64, bx: f64, bz: f64, px: f64, pz: f64) -> f64 {
+    (px - ax) * (bz - az) - (pz - az) * (bx - ax)
+}
+
+priv fn dist_sq_pt_seg_2d(px: f64, pz: f64, ax: f64, az: f64, bx: f64, bz: f64) -> f64 {
+    let abx = bx - ax
+    let abz = bz - az
+    let len2 = abx * abx + abz * abz
+    if len2 <= 1e-12 {
+        let dx = px - ax
+        let dz = pz - az
+        return dx * dx + dz * dz
+    }
+    let t_raw = ((px - ax) * abx + (pz - az) * abz) / len2
+    let t = clamp01(t_raw)
+    let qx = ax + abx * t
+    let qz = az + abz * t
+    let dx = px - qx
+    let dz = pz - qz
+    dx * dx + dz * dz
+}
+
+priv fn pt_near_tri_2d(px: f64, pz: f64, x0: f64, z0: f64, x1: f64, z1: f64, x2: f64, z2: f64, pad_sq: f64) -> bool {
+    let e0 = tri_edge_2d(x0, z0, x1, z1, px, pz)
+    let e1 = tri_edge_2d(x1, z1, x2, z2, px, pz)
+    let e2 = tri_edge_2d(x2, z2, x0, z0, px, pz)
+    if (e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0) || (e0 <= 0.0 && e1 <= 0.0 && e2 <= 0.0) {
+        return true
+    }
+    if dist_sq_pt_seg_2d(px, pz, x0, z0, x1, z1) <= pad_sq { return true }
+    if dist_sq_pt_seg_2d(px, pz, x1, z1, x2, z2) <= pad_sq { return true }
+    dist_sq_pt_seg_2d(px, pz, x2, z2, x0, z0) <= pad_sq
+}
+
+priv fn height_mask_for_band(y_lo: f64, y_hi: f64, band_lo: f64, band_hi: f64) -> u8 {
+    let span = band_hi - band_lo
+    if span <= 1e-6 { return 1u8 }
+    let b0 = (((y_lo - band_lo) / span) * 8.0).floor().to_i64()
+    let b1 = (((y_hi - band_lo) / span) * 8.0).floor().to_i64()
+    let lo = if b0 < 0 { 0 } else if b0 > 7 { 7 } else { b0 }
+    let hi = if b1 < 0 { 0 } else if b1 > 7 { 7 } else { b1 }
+    let mask: u8 = 0u8
+    let b = lo
+    while b <= hi {
+        mask = mask | (1u8 << b.to_u8())
+        b += 1
+    }
+    if mask == 0u8 { 1u8 } else { mask }
+}
+
+/// Build a lightweight 2D `0.10 m` obstacle occupancy grid from a stage `GpuMesh`,
+/// considering only triangles intersecting `[floor_y + 0.18 m .. floor_y + 1.80 m]`.
+pub fn build_stage_obstacle_grid(mesh: GpuMesh, floor_y: f64 = 0.0, cell_size: f64 = 0.10) -> StageObstacleGrid {
+    let cs = if cell_size > 0.02 { cell_size } else { 0.10 }
+    let band_lo = floor_y + 0.18
+    let band_hi = floor_y + 1.80
+    let vlen = mesh.vertices.len()
+    let ilen = mesh.indices.len()
+    let n_tris = ilen / 3u64
+    if n_tris == 0u64 || vlen < 12u64 {
+        return StageObstacleGrid { cell_size: cs, floor_y, min_x: 0.0, min_z: 0.0, nx: 0u64, nz: 0u64, cells: [] }
+    }
+
+    // Pass 1: tight XZ bounds of qualifying stage triangles
+    let lo_x = 1e30
+    let hi_x = -1e30
+    let lo_z = 1e30
+    let hi_z = -1e30
+    let qual_count: u64 = 0
+    for ti in 0u64..n_tris {
+        let i0 = mesh.indices[ti * 3u64].to_u64() * 12u64
+        let i1 = mesh.indices[ti * 3u64 + 1u64].to_u64() * 12u64
+        let i2 = mesh.indices[ti * 3u64 + 2u64].to_u64() * 12u64
+        if i0 + 2u64 >= vlen || i1 + 2u64 >= vlen || i2 + 2u64 >= vlen { continue }
+        let y0 = mesh.vertices[i0 + 1u64].to_f64()
+        let y1 = mesh.vertices[i1 + 1u64].to_f64()
+        let y2 = mesh.vertices[i2 + 1u64].to_f64()
+        let t_ymin = if y0 < y1 { if y0 < y2 { y0 } else { y2 } } else { if y1 < y2 { y1 } else { y2 } }
+        let t_ymax = if y0 > y1 { if y0 > y2 { y0 } else { y2 } } else { if y1 > y2 { y1 } else { y2 } }
+        if t_ymax < band_lo || t_ymin > band_hi { continue }
+
+        let x0 = mesh.vertices[i0].to_f64()
+        let z0 = mesh.vertices[i0 + 2u64].to_f64()
+        let x1 = mesh.vertices[i1].to_f64()
+        let z1 = mesh.vertices[i1 + 2u64].to_f64()
+        let x2 = mesh.vertices[i2].to_f64()
+        let z2 = mesh.vertices[i2 + 2u64].to_f64()
+        if x0 < lo_x { lo_x = x0 }; if x0 > hi_x { hi_x = x0 }
+        if x1 < lo_x { lo_x = x1 }; if x1 > hi_x { hi_x = x1 }
+        if x2 < lo_x { lo_x = x2 }; if x2 > hi_x { hi_x = x2 }
+        if z0 < lo_z { lo_z = z0 }; if z0 > hi_z { hi_z = z0 }
+        if z1 < lo_z { lo_z = z1 }; if z1 > hi_z { hi_z = z1 }
+        if z2 < lo_z { lo_z = z2 }; if z2 > hi_z { hi_z = z2 }
+        qual_count += 1u64
+    }
+    if qual_count == 0u64 || lo_x > hi_x || lo_z > hi_z {
+        return StageObstacleGrid { cell_size: cs, floor_y, min_x: 0.0, min_z: 0.0, nx: 0u64, nz: 0u64, cells: [] }
+    }
+
+    // Clamp grid window to <= 40m x 40m (400 x 400 cells = 160 KB max) centered on stage
+    let cx_mid = (lo_x + hi_x) * 0.5
+    let cz_mid = (lo_z + hi_z) * 0.5
+    let pad = 0.5
+    let min_x = if lo_x - pad < cx_mid - 20.0 { cx_mid - 20.0 } else { lo_x - pad }
+    let max_x = if hi_x + pad > cx_mid + 20.0 { cx_mid + 20.0 } else { hi_x + pad }
+    let min_z = if lo_z - pad < cz_mid - 20.0 { cz_mid - 20.0 } else { lo_z - pad }
+    let max_z = if hi_z + pad > cz_mid + 20.0 { cz_mid + 20.0 } else { hi_z + pad }
+
+    let nx_i = ((max_x - min_x) / cs).ceil().to_i64() + 1
+    let nz_i = ((max_z - min_z) / cs).ceil().to_i64() + 1
+    let nx = if nx_i < 1 { 1u64 } else if nx_i > 420 { 420u64 } else { nx_i.to_u64() }
+    let nz = if nz_i < 1 { 1u64 } else if nz_i > 420 { 420u64 } else { nz_i.to_u64() }
+    let cells: Vec<u8> = Vec.with_capacity(nx * nz)
+    for _ in 0u64..(nx * nz) { cells.push(0u8) }
+
+    let inv_cs = 1.0 / cs
+    let pad_sq = (cs * 0.55) * (cs * 0.55)
+
+    // Pass 2: rasterize qualifying triangles into 2D height-band cells
+    for ti in 0u64..n_tris {
+        let i0 = mesh.indices[ti * 3u64].to_u64() * 12u64
+        let i1 = mesh.indices[ti * 3u64 + 1u64].to_u64() * 12u64
+        let i2 = mesh.indices[ti * 3u64 + 2u64].to_u64() * 12u64
+        if i0 + 2u64 >= vlen || i1 + 2u64 >= vlen || i2 + 2u64 >= vlen { continue }
+        let y0 = mesh.vertices[i0 + 1u64].to_f64()
+        let y1 = mesh.vertices[i1 + 1u64].to_f64()
+        let y2 = mesh.vertices[i2 + 1u64].to_f64()
+        let t_ymin = if y0 < y1 { if y0 < y2 { y0 } else { y2 } } else { if y1 < y2 { y1 } else { y2 } }
+        let t_ymax = if y0 > y1 { if y0 > y2 { y0 } else { y2 } } else { if y1 > y2 { y1 } else { y2 } }
+        if t_ymax < band_lo || t_ymin > band_hi { continue }
+
+        let x0 = mesh.vertices[i0].to_f64()
+        let z0 = mesh.vertices[i0 + 2u64].to_f64()
+        let x1 = mesh.vertices[i1].to_f64()
+        let z1 = mesh.vertices[i1 + 2u64].to_f64()
+        let x2 = mesh.vertices[i2].to_f64()
+        let z2 = mesh.vertices[i2 + 2u64].to_f64()
+
+        let tx0 = if x0 < x1 { if x0 < x2 { x0 } else { x2 } } else { if x1 < x2 { x1 } else { x2 } }
+        let tx1 = if x0 > x1 { if x0 > x2 { x0 } else { x2 } } else { if x1 > x2 { x1 } else { x2 } }
+        let tz0 = if z0 < z1 { if z0 < z2 { z0 } else { z2 } } else { if z1 < z2 { z1 } else { z2 } }
+        let tz1 = if z0 > z1 { if z0 > z2 { z0 } else { z2 } } else { if z1 > z2 { z1 } else { z2 } }
+
+        // Skip giant outer backdrop/hull slabs (> 12m wide & deep)
+        if (tx1 - tx0) > 12.0 && (tz1 - tz0) > 12.0 { continue }
+
+        let gx0 = ((tx0 - min_x) * inv_cs).floor().to_i64()
+        let gx1 = ((tx1 - min_x) * inv_cs).floor().to_i64()
+        let gz0 = ((tz0 - min_z) * inv_cs).floor().to_i64()
+        let gz1 = ((tz1 - min_z) * inv_cs).floor().to_i64()
+        if gx1 < 0 || gz1 < 0 || gx0 >= nx.to_i64() || gz0 >= nz.to_i64() { continue }
+
+        let c_gx0 = if gx0 < 0 { 0u64 } else { gx0.to_u64() }
+        let c_gx1 = if gx1 >= nx.to_i64() { nx - 1u64 } else { gx1.to_u64() }
+        let c_gz0 = if gz0 < 0 { 0u64 } else { gz0.to_u64() }
+        let c_gz1 = if gz1 >= nz.to_i64() { nz - 1u64 } else { gz1.to_u64() }
+        let mask = height_mask_for_band(t_ymin, t_ymax, band_lo, band_hi)
+
+        if c_gx0 == c_gx1 && c_gz0 == c_gz1 {
+            let idx = c_gz0 * nx + c_gx0
+            cells[idx] = cells[idx] | mask
+        } else {
+            for gz in c_gz0..(c_gz1 + 1u64) {
+                let cz = min_z + (gz.to_f64() + 0.5) * cs
+                let row = gz * nx
+                for gx in c_gx0..(c_gx1 + 1u64) {
+                    let cx = min_x + (gx.to_f64() + 0.5) * cs
+                    if pt_near_tri_2d(cx, cz, x0, z0, x1, z1, x2, z2, pad_sq) {
+                        cells[row + gx] = cells[row + gx] | mask
+                    }
+                }
+            }
+        }
+    }
+
+    StageObstacleGrid { cell_size: cs, floor_y, min_x, min_z, nx, nz, cells }
+}
+
+/// Extract up to `max_pts` local XZ/Y body sample points from a skinned character `GpuMesh`
+/// inside `[floor_y + 0.22 m .. floor_y + 1.75 m]` for fast actor-vs-stage clipping tests.
+pub fn extract_actor_body_samples(mesh: GpuMesh, floor_y: f64 = 0.0, max_pts: u64 = 64u64) -> Vec<Vec3> {
+    let out: Vec<Vec3> = []
+    let nv = mesh.vertex_count
+    if nv == 0u64 || mesh.vertices.len() < nv * 12u64 { return out }
+    let band_lo = floor_y + 0.22
+    let band_hi = floor_y + 1.75
+    let stride = if nv > max_pts * 8u64 { nv / (max_pts * 8u64) } else { 1u64 }
+    let seen: Set<i64> = Set.new()
+    let i: u64 = 0
+    while i < nv && out.len() < max_pts {
+        let base = i * 12u64
+        let y = mesh.vertices[base + 1u64].to_f64()
+        if y >= band_lo && y <= band_hi {
+            let x = mesh.vertices[base].to_f64()
+            let z = mesh.vertices[base + 2u64].to_f64()
+            let qx = (x * 16.0).round().to_i64()
+            let qz = (z * 16.0).round().to_i64()
+            let key = qx * 100000 + qz
+            if !seen.contains(key) {
+                let _ = seen.insert(key)
+                out.push(vec3(x, y, z))
+            }
+        }
+        i += stride
+    }
+    out
+}
+
+pub fn StageObstacleGrid.is_occupied(g: StageObstacleGrid, x: f64, z: f64) -> bool {
+    if g.nx == 0u64 || g.nz == 0u64 { return false }
+    let gx = ((x - g.min_x) / g.cell_size).floor().to_i64()
+    let gz = ((z - g.min_z) / g.cell_size).floor().to_i64()
+    if gx < 0 || gz < 0 || gx >= g.nx.to_i64() || gz >= g.nz.to_i64() { return false }
+    g.cells[gz.to_u64() * g.nx + gx.to_u64()] != 0u8
+}
+
+/// Measure actor-vs-stage overlap at `pos` (returns `(clip_cells, max_penetration_m)`).
+/// Tests both the actor's core torso cylinder (`radius`) and optional posed body samples.
+pub fn StageObstacleGrid.check_actor_disk(
+    g: StageObstacleGrid,
+    pos: Vec3,
+    radius: f64,
+    body_samples: [Vec3],
+) -> (u64, f64) {
+    if g.nx == 0u64 || g.nz == 0u64 { return (0u64, 0.0) }
+    let cs = g.cell_size
+    let r_cells = (radius / cs).ceil().to_i64() + 1
+    let cgx = ((pos.x - g.min_x) / cs).floor().to_i64()
+    let cgz = ((pos.z - g.min_z) / cs).floor().to_i64()
+    let hits: u64 = 0
+    let max_pen = 0.0
+
+    let dz_i = -r_cells
+    while dz_i <= r_cells {
+        let gz = cgz + dz_i
+        if gz >= 0 && gz < g.nz.to_i64() {
+            let cz = g.min_z + (gz.to_f64() + 0.5) * cs
+            let row = gz.to_u64() * g.nx
+            let dx_i = -r_cells
+            while dx_i <= r_cells {
+                let gx = cgx + dx_i
+                if gx >= 0 && gx < g.nx.to_i64() {
+                    if g.cells[row + gx.to_u64()] != 0u8 {
+                        let cx = g.min_x + (gx.to_f64() + 0.5) * cs
+                        let d = std.f64.sqrt((cx - pos.x) * (cx - pos.x) + (cz - pos.z) * (cz - pos.z))
+                        if d < radius {
+                            hits += 1u64
+                            let pen = radius - d
+                            if pen > max_pen { max_pen = pen }
+                        }
+                    }
+                }
+                dx_i += 1
+            }
+        }
+        dz_i += 1
+    }
+
+    // Also test posed upper-body/arm sample vertices (shifted into actor world pos)
+    for sp in body_samples {
+        let wx = pos.x + sp.x
+        let wz = pos.z + sp.z
+        if g.is_occupied(wx, wz) {
+            hits += 1u64
+            let d_arm = 0.06
+            if d_arm > max_pen { max_pen = d_arm }
+        }
+    }
+
+    (hits, max_pen)
+}
+
+/// Find the closest collision-free position around `pos` with full `clear_radius` clearance.
+pub fn StageObstacleGrid.find_clear_position(
+    g: StageObstacleGrid,
+    pos: Vec3,
+    clear_radius: f64,
+    body_samples: [Vec3],
+) -> Vec3 {
+    let n_ang: u64 = 24
+    let step_r = 0.10
+    for ring in 1u64..30u64 {
+        let r = ring.to_f64() * step_r
+        for ai in 0u64..n_ang {
+            let ang = (ai.to_f64() / n_ang.to_f64()) * (2.0 * PI)
+            let (s, c) = ang.sin_cos()
+            let cand = vec3(pos.x + c * r, pos.y, pos.z + s * r)
+            let (hits, _) = g.check_actor_disk(cand, clear_radius, body_samples)
+            if hits == 0u64 {
+                return cand
+            }
+        }
+    }
+    pos
+}
+
+/// Check all active `Character` layers against `stage_grid` at time `t`, returning clipping reports
+/// with collision-free `suggested_pos` / `suggested_pos_bl` nudges.
+pub fn check_actors_clipping_stage(
+    p: SceneProject,
+    stage_grid: StageObstacleGrid,
+    t: f64 = 0.0,
+    actor_samples: [Vec<Vec3>] = [],
+) -> Vec<ActorClipReport> {
+    let out: Vec<ActorClipReport> = []
+    if stage_grid.nx == 0u64 || stage_grid.nz == 0u64 { return out }
+    let eval = eval_scene(p, t)
+    for ev in eval.layers {
+        if !(ev.kind is .Character) || !ev.active { continue }
+        let li = ev.layer_index
+        let samples: [Vec3] = if li < actor_samples.len() { actor_samples[li].view_of() } else { [] }
+        let (hits, pen) = stage_grid.check_actor_disk(ev.pose.pos, 0.22, samples)
+        if hits > 0u64 {
+            let clear = stage_grid.find_clear_position(ev.pose.pos, 0.26, samples)
+            let sbl = yup_to_blender(clear)
+            out.push(ActorClipReport {
+                actor_id: ev.layer_id.clone(),
+                actor_name: ev.name.clone(),
+                pos: ev.pose.pos,
+                penetration_m: pen,
+                clip_cells: hits,
+                suggested_pos: clear,
+                suggested_pos_bl: sbl,
+                nudge_dx: clear.x - ev.pose.pos.x,
+                nudge_dz: clear.z - ev.pose.pos.z,
+            })
+        }
+    }
+    out
+}

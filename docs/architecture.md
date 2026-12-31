@@ -1,6 +1,6 @@
 # Visual Blood — Architecture
 
-Visual Blood is a **100% pure Blood `0.0.25`** native macOS visual RAD IDE and agent-first application builder (zero `.swift` and zero `.m` files in `apps/` or `pkg/`, zero `unsafe` outside `ffi/`).
+Visual Blood is a **100% pure Blood `0.0.28`** native macOS visual RAD IDE and agent-first application builder (zero `.swift` and zero `.m` files in `apps/` or `pkg/`, zero `unsafe` outside `ffi/`).
 
 ## Workspace Modules
 

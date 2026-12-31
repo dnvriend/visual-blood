@@ -131,8 +131,10 @@ pub fn control_props_for_kind(kind: str) -> Vec<str> {
         | "TDualLevelMeters" | "TEffectRackPanel" | "TSpectrumPlotter"
         | "TUndoHistoryPanel" | "TAudacityWorkbench" => ["caption", "visible"],
         "TChart" => ["caption", "style", "points", "visible"],
-        "TViewport3D" => ["caption", "viewport_id", "wireframe", "time_sec", "selected_pick_id", "visible"],
+        "TViewport3D" => ["caption", "viewport_id", "camera_mode", "model_path", "wireframe", "show_gizmos", "show_grid", "fov_deg", "time_sec", "selected_pick_id", "visible"],
         "TMetalSurface" | "TBgpuViewport" => ["caption", "surface_id", "tick_fps", "visible"],
+        "TAssetBrowser3D" => ["caption", "root_dir", "filter_kind", "show_presets", "selected_asset", "visible"],
+        "TTimeline" => ["caption", "duration_s", "fps", "playhead_s", "zoom", "tracks", "pinned_rows", "visible"],
         "TDirectorTimeline" => ["caption", "tracks", "duration_s", "playhead_s", "visible"],
         "TCard" => ["caption", "text", "visible"],
         "TMarkdown" => ["caption", "text", "visible"],
@@ -189,6 +191,8 @@ fn control_struct_type(kind: str) -> str {
         "TChart" => "TChart",
         "TViewport3D" => "TViewport3D",
         "TMetalSurface" | "TBgpuViewport" => "TMetalSurface",
+        "TAssetBrowser3D" => "TAssetBrowser3D",
+        "TTimeline" => "TTimeline",
         "TDirectorTimeline" => "TDirectorTimeline",
         "TCard" => "TCard",
         "TMarkdown" => "TCard",
@@ -377,6 +381,8 @@ fn emit_control_expr_with_children(project: visual_blood_core.Project, form: vis
         "TChart" => "blood_swift_kit.chart(form.${fid}.caption.clone(), form.${fid}.style.clone(), form.${fid}.points.clone())",
         "TViewport3D" => "blood_swift_kit.metal_viewport(form.${fid}.viewport_id.clone(), \"${ev}\")",
         "TMetalSurface" | "TBgpuViewport" => "blood_swift_kit.metal_surface(form.${fid}.surface_id.clone(), \"${ev}\")",
+        "TAssetBrowser3D" => "rad_asset_browser3d_node(form.${fid}, \"${ev}\")",
+        "TTimeline" => "rad_timeline_node(form.${fid}, \"${ev}\")",
         "TDirectorTimeline" => "rad_director_timeline_node(form.${fid}, \"${ev}\")",
         "TDataGrid" => {
             let gh = if c.h > 80 { c.h } else { 220 }
@@ -462,14 +468,22 @@ fn emit_control_init(f: visual_blood_core.Form, c: visual_blood_core.Component) 
         },
         "TViewport3D" => {
             let vid = if txt.is_empty() { "main" } else { txt }
-            "TViewport3D { caption: \"${lbl}\", viewport_id: \"${vid}\", wireframe: false, time_sec: 0.0, selected_pick_id: 0u32, visible: true }"
+            "TViewport3D { caption: \"${lbl}\", viewport_id: \"${vid}\", camera_mode: \"free\", model_path: \"\", wireframe: false, show_gizmos: true, show_grid: true, fov_deg: 42.0, time_sec: 0.0, selected_pick_id: 0u32, visible: true }"
         },
         "TMetalSurface" => {
             let sid = if txt.is_empty() { "surface" } else { txt }
             "TMetalSurface { caption: \"${lbl}\", surface_id: \"${sid}\", tick_fps: 60u32, visible: true }"
         },
+        "TAssetBrowser3D" => {
+            let rdir = if txt.is_empty() { "assets" } else { txt }
+            "TAssetBrowser3D { caption: \"${lbl}\", root_dir: \"${rdir}\", filter_kind: \"all\", show_presets: true, selected_asset: \"\", visible: true }"
+        },
+        "TTimeline" => {
+            let tracks_lit = emit_str_vec_literal(c.text, "Position | Scale | Opacity")
+            "TTimeline { caption: \"${lbl}\", duration_s: 10.0, fps: 30.0, playhead_s: 0.0, zoom: 1.0, tracks: ${tracks_lit}, pinned_rows: [\"Markers\"], visible: true }"
+        },
         "TDirectorTimeline" => {
-            let tracks_lit = emit_str_vec_literal(c.text, "Camera Cuts | Ship 1 | Fleet | Look-At")
+            let tracks_lit = emit_str_vec_literal(c.text, "Camera Cuts | Dialogue | Lead Ship | Look-At")
             "TDirectorTimeline { caption: \"${lbl}\", tracks: ${tracks_lit}, duration_s: 10.0, playhead_s: 3.2, visible: true }"
         },
         "TFormBuilder" => {
@@ -608,6 +622,21 @@ fn emit_component_tree_stmt(
     "    if form.${cid}.visible {\n        ${target_vec}.push(${wrapped})\n    }\n"
 }
 
+pub fn expand_form_frames(project: visual_blood_core.Project, raw_f: visual_blood_core.Form) -> visual_blood_core.Form {
+    let f = raw_f.clone()
+    let expanded_comps: Vec<visual_blood_core.Component> = []
+    for orig_c in raw_f.components {
+        expanded_comps.push(orig_c.clone())
+        if orig_c.kind == "TFrame" {
+            for fch in expand_frame_children(project, orig_c) {
+                expanded_comps.push(fch.clone())
+            }
+        }
+    }
+    f.components = expanded_comps
+    f
+}
+
 /// Generate multi-form `main.blood` with `App`, `ModalResult`, per-form typed structs,
 /// hierarchical layouts, native macOS dialogs, `TMainMenu`, `TSqliteConnection`/`TQuery`/`TDataSource`
 /// data-binding helpers, `Window.sheet` (modal), and `Window.panels` (modeless) rendering.
@@ -652,18 +681,7 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
     for raw_f in project.forms {
         // Forms marked `is_frame: true` are reusable visual composite components embedded via `TFrame`.
         if raw_f.is_frame && raw_f.id != main_id { continue }
-        let f = raw_f.clone()
-        // Recursively expand any `TFrame` visual composite components directly into this form's component list
-        let expanded_comps: Vec<visual_blood_core.Component> = []
-        for orig_c in raw_f.components {
-            expanded_comps.push(orig_c.clone())
-            if orig_c.kind == "TFrame" {
-                for fch in expand_frame_children(project, orig_c) {
-                    expanded_comps.push(fch.clone())
-                }
-            }
-        }
-        f.components = expanded_comps
+        let f = expand_form_frames(project, raw_f)
 
         let ftype = form_struct_name(f.id)
         let fname = form_field_name(f.id)
@@ -1249,10 +1267,16 @@ pub fn emit_project_main(unit_ns: str, project: visual_blood_core.Project, appea
     out = "${out}pub struct TChatView { pub caption: str, pub system_prompt: str = \"\", pub placeholder: str = \"Ask anything... (Press Enter to send)\", pub draft: str = \"\", pub binding: str = \"\", pub profiles: Vec<str> = [], pub profile: str = \"\", pub selected_profile_index: i64 = 0, pub models: Vec<str> = [], pub model: str = \"\", pub selected_model_index: i64 = 0, pub show_system: bool = true, pub enter_to_submit: bool = true, pub auto_scroll: bool = true, pub messages: Vec<ChatMessage> = [], pub streaming: bool = false, pub token_count: i64 = 0, pub visible: bool = true }\n"
     out = "${out}pub struct TChart { pub caption: str, pub style: str = \"bar\", pub points: Vec<Vec<str>>, pub visible: bool = true }\n"
     if project_has_visual_kind(project, "TViewport3D") {
-        out = "${out}pub struct TViewport3D { pub caption: str, pub viewport_id: str = \"main\", pub wireframe: bool = false, pub time_sec: f64 = 0.0, pub selected_pick_id: u32 = 0u32, pub visible: bool = true }\n"
+        out = "${out}pub struct TViewport3D { pub caption: str, pub viewport_id: str = \"main\", pub camera_mode: str = \"free\", pub model_path: str = \"\", pub wireframe: bool = false, pub show_gizmos: bool = true, pub show_grid: bool = true, pub fov_deg: f64 = 42.0, pub time_sec: f64 = 0.0, pub selected_pick_id: u32 = 0u32, pub visible: bool = true }\n"
     }
     if project_has_visual_kind(project, "TMetalSurface") || project_has_visual_kind(project, "TBgpuViewport") {
         out = "${out}pub struct TMetalSurface { pub caption: str, pub surface_id: str = \"surface\", pub tick_fps: u32 = 60u32, pub visible: bool = true }\n"
+    }
+    if project_has_visual_kind(project, "TAssetBrowser3D") {
+        out = "${out}pub struct TAssetBrowser3D { pub caption: str, pub root_dir: str = \"assets\", pub filter_kind: str = \"all\", pub show_presets: bool = true, pub selected_asset: str = \"\", pub visible: bool = true }\n"
+    }
+    if project_has_visual_kind(project, "TTimeline") {
+        out = "${out}pub struct TTimeline { pub caption: str, pub duration_s: f64 = 10.0, pub fps: f64 = 30.0, pub playhead_s: f64 = 0.0, pub zoom: f64 = 1.0, pub tracks: Vec<str>, pub pinned_rows: Vec<str>, pub visible: bool = true }\n"
     }
     if project_has_visual_kind(project, "TDirectorTimeline") {
         out = "${out}pub struct TDirectorTimeline { pub caption: str, pub tracks: Vec<str>, pub duration_s: f64 = 10.0, pub playhead_s: f64 = 0.0, pub visible: bool = true }\n"
@@ -1554,7 +1578,7 @@ fn find_blood_bin() -> str needs { std.sys.Env, std.sys.Fs } {
     }
     let p1 = "${home}/.blood/bin/blood"
     if file_exists(p1) { return p1 }
-    let p2 = "${home}/.blood/toolchains/v0.0.25/blood"
+    let p2 = "${home}/.blood/toolchains/v0.0.28/blood"
     if file_exists(p2) { return p2 }
     "blood"
 }
@@ -1585,7 +1609,8 @@ fn run_step(program: str, args: Vec<str>, cwd: str) -> (bool, str) needs { std.s
 pub fn ensure_staged_pkg_ready(blood_bin: str, root: str) -> (bool, str) needs { std.sys.Fs, std.sys.Process } {
     let lock_path = "${root}/package.lock"
     let lock_body = try { std.sys.Fs.read_text(lock_path)? } catch { _ => "" }
-    if !lock_body.is_empty() && lock_body.contains("v0.10.0") {
+    let blood_deps_ok = !lock_body.contains("anomalyco/blood.git") || lock_body.contains("refs/tags/v0.0.28")
+    if !lock_body.is_empty() && lock_body.contains("v0.10.3") && blood_deps_ok {
         let (fetch_ok, _) = run_step(blood_bin, ["pkg", "fetch"], root)
         if fetch_ok {
             return (true, "")
@@ -1615,7 +1640,7 @@ pub fn stage_project_sources(s: IdeState, unit_ns: str, src_dir: str) -> bool ne
         } else if !f.code.is_empty() {
             f.code.clone()
         } else {
-            emit_handler_unit_for(unit_ns, f, is_main)
+            emit_handler_unit_for(unit_ns, expand_form_frames(s.project, f), is_main)
         }
         try {
             std.sys.write_text("${src_dir}/${fname}_unit.blood", code)?
@@ -1697,14 +1722,16 @@ pub fn build_project_bundle(s: IdeState, debug_mode: bool, force_release: bool, 
         }
         core_dep = "        Dep {\n            name: \"${core_name}\"\n            source: .Path(\"${proj_dir}/pkg/core\")\n            caps: []\n        }\n"
     }
-    let base_caps: Vec<str> = if project_has_audio_engine(s.project) || project_has_daw_io(s.project) {
-        [".Fs", ".Clock", ".Stdio", ".Env", ".Process", ".Scheduler"]
-    } else {
-        [".Fs", ".Clock", ".Stdio", ".Env", ".Process"]
+    let base_caps: Vec<str> = [".Fs", ".Clock", ".Stdio", ".Env", ".Process"]
+    if project_has_audio_engine(s.project) || project_has_daw_io(s.project) {
+        base_caps.push(".Scheduler")
+    }
+    if project_has_daw_store(s.project) {
+        base_caps.push(".Random")
     }
     let eff_caps = visual_blood_core.emit_package_blood_caps(s.project, base_caps)
-    let extra_deps = "${visual_blood_core.emit_package_blood_deps(s.project)}${emit_audio_ui_pkg_dep(s.project)}${emit_daw_pkg_deps(s.project)}"
-    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"${short_ver}\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    deps: [\n${core_dep}${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.10.0\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+    let extra_deps = "${visual_blood_core.emit_package_blood_deps(s.project)}${emit_audio_ui_pkg_dep(s.project)}${emit_daw_pkg_deps(s.project)}${emit_timeline_scene3d_pkg_deps(s.project)}"
+    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"${short_ver}\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    deps: [\n${core_dep}${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.10.3\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
 
     let icon_file = ""
     if !opts.icon_path.trim().is_empty() && file_exists(opts.icon_path.trim()) {
@@ -1730,6 +1757,9 @@ pub fn build_project_bundle(s: IdeState, debug_mode: bool, force_release: bool, 
     }
     if !stage_daw_workspace(s.project, root) {
         return BuildResult { ok: false, app_path: app_path, binary_path: binary_path, source_path: source_path, unit_name: unit_ns, log: "${log}[build] ERROR staging visual_blood_daw_ui workspace\n" }
+    }
+    if !stage_timeline_scene3d_workspace(s.project, root) {
+        return BuildResult { ok: false, app_path: app_path, binary_path: binary_path, source_path: source_path, unit_name: unit_ns, log: "${log}[build] ERROR staging timeline_ui/scene3d workspace\n" }
     }
 
     let blood_bin = find_blood_bin()

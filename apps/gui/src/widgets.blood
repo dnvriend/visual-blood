@@ -151,8 +151,12 @@ pub fn kind_symbol(kind: str) -> str {
         "TViewport3D" => "cube.fill",
         "TMetalSurface" => "rectangle.3.group.fill",
         "TBgpuViewport" => "cpu.fill",
+        "TAssetBrowser3D" => "shippingbox.fill",
+        "TTimeline" => "timeline.selection",
         "TDirectorTimeline" => "film.stack.fill",
+        "TAudioTimelineSync" => "waveform.badge.mic",
         "TScene3DDirector" => "video.badge.waveform.fill",
+        "TGlbLoader" => "cube.transparent",
         _ => "square.stack.3d.up",
     }
 }
@@ -705,7 +709,7 @@ pub fn project_manager_pane(s: IdeState) -> blood_swift_kit.Node {
 pub fn tool_palette_pane(s: IdeState) -> blood_swift_kit.Node {
     let all = visual_blood_core.default_palette()
     let q = s.palette_filter.trim()
-    let cats: Vec<str> = ["Standard", "Choices", "Values", "Display", "Layout", "Audio", "macOS", "Business", "Data", "AWS", "Web/MCP", "Auth", "Observability", "EnterpriseAI"]
+    let cats: Vec<str> = ["Standard", "Choices", "Values", "Display", "Layout", "Timeline & Media", "3D & Scene", "Audio", "macOS", "Business", "Data", "AWS", "Web/MCP", "Auth", "Observability", "EnterpriseAI"]
     let sections: Vec<blood_swift_kit.Node> = []
 
     // Dynamic "Project Frames" section: every Form marked `is_frame: true` becomes a draggable custom composite component!
@@ -752,7 +756,7 @@ pub fn tool_palette_pane(s: IdeState) -> blood_swift_kit.Node {
             }
         }
         if !cat_rows.is_empty() {
-            let expanded = !q.is_empty() || cat == "Standard" || cat == "Audio" || cat == "Business" || cat == "Data" || cat == "macOS"
+            let expanded = !q.is_empty() || cat == "Standard" || cat == "Timeline & Media" || cat == "3D & Scene" || cat == "Audio" || cat == "Business" || cat == "Data" || cat == "macOS"
             sections.push(blood_swift_kit.disclosure_group(cat, expanded, cat_rows))
         }
     }
@@ -790,7 +794,7 @@ pub fn status_bar(s: IdeState) -> blood_swift_kit.Node {
                 blood_swift_kit.divider(),
                 blood_swift_kit.caption("Theme: ${s.appearance}"),
                 blood_swift_kit.divider(),
-                blood_swift_kit.caption("Blood 0.0.25"),
+                blood_swift_kit.caption("Blood 0.0.28"),
             ]),
             0.0,
             24.0

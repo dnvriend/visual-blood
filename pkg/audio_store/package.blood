@@ -4,14 +4,14 @@
 //
 // Pure domain, block, mipmap, NLE edit, and history APIs require zero capabilities.
 // Only `SqliteProjectStore` requires `std.sys.Fs` (via pure-Blood `bsqlite`, whose
-// manifest ceiling includes `.Clock` and `.Stdio` for its CLI helpers).
+// manifest ceiling includes `.Clock`, `.Random`, and `.Stdio`).
 Package {
     name: "visual_blood_audio_store"
     version: "0.1.0"
     src: "src"
-    caps: [.Fs, .Clock, .Stdio]
-    test_caps: [.Fs, .Clock, .Stdio, .Env]
+    caps: [.Fs, .Clock, .Random, .Stdio]
+    test_caps: [.Fs, .Clock, .Random, .Stdio, .Env]
     deps: [
-        Dep { name: "bsqlite", source: .Blood, caps: [.Fs, .Clock, .Stdio] }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Fs, .Clock, .Random, .Stdio] }
     ]
 }

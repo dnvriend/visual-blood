@@ -373,10 +373,10 @@ pub fn stage_audio_ui_workspace(project: visual_blood_core.Project, root: str) -
             for ef in eng_files {
                 std.sys.write_text("${eng_dst}/src/${ef}", std.sys.Fs.read_text("${eng_src_root}/src/${ef}")?)?
             }
-            let ws = "Workspace {\n    toolchain: \"0.0.25\"\n    members: [\".\", \"audio_ui\", \"audio_engine\"]\n}\n"
+            let ws = "Workspace {\n    toolchain: \"0.0.28\"\n    members: [\".\", \"audio_ui\", \"audio_engine\"]\n}\n"
             std.sys.write_text("${root}/workspace.blood", ws)?
         } else {
-            let ws = "Workspace {\n    toolchain: \"0.0.25\"\n    members: [\".\", \"audio_ui\"]\n}\n"
+            let ws = "Workspace {\n    toolchain: \"0.0.28\"\n    members: [\".\", \"audio_ui\"]\n}\n"
             std.sys.write_text("${root}/workspace.blood", ws)?
         }
     } catch {

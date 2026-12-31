@@ -1,12 +1,12 @@
-# Visual Blood — Complete Component Palette (147 Components)
+# Visual Blood — Complete Component Palette (151 Components)
 
-Visual Blood ships **147 built-in components** across **15 categories**: **73 native macOS visual controls** (declared in [`pkg/core/src/palette.blood`](../pkg/core/src/palette.blood)) and **74 non-visual capability components** (declared in [`pkg/core/src/registry.blood`](../pkg/core/src/registry.blood)).
+Visual Blood ships **151 built-in components** across **16 categories**: **75 native macOS visual controls** (declared in [`pkg/core/src/palette.blood`](../pkg/core/src/palette.blood)) and **76 non-visual capability components** (declared in [`pkg/core/src/registry.blood`](../pkg/core/src/registry.blood)).
 
 All non-visual components use **zero-overhead opt-in codegen**: dependencies, capability ceilings (`caps: [...]`), and runtime helpers are emitted **only** for components placed on a form in the active project.
 
 ---
 
-## Visual Controls (73 Controls)
+## Visual Controls (75 Controls)
 
 | Category | Count | Components |
 |---|---:|---|
@@ -18,12 +18,13 @@ All non-visual components use **zero-overhead opt-in codegen**: dependencies, ca
 | **Data** | 1 | `TDataGrid` (sortable, selectable table with live `TDataSource` / service binding) |
 | **Business** | 1 | `TFormBuilder` (structured printable business form -> text, PDF, or `TPrinter`) |
 | **EnterpriseAI** | 1 | `TChatView` (streaming LLM chatbot window bound to `TAwsBedrock` or `TLlmClient`) |
-| **3D & Director** | 4 | `TViewport3D` (Metal 3 `MTKView`, 4x MSAA, GPU Pick ID), `TMetalSurface` (raw `CAMetalLayer` host for `bgpu-metal`), `TBgpuViewport` (pure-Blood `bgpu-metal` 3D viewport), `TDirectorTimeline` (After Effects-style 3D director keyframe timeline) |
+| **Timeline & Media** | 2 | `TTimeline` (After Effects-grade generic multi-track keyframe, span & marker timeline backed by `visual_blood_timeline_ui`), `TDirectorTimeline` (3D-preset alias backed by `visual_blood_timeline_ui`) |
+| **3D & Scene** | 4 | `TViewport3D` (Metal 3 `MTKView` v0.10.3: Orbit / `Shift+Drag` Pan / `Option+Drag` & `Shift+Scroll` Dolly, 4x MSAA, `r32Uint` GPU Pick ID, RGB Translate + Rotate-Y Ring gizmos), `TMetalSurface` (raw `CAMetalLayer` host for `bgpu-metal`), `TBgpuViewport` (pure-Blood `bgpu-metal` + WGSL scaffold), `TAssetBrowser3D` (searchable `.glb` asset & preset bin panel) |
 | **Audio** | 27 | **13 Takt Atomic**: `TTransportPlay`, `TBpmSwing`, `TBankPage`, `TViewModeZoom`, `TBarClock`, `TTrackRail`, `TStepWaveCanvas`, `TStereoVuMeter`, `TOscilloscope`, `TTrackMixerDeck`, `TStepLockDeck`, `TStudioStatusBar`, `TShortcutBar` · **6 Takt Composite**: `TTransportBar`, `TAudioTimeline`, `TStereoMeterScope`, `TParamFaderDeck`, `TKeyHintBar`, `TTaktWorkbench` · **7 Audacity DAW Atomic** (`visual_blood_daw_ui`): `TAudacityTransport`, `TTrackHeaderRail`, `TWaveformTimeline`, `TDualLevelMeters`, `TEffectRackPanel`, `TSpectrumPlotter`, `TUndoHistoryPanel` · **1 Audacity DAW Composite**: `TAudacityWorkbench` |
 
 ---
 
-## Non-Visual Capability Components (74 Components)
+## Non-Visual Capability Components (76 Components)
 
 ### Data (18 Components)
 | Component | Backing Package / Engine | Highlights |
@@ -102,10 +103,12 @@ All non-visual components use **zero-overhead opt-in codegen**: dependencies, ca
 | `TAudioIoEngine` | `visual_blood_audio_io` (`pkg/audio_io`) | `[.Fs, .Env, .Scheduler]` | CoreAudio HAL device enum, lock-free full-duplex `AudioQueue` playback/recording, Apple `ExtAudioFile` (WAV/AIFF/CAF/M4A/MP3/ALAC) + pure-Blood FLAC streaming, TPDF dither & `TransportMixer` |
 | `TAudioRecorder` | `visual_blood_audio_io` (`pkg/audio_io`) | `[.Fs, .Env, .Scheduler]` | Reusable macOS microphone capture (`CaptureDevice`) with lock-free peak metering, input monitoring & `Null`/`Mock` CI test backends |
 
-### 3D & Director (1 Non-Visual + 4 Visual)
+### Timeline & Media / 3D & Scene (3 Non-Visual + 6 Visual)
 | Component | Backing Package / Engine | Caps | Highlights |
 |---|---|---|---|
-| `TScene3DDirector` | `blood-swift-kit` v0.10.0 Metal 3 C-ABI | `[.Fs, .Clock]` | Zero-overhead 3D scene director controller binding `TViewport3D`, `TMetalSurface`, `TBgpuViewport` & `TDirectorTimeline` |
+| `TAudioTimelineSync` | `blood-swift-kit` v0.10.3 `AVAudioPlayer` | `[]` | Timeline-synced native macOS audio playback (`audio_sync_load` / `play` / `pause` / `seek` / `set_volume` / `time` / `stop`) |
+| `TScene3DDirector` | `visual_blood_scene3d` (`pkg/scene3d`) + `visual_blood_timeline_ui` + `blood-swift-kit` v0.10.3 | `[.Fs, .Clock]` | Full 3D scene director binding `TViewport3D`, `TTimeline`, `StageObstacleGrid` clipping gate, `scene_brief.v1.json`, and `scene_to_timeline` adapter |
+| `TGlbLoader` | `visual_blood_scene3d` (`pkg/scene3d`) | `[.Fs]` | Lightweight standalone glTF 2.0 / `.glb` mesh & Linear Blend Skinning loader for simple 3D viewers without a timeline |
 
 ### EnterpriseAI, Auth, Observability & macOS (16 Components)
 - **EnterpriseAI (9)**: `TScheduler` (`pkg/schedule`), `TSwarmBus`, `TMailer` (`blood-mail`), `TSmtpMailer` (`jamesward/blood-smtp`, implicit-TLS port 465 + outbox), `TLlmClient` (`blood-open-responses` + `llama.blood`), `TVoiceRecorder` (`Vein`), `TJobQueue` (`systole`), `TWorkflowGraph` (`bloodgraph`), `TAgentRunner` (`dracula` with human approval gates)
@@ -125,6 +128,8 @@ Visual Blood's Audacity DAW stack is architected as **4 completely independent, 
 | `visual_blood_audio_dsp` | `pkg/audio_dsp` | `[]` | None | Radix-2 FFT/IFFT, STFT spectrograms (Linear/Log/Mel + Roseus/Classic/Grayscale), 27 Audacity DSP effects, 6 generators, LUFS/clip/silence analyzers, `EffectRack` |
 | `visual_blood_audio_io` | `pkg/audio_io` | `[.Fs, .Env, .Scheduler]` | `flac` (`.Blood`) + macOS `AudioToolbox`/`CoreAudio`/`CoreFoundation` | CoreAudio device enum, full-duplex playback & mic capture (`Live`/`Null`/`Mock`), streaming WAV/FLAC/AIFF/CAF/M4A/MP3 codecs, TPDF dither, `TransportMixer` |
 | `visual_blood_daw_ui` | `pkg/daw_ui` | `[]` | None | 7 atomic DAW canvas renderers (`TAudacityTransport`, `TTrackHeaderRail`, `TWaveformTimeline`, `TDualLevelMeters`, `TEffectRackPanel`, `TSpectrumPlotter`, `TUndoHistoryPanel`) + unified mouse/scroll/pinch/key workbench dispatcher |
+| `visual_blood_timeline_ui` | `pkg/timeline_ui` | `[]` | None | Generic After Effects-grade timeline engine (sticky Time Ruler, pinned rows, collapsible layers & subtracks, ruler-only scrub, diamond keyframes, trimmable spans, scrollbars & pinch zoom) with zero 3D or audio dependencies |
+| `visual_blood_scene3d` | `pkg/scene3d` | `[]` | `visual_blood_timeline_ui` (`[]`) | Series-agnostic pure-Blood 3D engine: glTF 2.0 / `.glb` + LBS skinning + `Head` bone mounting, scene graph, `C²` Catmull-Rom splines, gizmo & overlay meshes, `StageObstacleGrid` clipping detector, `CameraController`, flat Metal 3 render packets, `scene_brief.v1.json`, and `scene_to_timeline` adapter |
 
 ### Importing Any Package Standalone (`package.blood`)
 

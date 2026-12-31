@@ -1,6 +1,6 @@
 # AGENTS.md — Visual Blood
 
-Native macOS GUI (AppKit and SwiftUI) & CLI workspace written in **Blood `0.0.25`**.
+Native macOS GUI (AppKit and SwiftUI) & CLI workspace written in **Blood `0.0.28`**.
 
 ## Architecture
 

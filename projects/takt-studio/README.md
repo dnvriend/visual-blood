@@ -1,6 +1,6 @@
 # TaktStudio — Composable Audio / DAW Workbench for Visual Blood
 
-Built 100% in pure Blood `0.0.25` using **13 atomic Audio UI components** grouped into **5 reusable `TFrame` sub-frames** inside **`TaktFrame`**, bound to one shared **`TAudioEngine`** (live macOS CoreAudio + 10-voice synth + multi-format audio loader + `.toml` persistence + lossless `.flac` bounce).
+Built 100% in pure Blood `0.0.28` using **13 atomic Audio UI components** grouped into **5 reusable `TFrame` sub-frames** inside **`TaktFrame`**, bound to one shared **`TAudioEngine`** (live macOS CoreAudio + 10-voice synth + multi-format audio loader + `.toml` persistence + lossless `.flac` bounce).
 
 ## Component Hierarchy (Visual `TFrame` Composition)
 

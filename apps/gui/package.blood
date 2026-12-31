@@ -9,11 +9,13 @@ Package {
         Dep { name: "visual_blood_core", caps: [] }
         Dep { name: "visual_blood_audio_ui", caps: [] }
         Dep { name: "visual_blood_daw_ui", caps: [] }
+        Dep { name: "visual_blood_timeline_ui", caps: [] }
+        Dep { name: "visual_blood_scene3d", caps: [] }
         Dep {
             name: "blood_swift_kit"
             source: .Git {
                 url: "file:///Users/dennisvriend/projects/blood-swift-kit"
-                tag: "v0.10.0"
+                tag: "v0.10.3"
                 path: "pkg/blood_swift_kit"
             }
             caps: []

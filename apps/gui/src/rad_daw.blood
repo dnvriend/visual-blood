@@ -217,7 +217,7 @@ pub fn emit_daw_pkg_deps(project: visual_blood_core.Project) -> str {
         out = "${out}        Dep {\n            name: \"visual_blood_daw_ui\"\n            caps: []\n        }\n"
     }
     if project_has_daw_store(project) {
-        out = "${out}        Dep {\n            name: \"visual_blood_audio_store\"\n            caps: [.Fs, .Clock, .Stdio]\n        }\n"
+        out = "${out}        Dep {\n            name: \"visual_blood_audio_store\"\n            caps: [.Fs, .Clock, .Random, .Stdio]\n        }\n"
     }
     if project_has_daw_dsp(project) {
         out = "${out}        Dep {\n            name: \"visual_blood_audio_dsp\"\n            caps: []\n        }\n"
@@ -341,7 +341,7 @@ pub fn stage_daw_workspace(project: visual_blood_core.Project, root: str) -> boo
         list_str = "${list_str}\"${members[i]}\""
         i = i + 1
     }
-    let ws = "Workspace {\n    toolchain: \"0.0.25\"\n    members: [${list_str}]\n}\n"
+    let ws = "Workspace {\n    toolchain: \"0.0.28\"\n    members: [${list_str}]\n}\n"
     let ws_res: Result<(), str> = try {
         std.sys.write_text("${root}/workspace.blood", ws)?
         .Ok(())

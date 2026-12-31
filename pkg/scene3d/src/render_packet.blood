@@ -1,0 +1,469 @@
+/// Pure-Blood flat render-packet builder for `metal_viewport` / `bgpu-metal`.
+/// Emits active GLB instances, floor grid, XYZ axes, C² splines, waypoint handles,
+/// facing/tangent/Look-At rays, weapon/damage hint visualizers, and camera frustums.
+namespace visual_blood_scene3d
+
+pub const PICK_NONE: u32 = 0
+pub const PICK_LAYER_BASE: u32 = 100
+pub const PICK_GIZMO_X: u32 = 2001
+pub const PICK_GIZMO_Y: u32 = 2002
+pub const PICK_GIZMO_Z: u32 = 2003
+pub const PICK_GIZMO_ROT_Y: u32 = 2004
+pub const PICK_WAYPOINT_BASE: u32 = 10000
+pub const PICK_LOOKAT_BASE: u32 = 50000
+
+pub const MESH_SLOT_MARKER: u32 = 0u32
+pub const MESH_SLOT_ARROW: u32 = 0xffff_fffeu32
+pub const MESH_SLOT_STANDIN: u32 = 0xffff_fffdu32
+pub const MESH_SLOT_RING: u32 = 0xffff_fffcu32
+
+@derive(Copy)
+pub struct MeshInstance {
+    pub mesh_slot: u32
+    pub model: Mat4
+    pub tint: [f32; 4]
+    pub pick_id: u32
+    pub is_marker: bool
+}
+
+@derive(Copy)
+pub struct PickHandle {
+    pub pick_id: u32
+    pub layer_index: u64
+    pub wp_index: u64
+    pub is_lookat: bool
+    pub pos: Vec3
+    pub radius: f64
+}
+
+pub struct RenderFramePacket {
+    pub t: f64
+    pub instances: Vec<MeshInstance>
+    pub solid_lines: Vec<f32>   // 7 f32/vert: x, y, z, r, g, b, a
+    pub dashed_lines: Vec<f32>  // 7 f32/vert: x, y, z, r, g, b, a
+    pub handles: Vec<PickHandle>
+}
+
+priv fn push_line(mut out: Vec<f32>, a: Vec3, b: Vec3, r: f32, g: f32, bl: f32, alpha: f32) {
+    out.push(a.x.to_f32()); out.push(a.y.to_f32()); out.push(a.z.to_f32())
+    out.push(r); out.push(g); out.push(bl); out.push(alpha)
+    out.push(b.x.to_f32()); out.push(b.y.to_f32()); out.push(b.z.to_f32())
+    out.push(r); out.push(g); out.push(bl); out.push(alpha)
+}
+
+priv fn push_arrow(mut out: Vec<f32>, origin: Vec3, tip: Vec3, head_len: f64, r: f32, g: f32, bl: f32) {
+    push_line(mut out, origin, tip, r, g, bl, 1.0)
+    let dir = tip.sub(origin).normalize()
+    let ref_up = if dir.y.abs() > 0.9 { vec3(1.0, 0.0, 0.0) } else { vec3(0.0, 1.0, 0.0) }
+    let side = dir.cross(ref_up).normalize()
+    let up = side.cross(dir).normalize()
+    let back = tip.sub(dir.scale(head_len))
+    let w = head_len * 0.4
+    push_line(mut out, tip, back.add(side.scale(w)), r, g, bl, 1.0)
+    push_line(mut out, tip, back.sub(side.scale(w)), r, g, bl, 1.0)
+    push_line(mut out, tip, back.add(up.scale(w)), r, g, bl, 1.0)
+    push_line(mut out, tip, back.sub(up.scale(w)), r, g, bl, 1.0)
+}
+
+priv fn push_ring(mut out: Vec<f32>, center: Vec3, radius: f64, r: f32, g: f32, bl: f32, segs: u64) {
+    for k in 0u64..segs {
+        let a0 = (k.to_f64() / segs.to_f64()) * 2.0 * PI
+        let a1 = ((k + 1u64).to_f64() / segs.to_f64()) * 2.0 * PI
+        let (s0, c0) = a0.sin_cos()
+        let (s1, c1) = a1.sin_cos()
+        let p0 = vec3(center.x + c0 * radius, center.y, center.z + s0 * radius)
+        let p1 = vec3(center.x + c1 * radius, center.y, center.z + s1 * radius)
+        push_line(mut out, p0, p1, r, g, bl, 1.0)
+    }
+}
+
+priv fn push_camera_frustum(mut out: Vec<f32>, pose: EvaluatedPose, fov_deg: f64, is_active: bool, dist: f64) {
+    let (r, g, b) = if is_active { (1.0f32, 0.85f32, 0.25f32) } else { (0.62f32, 0.68f32, 0.78f32) }
+    let half_h = (fov_deg * 0.5 * PI / 180.0).tan() * dist
+    let half_w = half_h * (16.0 / 9.0)
+    let c = pose.pos.add(pose.facing.scale(dist))
+    let tl = c.sub(pose.right.scale(half_w)).add(pose.up.scale(half_h))
+    let tr = c.add(pose.right.scale(half_w)).add(pose.up.scale(half_h))
+    let br = c.add(pose.right.scale(half_w)).sub(pose.up.scale(half_h))
+    let bl = c.sub(pose.right.scale(half_w)).sub(pose.up.scale(half_h))
+    push_line(mut out, pose.pos, tl, r, g, b, 1.0)
+    push_line(mut out, pose.pos, tr, r, g, b, 1.0)
+    push_line(mut out, pose.pos, br, r, g, b, 1.0)
+    push_line(mut out, pose.pos, bl, r, g, b, 1.0)
+    push_line(mut out, tl, tr, r, g, b, 1.0)
+    push_line(mut out, tr, br, r, g, b, 1.0)
+    push_line(mut out, br, bl, r, g, b, 1.0)
+    push_line(mut out, bl, tl, r, g, b, 1.0)
+    // Up chevron
+    let top_mid = tl.add(tr).scale(0.5)
+    push_line(mut out, tl.lerp(tr, 0.35), top_mid.add(pose.up.scale(dist * 0.17)), r, g, b, 1.0)
+    push_line(mut out, tl.lerp(tr, 0.65), top_mid.add(pose.up.scale(dist * 0.17)), r, g, b, 1.0)
+}
+
+priv fn layer_tint(kind: LayerKind, auth: Authority, selected: bool) -> [f32; 4] {
+    if selected { return [1.18, 1.10, 0.92, 1.0] }
+    match kind {
+        .Stage => [0.95, 0.95, 0.98, 1.0]
+        .Ship => match auth { .Locked => [1.0, 1.0, 1.0, 1.0], _ => [0.96, 0.99, 1.04, 1.0] }
+        .Fleet => [0.94, 0.98, 1.12, 1.0]
+        .Character => [1.02, 0.96, 0.92, 1.0]
+        .Camera => [1.0, 0.88, 0.35, 1.0]
+    }
+}
+
+priv fn layer_path_color(idx: u64, selected: bool) -> (f32, f32, f32) {
+    if selected { return (1.0, 0.88, 0.24) }
+    match idx % 4u64 {
+        0u64 => (0.18, 0.88, 1.0)
+        1u64 => (0.35, 0.95, 0.62)
+        2u64 => (0.98, 0.56, 0.24)
+        _ => (0.76, 0.54, 1.0)
+    }
+}
+
+/// Build the complete 3D render packet for `project` at time `t`.
+/// `mesh_slots` maps each `layer_index` to its uploaded GPU mesh handle (`0` = fallback diamond marker).
+pub fn build_render_packet(
+    project: SceneProject,
+    eval: EvaluatedScene,
+    mesh_slots: [u32],
+    selected_layer_id: str = "",
+    selected_pick_id: u32 = 0,
+    show_gizmos: bool = true,
+    selected_wp_idx: i64 = -1,
+    head_slots: [u32] = [],
+    head_y_offsets: [f64] = [],
+    hide_camera_id: str = "",
+    head_local_mats: [Option<Mat4>] = [],
+) -> RenderFramePacket {
+    let instances: Vec<MeshInstance> = []
+    let solid: Vec<f32> = Vec.with_capacity(4096)
+    let dashed: Vec<f32> = Vec.with_capacity(1024)
+    let handles: Vec<PickHandle> = []
+
+    let is_stage_mode = project.mode is .Stage
+    let has_stage_mesh = false
+    for l in project.layers {
+        if l.kind is .Stage && l.visible && !l.asset_path.is_empty() { has_stage_mesh = true }
+    }
+    let gizmo_unit = if is_stage_mode { 0.35 } else { 1.0 }
+
+    // 1. Floor grid + RGB XYZ world axes (subtle compact axes when a 3D Stage room mesh is visible)
+    if show_gizmos {
+        if !has_stage_mesh {
+            let half: i32 = if is_stage_mode { 10 } else { 20 }
+            let gstep: i32 = if is_stage_mode { 1 } else { 2 }
+            let hf = half.to_f64()
+            let i: i32 = -half
+            while i <= half {
+                let f = i.to_f64()
+                let major = (i % (gstep * 2i32)) == 0i32
+                let c: f32 = if major { 0.26 } else { 0.14 }
+                let b: f32 = if major { 0.36 } else { 0.21 }
+                if i != 0i32 {
+                    push_line(mut solid, vec3(f, 0.0, -hf), vec3(f, 0.0, hf), c * 0.78, c * 0.90, b, 1.0)
+                    push_line(mut solid, vec3(-hf, 0.0, f), vec3(hf, 0.0, f), c * 0.78, c * 0.90, b, 1.0)
+                } else {
+                    push_line(mut solid, vec3(-hf, 0.0, 0.0), vec3(0.0, 0.0, 0.0), 0.32, 0.16, 0.16, 1.0)
+                    push_line(mut solid, vec3(0.0, 0.0, -hf), vec3(0.0, 0.0, 0.0), 0.16, 0.20, 0.38, 1.0)
+                }
+                i += gstep
+            }
+        }
+        let alen = if is_stage_mode { 2.0 } else { 7.0 }
+        let ahead = if is_stage_mode { 0.18 } else { 0.5 }
+        push_arrow(mut solid, vec3(0.0, 0.02, 0.0), vec3(alen, 0.02, 0.0), ahead, 1.0, 0.24, 0.24)
+        push_arrow(mut solid, vec3(0.0, 0.0, 0.0), vec3(0.0, alen, 0.0), ahead, 0.24, 0.95, 0.36)
+        push_arrow(mut solid, vec3(0.0, 0.02, 0.0), vec3(0.0, 0.02, alen), ahead, 0.28, 0.56, 1.0)
+    }
+
+    // 2. Layers: instances, splines, waypoints, facing/tangent/Look-At rays, camera frustums
+    for ev_l in eval.layers {
+        let li = ev_l.layer_index
+        let layer = project.layers[li]
+        let is_sel = layer.id == selected_layer_id
+        let raw_slot: u32 = if li < mesh_slots.len() { mesh_slots[li] } else { 0u32 }
+        let slot: u32 = if raw_slot == 0u32 && layer.kind is .Character { MESH_SLOT_STANDIN } else { raw_slot }
+        // Stage room mesh uses pick_id = 0 so dragging empty wall/floor orbits smoothly instead of dragging the room
+        let pick_id = if layer.kind is .Stage { PICK_NONE } else { PICK_LAYER_BASE + li.to_u32() }
+
+        if ev_l.active {
+            if layer.kind is .Camera {
+                if show_gizmos && layer.id != hide_camera_id {
+                    let is_act_cam = layer.id == eval.active_camera_layer_id
+                    if !is_stage_mode || is_act_cam || is_sel {
+                        push_camera_frustum(mut solid, ev_l.pose, eval.active_fov_deg, is_act_cam, if is_stage_mode { 0.85 } else { 2.6 })
+                        let m = Mat4.from_basis_pos(ev_l.pose.right, ev_l.pose.up, ev_l.pose.facing, ev_l.pose.pos, 0.45 * gizmo_unit)
+                        instances.push(MeshInstance { mesh_slot: 0u32, model: m, tint: layer_tint(layer.kind, layer.authority, is_sel), pick_id, is_marker: true })
+                    }
+                }
+            } else {
+                // Primary mesh instance (stage, ship, fleet lead, character body)
+                let char_tint = if layer.kind is .Character && raw_slot == 0u32 && !is_sel {
+                    let (cr, cg, cb) = layer_path_color(li, false)
+                    [cr, cg, cb, 1.0f32]
+                } else {
+                    layer_tint(layer.kind, layer.authority, is_sel)
+                }
+                instances.push(MeshInstance {
+                    mesh_slot: slot,
+                    model: ev_l.pose.model,
+                    tint: char_tint,
+                    pick_id,
+                    is_marker: raw_slot == 0u32,
+                })
+                // Mounted 3D talking head (`factory/3d/heads/<head_char>/head.glb`) on Character neck/Head bone
+                if layer.kind is .Character && li < head_slots.len() && head_slots[li] != 0u32 {
+                    let hm = if li < head_local_mats.len() && head_local_mats[li] is .Some(hlm) && ev_l.look_target.is_none() {
+                        // Exact Godot BoneAttachment3D("Head") transform relative to actor root!
+                        ev_l.pose.model.mul(hlm)
+                    } else {
+                        let hy = if li < head_y_offsets.len() && head_y_offsets[li] > 0.2 { head_y_offsets[li] } else { 1.62 }
+                        let head_facing = match ev_l.look_target {
+                            .Some(tp) => {
+                                let d = tp.sub(ev_l.pose.pos.add(vec3(0.0, hy, 0.0)))
+                                if d.len_sq() > 1e-6 { d.normalize() } else { ev_l.pose.facing }
+                            }
+                            .None => ev_l.pose.facing
+                        }
+                        build_head_model(ev_l.pose.pos, hy, layer.head_scale, head_facing)
+                    }
+                    instances.push(MeshInstance {
+                        mesh_slot: head_slots[li],
+                        model: hm,
+                        tint: if is_sel { [1.08f32, 1.04, 0.96, 1.0] } else { [1.0f32, 1.0, 1.0, 1.0] },
+                        pick_id,
+                        is_marker: false,
+                    })
+                }
+                // Fleet wingmen
+                for wm in ev_l.wingmen {
+                    instances.push(MeshInstance {
+                        mesh_slot: slot,
+                        model: wm.model,
+                        tint: [0.92, 0.96, 1.10, 1.0],
+                        pick_id,
+                        is_marker: raw_slot == 0u32,
+                    })
+                    if show_gizmos {
+                        push_line(mut solid, ev_l.pose.pos, wm.pos, 0.42, 0.58, 0.88, 0.65)
+                    }
+                }
+            }
+
+            // Gizmos for active non-Stage layers
+            if show_gizmos && !(layer.kind is .Stage) {
+                if !is_stage_mode {
+                    // Ground drop-line
+                    push_line(mut solid, ev_l.pose.pos, vec3(ev_l.pose.pos.x, 0.0, ev_l.pose.pos.z), 0.45, 0.52, 0.64, 0.8)
+                }
+                // Velocity tangent (teal) & Facing arrow (emerald)
+                if !(layer.kind is .Camera) {
+                    if !is_stage_mode {
+                        push_arrow(mut solid, ev_l.pose.pos, ev_l.pose.pos.add(ev_l.pose.tangent.scale(4.2)), 0.48, 0.18, 0.92, 0.72)
+                        let nose = ev_l.pose.pos.add(ev_l.pose.facing.scale(2.4))
+                        push_arrow(mut solid, nose, nose.add(ev_l.pose.facing.scale(3.2)), 0.55, 0.26, 1.0, 0.36)
+                    } else {
+                        let chest = ev_l.pose.pos.add(vec3(0.0, 1.2, 0.0))
+                        push_arrow(mut solid, chest, chest.add(ev_l.pose.facing.scale(0.65)), 0.12, 0.26, 1.0, 0.36)
+                    }
+                }
+                // Dashed Look-At ray + draggable Look-At pin (hide active camera's own Look-At ray when looking through its lens)
+                let show_la = !(layer.kind is .Camera && (layer.id == hide_camera_id || (is_stage_mode && !is_sel && layer.id != eval.active_camera_layer_id)))
+                if show_la && ev_l.look_target is .Some(tp) {
+                    push_line(mut dashed, ev_l.pose.pos, tp, 1.0, 0.76, 0.18, 1.0)
+                    let lpid = PICK_LOOKAT_BASE + li.to_u32()
+                    let lsel = selected_pick_id == lpid
+                    let pin_sc = (if lsel { 0.68 } else { 0.48 }) * gizmo_unit
+                    let pin_m = Mat4.from_basis_pos(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0), tp, pin_sc)
+                    let pin_tint = if lsel { [1.0f32, 0.95, 0.30, 1.0] } else { [1.0f32, 0.34, 0.66, 1.0] }
+                    instances.push(MeshInstance { mesh_slot: 0u32, model: pin_m, tint: pin_tint, pick_id: lpid, is_marker: true })
+                    push_ring(mut solid, tp, 0.95 * gizmo_unit, 1.0, 0.34, 0.66, 20)
+                    push_line(mut solid, tp, vec3(tp.x, 0.0, tp.z), 0.9, 0.30, 0.55, 0.7)
+                    handles.push(PickHandle { pick_id: lpid, layer_index: li, wp_index: 0, is_lookat: true, pos: tp, radius: 0.9 * gizmo_unit })
+                }
+            }
+        }
+
+        // 3D C² spline path + waypoint pins for visible layers with >= 2 waypoints
+        // (In Stage mode, only show Camera splines for the active or selected camera so inactive cuts stay clean)
+        let show_spline = show_gizmos && layer.visible && layer.waypoints.len() >= 2 && !(layer.kind is .Stage)
+            && layer.id != hide_camera_id
+            && !(is_stage_mode && layer.kind is .Camera && !is_sel && layer.id != eval.active_camera_layer_id)
+        if show_spline {
+            let (pr, pg, pb) = layer_path_color(li, is_sel)
+            let t0 = layer.waypoints[0].t
+            let t1 = layer.waypoints[layer.waypoints.len() - 1].t
+            let segs: u64 = 48
+            let (prev_p, _) = eval_layer_world_pos(project, li, t0)
+            for k in 1u64..(segs + 1u64) {
+                let tk = t0 + (t1 - t0) * (k.to_f64() / segs.to_f64())
+                let (cur_p, _) = eval_layer_world_pos(project, li, tk)
+                push_line(mut solid, prev_p, cur_p, pr, pg, pb, 1.0)
+                prev_p = cur_p
+            }
+            for wi in 0u64..layer.waypoints.len() {
+                let (wp_world, _) = eval_layer_world_pos(project, li, layer.waypoints[wi].t)
+                let wpid = PICK_WAYPOINT_BASE + (li * 100u64 + wi).to_u32()
+                let wsel = selected_pick_id == wpid
+                let sc = (if wsel { 0.54 } else { 0.34 }) * gizmo_unit
+                let wm = Mat4.from_basis_pos(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0), wp_world, sc)
+                let wtint = if wsel { [1.0f32, 0.92, 0.22, 1.0] } else { [pr, pg, pb, 1.0] }
+                instances.push(MeshInstance { mesh_slot: 0u32, model: wm, tint: wtint, pick_id: wpid, is_marker: true })
+                push_line(mut solid, wp_world, vec3(wp_world.x, 0.0, wp_world.z), pr * 0.55, pg * 0.55, pb * 0.65, 0.8)
+                handles.push(PickHandle { pick_id: wpid, layer_index: li, wp_index: wi, is_lookat: false, pos: wp_world, radius: 0.72 * gizmo_unit })
+            }
+        }
+    }
+
+    // 3. Active Weapon / Damage Hint Visualizers at `[t_start, t_end]`
+    if show_gizmos {
+        for h in eval.active_hints {
+            let .Some(si) = project.find_layer_index(h.layer_id.clone()) else { continue }
+            let src = eval.layers[si].pose.pos
+            let dst = if !h.target_layer_id.is_empty() {
+                match project.find_layer_index(h.target_layer_id.clone()) {
+                    .Some(ti) => eval.layers[ti].pose.pos
+                    .None => src.add(eval.layers[si].pose.facing.scale(8.0))
+                }
+            } else {
+                src.add(eval.layers[si].pose.facing.scale(6.0))
+            }
+            let span = if h.t_end > h.t_start { h.t_end - h.t_start } else { 1.0 }
+            let u = clamp01((eval.t - h.t_start) / span)
+            match h.kind {
+                .Phaser => {
+                    // Pulsing bright orange-amber twin phaser beam
+                    push_line(mut solid, src, dst, 1.0, 0.58, 0.10, 1.0)
+                    push_line(mut solid, src.add(vec3(0.0, 0.12, 0.0)), dst.add(vec3(0.0, 0.12, 0.0)), 1.0, 0.86, 0.35, 1.0)
+                    push_ring(mut solid, dst, 1.1 + 0.3 * (u * 12.0).sin().abs(), 1.0, 0.65, 0.18, 16)
+                }
+                .Pulse => {
+                    // Rapid violet/amber pulse-phaser bolt train
+                    for b in 0u64..4u64 {
+                        let bu = clamp01(u * 1.4 - b.to_f64() * 0.18)
+                        let bu2 = clamp01(bu + 0.12)
+                        if bu < bu2 {
+                            let p0 = src.lerp(dst, bu)
+                            let p1 = src.lerp(dst, bu2)
+                            push_line(mut solid, p0, p1, 0.78, 0.38, 1.0, 1.0)
+                            push_line(mut solid, p0.add(vec3(0.0, 0.10, 0.0)), p1.add(vec3(0.0, 0.10, 0.0)), 1.0, 0.85, 1.0, 1.0)
+                        }
+                    }
+                }
+                .Torpedo => {
+                    // Curving dotted torpedo arc + bright warhead diamond at current u
+                    let mid = src.lerp(dst, 0.5).add(vec3(0.0, 2.8, 0.0))
+                    let steps: u64 = 16
+                    let prev = src
+                    for k in 1u64..(steps + 1u64) {
+                        let s = k.to_f64() / steps.to_f64()
+                        let q0 = src.lerp(mid, s)
+                        let q1 = mid.lerp(dst, s)
+                        let pt = q0.lerp(q1, s)
+                        push_line(mut dashed, prev, pt, 1.0, 0.36, 0.14, 1.0)
+                        prev = pt
+                    }
+                    let q0 = src.lerp(mid, u)
+                    let q1 = mid.lerp(dst, u)
+                    let head = q0.lerp(q1, u)
+                    let hm = Mat4.from_basis_pos(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0), head, 0.42)
+                    instances.push(MeshInstance { mesh_slot: 0u32, model: hm, tint: [1.0, 0.48, 0.14, 1.0], pick_id: PICK_NONE, is_marker: true })
+                }
+                .ShieldHit => {
+                    let rad = 2.6 + 0.6 * (u * PI).sin()
+                    push_ring(mut solid, src, rad, 0.35, 0.78, 1.0, 24)
+                    push_ring(mut solid, src.add(vec3(0.0, 0.4, 0.0)), rad * 0.82, 0.55, 0.90, 1.0, 24)
+                }
+                .Scorch | .Breach | .SeverPart | .Breakup => {
+                    let rad = 1.4 + u * 2.4
+                    push_ring(mut solid, src, rad, 1.0, 0.28, 0.08, 20)
+                    push_line(mut solid, src.sub(vec3(rad, 0.0, 0.0)), src.add(vec3(rad, 0.0, 0.0)), 1.0, 0.62, 0.12, 1.0)
+                    push_line(mut solid, src.sub(vec3(0.0, rad, 0.0)), src.add(vec3(0.0, rad, 0.0)), 1.0, 0.62, 0.12, 1.0)
+                }
+                _ => ()
+            }
+        }
+    }
+
+    // 4. Pickable 3-Axis RGB Translate Gizmo on the currently selected layer or waypoint
+    if show_gizmos && !selected_layer_id.is_empty() {
+        if project.find_layer_index(selected_layer_id) is .Some(sli) {
+            if !(project.layers[sli].kind is .Stage) {
+                let raw_gp = if selected_wp_idx >= 0 && selected_wp_idx.to_u64() < project.layers[sli].waypoints.len() {
+                    let (wp_w, _) = eval_layer_world_pos(project, sli, project.layers[sli].waypoints[selected_wp_idx.to_u64()].t)
+                    wp_w
+                } else {
+                    eval.layers[sli].pose.pos
+                }
+                // Lift gizmo to chest/shoulder height (y+1.15m) on standing Characters so arrows sit above tables & floor
+                let gizmo_pos = if project.layers[sli].kind is .Character && selected_wp_idx < 0 {
+                    raw_gp.add(vec3(0.0, 1.15, 0.0))
+                } else {
+                    raw_gp
+                }
+                let glen = if is_stage_mode { 0.85 } else { 4.4 }
+                let mx = Mat4.from_basis_pos(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0), gizmo_pos, glen)
+                let my = Mat4.from_basis_pos(vec3(0.0, 1.0, 0.0), vec3(-1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0), gizmo_pos, glen)
+                let mz = Mat4.from_basis_pos(vec3(0.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), vec3(-1.0, 0.0, 0.0), gizmo_pos, glen)
+                let gx_tint = if selected_pick_id == PICK_GIZMO_X { [1.0f32, 0.92, 0.35, 1.0] } else { [1.0f32, 0.22, 0.22, 1.0] }
+                let gy_tint = if selected_pick_id == PICK_GIZMO_Y { [1.0f32, 0.92, 0.35, 1.0] } else { [0.22f32, 1.0, 0.36, 1.0] }
+                let gz_tint = if selected_pick_id == PICK_GIZMO_Z { [1.0f32, 0.92, 0.35, 1.0] } else { [0.28f32, 0.60, 1.0, 1.0] }
+                instances.push(MeshInstance { mesh_slot: MESH_SLOT_ARROW, model: mx, tint: gx_tint, pick_id: PICK_GIZMO_X, is_marker: true })
+                instances.push(MeshInstance { mesh_slot: MESH_SLOT_ARROW, model: my, tint: gy_tint, pick_id: PICK_GIZMO_Y, is_marker: true })
+                instances.push(MeshInstance { mesh_slot: MESH_SLOT_ARROW, model: mz, tint: gz_tint, pick_id: PICK_GIZMO_Z, is_marker: true })
+                // Center origin handle diamond
+                let mc = Mat4.from_basis_pos(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0), gizmo_pos, if is_stage_mode { 0.12 } else { 0.42 })
+                instances.push(MeshInstance { mesh_slot: MESH_SLOT_MARKER, model: mc, tint: [1.0, 0.92, 0.32, 1.0], pick_id: PICK_LAYER_BASE + sli.to_u32(), is_marker: true })
+
+                // Pickable 3D Rotate-Y Torus/Ring Gizmo (`PICK_GIZMO_ROT_Y = 2004`)
+                let ring_pos = if project.layers[sli].kind is .Character {
+                    raw_gp.add(vec3(0.0, 0.95, 0.0))
+                } else {
+                    raw_gp
+                }
+                let ring_r = if project.layers[sli].kind is .Character { 0.65 }
+                    else if is_stage_mode { 0.55 }
+                    else { 3.6 }
+                let mr = Mat4.from_basis_pos(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0), ring_pos, ring_r)
+                let gr_tint = if selected_pick_id == PICK_GIZMO_ROT_Y { [1.0f32, 0.95, 0.30, 1.0] } else { [0.24f32, 0.95, 0.45, 1.0] }
+                instances.push(MeshInstance { mesh_slot: MESH_SLOT_RING, model: mr, tint: gr_tint, pick_id: PICK_GIZMO_ROT_Y, is_marker: true })
+                // Orientation tick on the Rotate-Y ring pointing along the selected layer's current yaw
+                let fdir = eval.layers[sli].pose.facing
+                let f_xz = vec3(fdir.x, 0.0, fdir.z)
+                let f_u = if f_xz.len_sq() > 1e-6 { f_xz.normalize() } else { vec3(0.0, 0.0, 1.0) }
+                push_arrow(mut solid, ring_pos.add(f_u.scale(ring_r * 0.85)), ring_pos.add(f_u.scale(ring_r * 1.45)), ring_r * 0.18, 0.30, 1.0, 0.52)
+            }
+        }
+    }
+
+    RenderFramePacket { t: eval.t, instances, solid_lines: solid, dashed_lines: dashed, handles }
+}
+
+/// CPU ray-pick fallback against waypoint/Look-At handles.
+pub fn pick_handle_ray(handles: [PickHandle], ray: Ray) -> Option<PickHandle> {
+    let best_t = 1e20
+    let best: Option<PickHandle> = .None
+    for h in handles {
+        if ray_sphere(ray, h.pos, h.radius) is .Some(ht) {
+            if ht < best_t {
+                best_t = ht
+                best = .Some(h)
+            }
+        }
+    }
+    best
+}
+
+/// Pack instances into flat `f32` array (22 floats per instance: 16 mat + 4 tint + mesh_slot + pick_id).
+pub fn pack_instances_f32(instances: [MeshInstance]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(instances.len() * 22u64)
+    for inst in instances {
+        let cols = inst.model.to_f32_cols()
+        for c in cols { out.push(c) }
+        for t in inst.tint { out.push(t) }
+        out.push(inst.mesh_slot.to_f32())
+        out.push(inst.pick_id.to_f32())
+    }
+    out
+}

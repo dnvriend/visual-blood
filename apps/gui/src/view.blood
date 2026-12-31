@@ -208,7 +208,7 @@ fn render_component_node(c: visual_blood_core.Component, action_prefix: str) -> 
                             blood_swift_kit.symbol("cube.fill"),
                             blood_swift_kit.text("3D Metal Viewport (${vp_id})", "bold"),
                             blood_swift_kit.spacer(),
-                            blood_swift_kit.badge("Metal 3 · 4x MSAA · GPU Pick"),
+                            blood_swift_kit.badge("Metal 3 v0.10.3 · 4x MSAA · Pick & Gizmos"),
                         ]),
                         "#161C26",
                         "primary",
@@ -248,9 +248,37 @@ fn render_component_node(c: visual_blood_core.Component, action_prefix: str) -> 
                 6.0
             )
         },
+        "TAssetBrowser3D" => {
+            let root_dir = if c.text.trim().is_empty() { "assets" } else { c.text.trim() }
+            blood_swift_kit.with_chrome(
+                blood_swift_kit.vstack(4.0, 6.0, [
+                    blood_swift_kit.hstack(6.0, 2.0, [
+                        blood_swift_kit.symbol("shippingbox.fill"),
+                        blood_swift_kit.text("${c.label}", "bold"),
+                        blood_swift_kit.spacer(),
+                        blood_swift_kit.badge(root_dir),
+                    ]),
+                    blood_swift_kit.divider(),
+                    blood_swift_kit.icon_row("ship_hero.glb", "cube.fill", "blue", 8.0, true, "Mesh · GLB", act, "ship_hero.glb"),
+                    blood_swift_kit.icon_row("stage_set.glb", "square.3.layers.3d", "orange", 8.0, false, "Stage · GLB", act, "stage_set.glb"),
+                    blood_swift_kit.icon_row("actor_rigged.glb", "figure.stand", "green", 8.0, false, "Skinned · GLB", act, "actor_rigged.glb"),
+                ]),
+                "#11151C",
+                "primary",
+                "#2B384C",
+                6.0
+            )
+        },
+        "TTimeline" => {
+            let model = visual_blood_timeline_ui.TimelineModel.demo_after_effects()
+            let cmds = visual_blood_timeline_ui.encode_timeline_draw_json(model, 680.0, 148.0)
+            blood_swift_kit.draw_view_interactive(cmds, 680.0, 148.0, act, "crosshair", false)
+        },
         "TDirectorTimeline" => {
-            let cmds = "[{\"op\":\"rect\",\"x\":0,\"y\":0,\"w\":680,\"h\":140,\"fill\":\"#11151C\"},{\"op\":\"rect\",\"x\":0,\"y\":0,\"w\":680,\"h\":22,\"fill\":\"#18202B\"},{\"op\":\"text\",\"x\":10,\"y\":5,\"text\":\"AE DIRECTOR TIMELINE · 30 FPS\",\"color\":\"#8FA4BE\",\"size\":10},{\"op\":\"rect\",\"x\":140,\"y\":26,\"w\":530,\"h\":22,\"fill\":\"#221D15\"},{\"op\":\"text\",\"x\":10,\"y\":31,\"text\":\"Camera Cuts\",\"color\":\"#F6C36B\",\"size\":11},{\"op\":\"rect\",\"x\":156,\"y\":30,\"w\":280,\"h\":14,\"fill\":\"#E59A38\"},{\"op\":\"rect\",\"x\":140,\"y\":52,\"w\":530,\"h\":22,\"fill\":\"#131922\"},{\"op\":\"text\",\"x\":10,\"y\":57,\"text\":\"Ship 1\",\"color\":\"#DCE6F4\",\"size\":11},{\"op\":\"rect\",\"x\":170,\"y\":56,\"w\":340,\"h\":14,\"fill\":\"#28B8E8\"},{\"op\":\"rect\",\"x\":140,\"y\":78,\"w\":530,\"h\":22,\"fill\":\"#161D28\"},{\"op\":\"text\",\"x\":10,\"y\":83,\"text\":\"Look-At Target\",\"color\":\"#DCE6F4\",\"size\":11},{\"op\":\"rect\",\"x\":210,\"y\":82,\"w\":260,\"h\":14,\"fill\":\"#F26444\"},{\"op\":\"line\",\"x1\":320,\"y1\":0,\"x2\":320,\"y2\":140,\"stroke\":\"#FF4D4F\",\"width\":2}]"
-            blood_swift_kit.draw_view_interactive(cmds, 680.0, 140.0, act, "crosshair", false)
+            let scene = visual_blood_scene3d.demo_space_scene()
+            let model = visual_blood_scene3d.scene_to_timeline(scene, 3.2, "", [])
+            let cmds = visual_blood_timeline_ui.encode_timeline_draw_json(model, 680.0, 148.0)
+            blood_swift_kit.draw_view_interactive(cmds, 680.0, 148.0, act, "crosshair", false)
         },
         _ => blood_swift_kit.heading(c.label),
     }
@@ -403,7 +431,7 @@ fn build_welcome_center(s: IdeState) -> blood_swift_kit.Node {
     blood_swift_kit.with_style(
         blood_swift_kit.vstack(12.0, 24.0, [
             blood_swift_kit.heading("Visual Blood — Native macOS RAD IDE"),
-            blood_swift_kit.caption("100% pure Blood 0.0.25 native macOS visual RAD IDE."),
+            blood_swift_kit.caption("100% pure Blood 0.0.28 native macOS visual RAD IDE."),
             blood_swift_kit.divider(),
             blood_swift_kit.hstack(10.0, 0.0, [
                 blood_swift_kit.primary_button("New Project…", "open_new_project", ""),

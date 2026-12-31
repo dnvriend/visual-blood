@@ -256,14 +256,20 @@ pub fn scan_audio_dir(root_dir: str) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = []
     let exists = try { std.sys.Fs.exists(root_dir)? } catch { std.sys.IoError { .. } => false }
     if !exists { return out }
-    let opts = walk.Options.new([root_dir.clone()])
-    opts.max_depth = 6
+    let opts = walk.Options.from_strs([root_dir.clone()])
+    opts.max_depth = .Some(6)
     opts.no_ignore = true
-    let w = walk.Walk.new(opts)
+    let w = walk.Walk.new(move opts)
     while w.next() is .Some(entry) {
-        if entry.kind is .File && is_supported_audio_file(entry.name) {
-            out.push(entry.path.clone())
-            if out.len() >= 1000 { break }
+        if entry.kind is .File {
+            let name_opt: std.Option<str> = try { .Some(entry.name.to_str()?) } catch { std.Malformed { .. } => .None }
+            if name_opt is .Some(name_s) && is_supported_audio_file(name_s) {
+                let path_opt: std.Option<str> = try { .Some(entry.path.to_str()?) } catch { std.Malformed { .. } => .None }
+                if path_opt is .Some(path_s) {
+                    out.push(path_s)
+                    if out.len() >= 1000 { break }
+                }
+            }
         }
     }
     out

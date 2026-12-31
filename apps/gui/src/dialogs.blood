@@ -22,7 +22,7 @@ pub fn build_about_sheet() -> blood_swift_kit.Node {
         ]),
         blood_swift_kit.divider(),
         blood_swift_kit.hstack(6.0, 0.0, [
-            blood_swift_kit.badge("Blood 0.0.25"),
+            blood_swift_kit.badge("Blood 0.0.28"),
             blood_swift_kit.badge("BloodSwiftKit v${bsk_ver}"),
             blood_swift_kit.badge("100% Pure Blood"),
         ]),
@@ -262,7 +262,7 @@ pub fn build_new_project_sheet(d: NewProjectDraft) -> blood_swift_kit.Node {
             blood_swift_kit.symbol("folder.badge.plus"),
             blood_swift_kit.vstack(2.0, 0.0, [
                 blood_swift_kit.heading("New Visual Blood Project"),
-                blood_swift_kit.caption("Scaffold a pure-Blood 0.0.25 workspace with Makefile pipeline and app.vbf.json"),
+                blood_swift_kit.caption("Scaffold a pure-Blood 0.0.28 workspace with Makefile pipeline and app.vbf.json"),
             ]),
         ]),
         blood_swift_kit.divider(),

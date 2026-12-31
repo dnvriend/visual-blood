@@ -1,5 +1,5 @@
 Workspace {
-    toolchain: "0.0.25"
+    toolchain: "0.0.28"
     members: [
         "pkg/core",
         "pkg/audio_ui",
@@ -8,6 +8,8 @@ Workspace {
         "pkg/audio_dsp",
         "pkg/audio_io",
         "pkg/daw_ui",
+        "pkg/timeline_ui",
+        "pkg/scene3d",
         "pkg/drivers",
         "apps/cli",
         "apps/gui",

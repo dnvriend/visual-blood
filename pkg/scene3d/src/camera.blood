@@ -1,0 +1,138 @@
+/// Pure-Blood (`caps: []`) 3D viewport CameraController supporting:
+/// - Orbit (Left-Drag)
+/// - Pan / Strafe (`Shift + Left-Drag` / Right-Drag, camera-aligned right & up, natural grab sign)
+/// - True forward/backward Dolly (`Option + Left-Drag` / `Shift + Scroll`, shifts along look vector)
+/// - Smooth Zoom (Scroll wheel)
+/// - View Snaps (`0` Perspective, `1` Front, `2` Side, `3` Top)
+/// - Seamless Active-Cut -> Free-Cam pose adoption (zero camera jump!)
+namespace visual_blood_scene3d
+
+@derive(Copy, Eq, std.Json)
+pub enum ViewportCameraMode {
+    FreeCam,
+    ActiveCamera,
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum CameraSnapPreset {
+    Perspective0,
+    Front1,
+    Side2,
+    Top3,
+}
+
+@derive(Copy, std.Json)
+pub struct CameraController {
+    pub mode: ViewportCameraMode = .FreeCam
+    pub yaw: f64 = 0.56
+    pub pitch: f64 = 0.38
+    pub dist: f64 = 26.0
+    pub target: Vec3 = Vec3 { x: 0.0, y: 2.8, z: 0.5 }
+    pub fov_deg: f64 = 44.0
+    pub near_z: f64 = 0.10
+    pub far_z: f64 = 250.0
+}
+
+pub fn CameraController.for_mode(scene_mode: SceneMode) -> CameraController {
+    if scene_mode is .Stage {
+        CameraController {
+            mode: .FreeCam,
+            yaw: 0.14,
+            pitch: 0.22,
+            dist: 6.2,
+            target: vec3(0.0, 1.35, 1.8),
+            fov_deg: 46.0,
+            near_z: 0.10,
+            far_z: 180.0,
+        }
+    } else {
+        CameraController {}
+    }
+}
+
+pub fn CameraController.eye_pos(c: CameraController) -> Vec3 {
+    let (sp, cp) = c.pitch.sin_cos()
+    let (sy, cy) = c.yaw.sin_cos()
+    c.target.add(vec3(c.dist * cp * sy, c.dist * sp, c.dist * cp * cy))
+}
+
+pub fn CameraController.orbit(mut c: CameraController, dx: f64, dy: f64) {
+    c.mode = .FreeCam
+    c.yaw -= dx * 0.0065
+    c.pitch += dy * 0.0065
+    if c.pitch > 1.50 { c.pitch = 1.50 }
+    if c.pitch < -1.35 { c.pitch = -1.35 }
+}
+
+/// Camera-plane Pan / Strafe (`NSView` +dx=right, +dy=up; dragging right/up pulls scene right/up).
+pub fn CameraController.pan(mut c: CameraController, dx: f64, dy: f64) {
+    c.mode = .FreeCam
+    let eye = c.eye_pos()
+    let fwd = c.target.sub(eye).normalize()
+    let right = fwd.cross(vec3(0.0, 1.0, 0.0)).normalize()
+    let up = right.cross(fwd).normalize()
+    let sc = (if c.dist > 1.5 { c.dist } else { 1.5 }) * 0.0020
+    c.target = c.target.sub(right.scale(dx * sc)).sub(up.scale(dy * sc))
+}
+
+/// True camera Dolly forward/backward along the look vector without clamping at `min_dist`.
+pub fn CameraController.dolly(mut c: CameraController, amount: f64, is_stage: bool) {
+    c.mode = .FreeCam
+    let eye = c.eye_pos()
+    let fwd = c.target.sub(eye).normalize()
+    let speed = if is_stage { 0.45 } else { 1.4 }
+    let sc = speed * (if c.dist > 2.0 { c.dist * 0.14 } else { 0.35 })
+    c.target = c.target.add(fwd.scale(amount * sc))
+}
+
+/// Smooth orbit-radius Zoom.
+pub fn CameraController.zoom(mut c: CameraController, delta: f64, is_stage: bool) {
+    c.mode = .FreeCam
+    let f = 1.0 - delta * 0.08
+    let clamped = if f < 0.72 { 0.72 } else if f > 1.32 { 1.32 } else { f }
+    c.dist *= clamped
+    let min_d = if is_stage { 1.2 } else { 4.5 }
+    if c.dist < min_d { c.dist = min_d }
+    if c.dist > 110.0 { c.dist = 110.0 }
+}
+
+/// Snap camera to a standard orthographic-like preset (`0` Persp, `1` Front, `2` Side, `3` Top).
+pub fn CameraController.snap(mut c: CameraController, preset: CameraSnapPreset, is_stage: bool) {
+    c.mode = .FreeCam
+    let d_std = if is_stage { 6.2 } else { 26.0 }
+    let d_top = if is_stage { 9.5 } else { 32.0 }
+    match preset {
+        .Perspective0 => {
+            if is_stage {
+                c.yaw = 0.14; c.pitch = 0.22; c.dist = 6.2; c.target = vec3(0.0, 1.35, 1.8)
+            } else {
+                c.yaw = 0.56; c.pitch = 0.38; c.dist = 26.0; c.target = vec3(0.0, 2.8, 0.5)
+            }
+        }
+        .Front1 => { c.yaw = 0.0; c.pitch = 0.06; c.dist = d_std }
+        .Side2 => { c.yaw = PI * 0.5; c.pitch = 0.06; c.dist = d_std }
+        .Top3 => { c.yaw = 0.0; c.pitch = 1.48; c.dist = d_top }
+    }
+}
+
+/// Adopt an exact `(eye, target)` shot pose into `FreeCam` parameters with zero camera jump.
+pub fn CameraController.adopt_pose(mut c: CameraController, eye: Vec3, target: Vec3) {
+    let off = eye.sub(target)
+    let d = off.len()
+    let dist = if d > 0.5 { d } else { 3.5 }
+    let sin_p = off.y / dist
+    let sin_clamped = if sin_p > 0.99 { 0.99 } else if sin_p < -0.99 { -0.99 } else { sin_p }
+    c.target = target
+    c.dist = dist
+    c.pitch = std.f64.asin(sin_clamped)
+    c.yaw = std.f64.atan2(off.x, off.z)
+    c.mode = .FreeCam
+}
+
+/// Build the combined View-Projection matrix (`perspective * look_at`) for picking/rendering.
+pub fn CameraController.view_proj(c: CameraController, aspect: f64) -> Mat4 {
+    let eye = c.eye_pos()
+    let proj = perspective(c.fov_deg * PI / 180.0, if aspect > 0.1 { aspect } else { 16.0 / 9.0 }, c.near_z, c.far_z)
+    let view = look_at(eye, c.target, vec3(0.0, 1.0, 0.0))
+    proj.mul(view)
+}

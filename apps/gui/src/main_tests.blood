@@ -1317,16 +1317,39 @@ test "Nested TFrame composition (hstack/vstack groups of 13 atomic Audio compone
     assert src.contains("blood_swift_kit.open_file_dialog(\"Load Audio / Music File\", \"flac,wav,mp3,m4a,aiff,aif,caf,aac\")")
 }
 
-test "3D & Director components (TViewport3D, TMetalSurface, TBgpuViewport, TDirectorTimeline) register cleanly with zero-overhead opt-in codegen" {
-    for kind in ["TViewport3D", "TMetalSurface", "TBgpuViewport", "TDirectorTimeline"] {
+test "Timeline & Media and 3D & Scene components register cleanly with strict zero-overhead opt-in codegen" {
+    // Verify palette categories, non-visual registry, SF symbols, and designer previews
+    for kind in ["TTimeline", "TDirectorTimeline"] {
         let item = visual_blood_core.palette_find(kind)
         assert item.kind == kind
-        assert item.category == "3D & Director"
+        assert item.category == "Timeline & Media"
         assert !item.is_non_visual
+        assert kind_symbol(kind.clone()) != "square.stack.3d.up"
     }
-    assert visual_blood_core.registry_find("TScene3DDirector").is_some()
+    for kind in ["TViewport3D", "TMetalSurface", "TBgpuViewport", "TAssetBrowser3D"] {
+        let item = visual_blood_core.palette_find(kind)
+        assert item.kind == kind
+        assert item.category == "3D & Scene"
+        assert !item.is_non_visual
+        assert kind_symbol(kind.clone()) != "square.stack.3d.up"
+    }
+    let audio_sync_pkg = match visual_blood_core.registry_find("TAudioTimelineSync") {
+        .Some(p) => p,
+        .None => { assert false; return },
+    }
+    assert audio_sync_pkg.category == "Timeline & Media"
+    let dir_pkg = match visual_blood_core.registry_find("TScene3DDirector") {
+        .Some(p) => p,
+        .None => { assert false; return },
+    }
+    assert dir_pkg.category == "3D & Scene"
+    let glb_pkg = match visual_blood_core.registry_find("TGlbLoader") {
+        .Some(p) => p,
+        .None => { assert false; return },
+    }
+    assert glb_pkg.category == "3D & Scene"
 
-    // 1. Plain project WITHOUT 3D controls emits zero 3D/Metal runtime overhead
+    // 1. Plain button form emits ZERO timeline, audio-sync, or 3D deps/structs/helpers
     let plain_p = visual_blood_core.Project {
         name: "PlainApp",
         main_form: "Form1",
@@ -1339,13 +1362,82 @@ test "3D & Director components (TViewport3D, TMetalSurface, TBgpuViewport, TDire
             },
         ],
     }
+    assert emit_timeline_scene3d_pkg_deps(plain_p).is_empty()
     let plain_src = emit_project_main("plain_unit", plain_p, "dark")
+    assert !plain_src.contains("pub struct TTimeline")
+    assert !plain_src.contains("pub struct TDirectorTimeline")
+    assert !plain_src.contains("pub struct TViewport3D")
+    assert !plain_src.contains("pub struct TAssetBrowser3D")
+    assert !plain_src.contains("timeline_build_model")
+    assert !plain_src.contains("audio_sync_load")
     assert !plain_src.contains("viewport3d_init")
     assert !plain_src.contains("metal_surface_attach_info")
-    assert !plain_src.contains("director_timeline_draw_json")
-    assert !plain_src.contains("pub struct TViewport3D")
+    assert !plain_src.contains("glb_load_mesh")
+    assert !plain_src.contains("scene3d_export_brief")
 
-    // 2. Director project WITH all 3D & Timeline controls emits metal_viewport, metal_surface, and AE timeline draw_view
+    // 2. TTimeline-only form (After Effects / motion graphics app) emits timeline helpers and ZERO 3D code
+    let tl_only_p = visual_blood_core.Project {
+        name: "AeTimelineApp",
+        main_form: "AeForm",
+        active_form: "AeForm",
+        forms: [
+            visual_blood_core.Form {
+                id: "AeForm",
+                title: "AE Timeline",
+                components: [
+                    visual_blood_core.Component { id: "tl_main", kind: "TTimeline", label: "Comp Timeline", text: "Position | Scale | Opacity" },
+                ],
+            },
+        ],
+    }
+    let tl_deps = emit_timeline_scene3d_pkg_deps(tl_only_p)
+    assert tl_deps.contains("visual_blood_timeline_ui")
+    assert !tl_deps.contains("visual_blood_scene3d")
+    let tl_src = emit_project_main("ae_unit", tl_only_p, "dark")
+    assert tl_src.contains("pub struct TTimeline")
+    assert tl_src.contains("pub fn timeline_build_model(")
+    assert tl_src.contains("pub fn timeline_draw_json(")
+    assert tl_src.contains("rad_timeline_node(form.tl_main,")
+    assert !tl_src.contains("pub struct TViewport3D")
+    assert !tl_src.contains("viewport3d_init")
+    assert !tl_src.contains("glb_load_mesh")
+    assert !tl_src.contains("scene3d_export_brief")
+    assert !tl_src.contains("audio_sync_load")
+
+    // 3. TViewport3D + TGlbLoader form (standalone 3D viewer) emits 3D + GLB loader and ZERO timeline code
+    let viewer_p = visual_blood_core.Project {
+        name: "Viewer3DApp",
+        main_form: "ViewerForm",
+        active_form: "ViewerForm",
+        forms: [
+            visual_blood_core.Form {
+                id: "ViewerForm",
+                title: "3D Viewer",
+                components: [
+                    visual_blood_core.Component { id: "vp_main", kind: "TViewport3D", label: "3D Viewport", text: "main" },
+                ],
+                non_visuals: [
+                    visual_blood_core.NonVisual { id: "glb_loader", kind: "TGlbLoader", target: "assets/ship.glb" },
+                ],
+            },
+        ],
+    }
+    let viewer_deps = emit_timeline_scene3d_pkg_deps(viewer_p)
+    assert viewer_deps.contains("visual_blood_scene3d")
+    assert !viewer_deps.contains("visual_blood_timeline_ui")
+    let viewer_src = emit_project_main("viewer_unit", viewer_p, "dark")
+    assert viewer_src.contains("pub struct TViewport3D")
+    assert viewer_src.contains("pub fn viewport3d_init(")
+    assert viewer_src.contains("pub fn viewport3d_orbit(")
+    assert viewer_src.contains("pub fn glb_load_mesh(")
+    assert viewer_src.contains("pub fn glb_load_skinned_mesh(")
+    assert !viewer_src.contains("pub struct TTimeline")
+    assert !viewer_src.contains("pub struct TDirectorTimeline")
+    assert !viewer_src.contains("timeline_build_model")
+    assert !viewer_src.contains("scene3d_to_timeline")
+    assert !viewer_src.contains("audio_sync_load")
+
+    // 4. Full 3D Director form emits the complete Timeline + AudioSync + Metal 3 + Scene3D stack cleanly
     let dir_p = visual_blood_core.Project {
         name: "DirectorApp",
         main_form: "DirectorForm",
@@ -1357,24 +1449,127 @@ test "3D & Director components (TViewport3D, TMetalSurface, TBgpuViewport, TDire
                 components: [
                     visual_blood_core.Component { id: "vp_main", kind: "TViewport3D", label: "3D Viewport", text: "main" },
                     visual_blood_core.Component { id: "surf_bgpu", kind: "TBgpuViewport", label: "BGPU Surface", text: "bgpu_main" },
-                    visual_blood_core.Component { id: "tl_main", kind: "TDirectorTimeline", label: "Timeline", text: "Camera Cuts | Ship 1 | Look-At" },
+                    visual_blood_core.Component { id: "asset_bin", kind: "TAssetBrowser3D", label: "Assets", text: "assets" },
+                    visual_blood_core.Component { id: "tl_main", kind: "TTimeline", label: "Timeline", text: "Camera Cuts | Dialogue | Lead Ship" },
+                    visual_blood_core.Component { id: "tl_legacy", kind: "TDirectorTimeline", label: "Director Timeline", text: "Camera Cuts | Lead Ship | Look-At" },
                 ],
                 non_visuals: [
                     visual_blood_core.NonVisual { id: "dir_eng", kind: "TScene3DDirector", target: "main" },
+                    visual_blood_core.NonVisual { id: "audio_sync", kind: "TAudioTimelineSync", target: "audio/mix.wav" },
                 ],
             },
         ],
     }
+    let dir_deps = emit_timeline_scene3d_pkg_deps(dir_p)
+    assert dir_deps.contains("visual_blood_timeline_ui")
+    assert dir_deps.contains("visual_blood_scene3d")
     let dir_src = emit_project_main("director_unit", dir_p, "dark")
     assert dir_src.contains("pub struct TViewport3D")
     assert dir_src.contains("pub struct TMetalSurface")
+    assert dir_src.contains("pub struct TAssetBrowser3D")
+    assert dir_src.contains("pub struct TTimeline")
     assert dir_src.contains("pub struct TDirectorTimeline")
     assert dir_src.contains("blood_swift_kit.metal_viewport(form.vp_main.viewport_id.clone(),")
     assert dir_src.contains("blood_swift_kit.metal_surface(form.surf_bgpu.surface_id.clone(),")
-    assert dir_src.contains("rad_director_timeline_node(form.tl_main,")
+    assert dir_src.contains("rad_asset_browser3d_node(form.asset_bin,")
+    assert dir_src.contains("rad_timeline_node(form.tl_main,")
+    assert dir_src.contains("rad_director_timeline_node(form.tl_legacy,")
     assert dir_src.contains("pub fn viewport3d_init(")
+    assert dir_src.contains("pub fn viewport3d_pan(")
+    assert dir_src.contains("pub fn viewport3d_dolly(")
     assert dir_src.contains("pub fn metal_surface_attach_info(")
+    assert dir_src.contains("pub fn audio_sync_load(")
+    assert dir_src.contains("pub fn audio_sync_play(")
+    assert dir_src.contains("pub fn audio_sync_seek(")
+    assert dir_src.contains("pub fn glb_load_skinned_mesh(")
+    assert dir_src.contains("pub fn scene3d_check_clipping(")
+    assert dir_src.contains("pub fn scene3d_export_brief(")
+    assert dir_src.contains("pub fn scene3d_to_timeline(")
     assert dir_src.contains("pub fn director_timeline_draw_json(")
+
+    // 5. Verify live IDE previews for TTimeline, TDirectorTimeline, TViewport3D, and TAssetBrowser3D
+    let tl_preview_json = std.json.encode(render_component_node(visual_blood_core.Component { id: "tlp", kind: "TTimeline", label: "Timeline" }, ""))
+    assert tl_preview_json.contains("draw_view")
+    assert tl_preview_json.contains("Position")
+    let dtl_preview_json = std.json.encode(render_component_node(visual_blood_core.Component { id: "dtlp", kind: "TDirectorTimeline", label: "Director Timeline" }, ""))
+    assert dtl_preview_json.contains("draw_view")
+    assert dtl_preview_json.contains("Camera Cuts")
+    let bin_preview_json = std.json.encode(render_component_node(visual_blood_core.Component { id: "abp", kind: "TAssetBrowser3D", label: "Assets", text: "assets" }, ""))
+    assert bin_preview_json.contains("ship_hero.glb")
+
+    // 6. Verify projects/scene3d-studio/app.vbf.json parses & stages cleanly with zero-overhead opt-in workspaces
+    provide { std.sys.Host } {
+        let studio_json = std.sys.Fs.read_text("/Users/dennisvriend/projects/visual-blood/projects/scene3d-studio/app.vbf.json")?
+        let studio_p = visual_blood_core.project_from_json(studio_json)?
+        assert studio_p.name == "Scene3DStudio"
+        let studio_deps = emit_timeline_scene3d_pkg_deps(studio_p)
+        assert studio_deps.contains("visual_blood_timeline_ui")
+        assert studio_deps.contains("visual_blood_scene3d")
+        let studio_src = emit_project_main("scene3d_studio_unit", studio_p, "dark")
+        assert studio_src.contains("rad_timeline_node(")
+        assert studio_src.contains("rad_asset_browser3d_node(")
+        assert studio_src.contains("audio_sync_load(")
+        assert studio_src.contains("scene3d_export_brief(")
+
+        // Stage TTimeline-only app: stages ONLY timeline_ui (NO scene3d!)
+        let tl_stage = "/tmp/vb-timeline-only-stage"
+        std.sys.Fs.make_dir_all("${tl_stage}/src")?
+        assert stage_timeline_scene3d_workspace(tl_only_p, tl_stage)
+        let tl_ws = std.sys.Fs.read_text("${tl_stage}/workspace.blood")?
+        assert tl_ws.contains("\"timeline_ui\"")
+        assert !tl_ws.contains("\"scene3d\"")
+
+        // Stage full Scene3DStudio app: stages both timeline_ui and scene3d
+        let s3d_stage = "/tmp/vb-scene3d-studio-stage"
+        std.sys.Fs.make_dir_all("${s3d_stage}/src")?
+        assert stage_timeline_scene3d_workspace(studio_p, s3d_stage)
+        let s3d_ws = std.sys.Fs.read_text("${s3d_stage}/workspace.blood")?
+        assert s3d_ws.contains("\"timeline_ui\"")
+        assert s3d_ws.contains("\"scene3d\"")
+
+        // Regression test: full IDE build_window() in Design/Code/History modes on Scene3DStudio + all 9 new palette components
+        let ide = new_state_in_memory()
+        ide.project = studio_p.clone()
+        ide.project_path = "/Users/dennisvriend/projects/visual-blood/projects/scene3d-studio/app.vbf.json"
+        ide.mode = .Design
+        ide.dock_tree = dock_sync_forms(ide.dock_tree.clone(), ide.project.forms.clone(), ide.project.active_form.clone())
+        let w_design = std.json.encode(build_window(ide))
+        assert w_design.contains("Timeline & Media")
+        assert w_design.contains("3D & Scene")
+        assert w_design.contains("metal_viewport")
+        assert w_design.contains("draw_view")
+
+        ide.mode = .Code
+        let w_code = std.json.encode(build_window(ide))
+        assert w_code.contains("on_asset_selected")
+        assert w_code.contains("on_viewport_event")
+        assert w_code.contains("on_timeline_change")
+
+        ide.mode = .History
+        let _ = std.json.encode(build_window(ide))
+
+        // Placing & rendering every one of the 9 new Timeline & 3D components on a blank form
+        let blank = new_state_in_memory()
+        blank.mode = .Design
+        for kind in [
+            "TTimeline",
+            "TDirectorTimeline",
+            "TAudioTimelineSync",
+            "TViewport3D",
+            "TMetalSurface",
+            "TBgpuViewport",
+            "TAssetBrowser3D",
+            "TScene3DDirector",
+            "TGlbLoader",
+        ] {
+            on_pure(mut blank, move Msg.AddFromPalette(kind.clone()))
+            let rendered = std.json.encode(build_window(blank))
+            assert !rendered.is_empty()
+        }
+        // Benign unhandled Metal viewport/surface resize events return .None and never crash the IDE loop
+        let noop_ev = blood_swift_kit.EventEnvelope { action: "main:resize", value: "980:500", number: 0 }
+        assert message(noop_ev).is_none()
+    }
 }
 
 test "Audacity DAW components: live IDE previews, zero-overhead opt-in deps, TFrame composition, and full store/DSP/IO codegen" {
@@ -1589,7 +1784,7 @@ test "Audacity DAW components: live IDE previews, zero-overhead opt-in deps, TFr
         assert ws_txt.contains("\"audio_dsp\"")
         assert ws_txt.contains("\"audio_io\"")
         assert !ws_txt.contains("\"audio_ui\"")
-        let pkg_manifest = "Package {\n    name: \"audacity_studio_unit\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"audacity_studio_unit.main\"\n    caps: [.Fs, .Clock, .Stdio, .Env, .Process, .Scheduler]\n    deps: [\n${emit_daw_pkg_deps(s.project)}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.10.0\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+        let pkg_manifest = "Package {\n    name: \"audacity_studio_unit\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"audacity_studio_unit.main\"\n    caps: [.Fs, .Clock, .Random, .Stdio, .Env, .Process, .Scheduler]\n    deps: [\n${emit_daw_pkg_deps(s.project)}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.10.3\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
         std.sys.write_text("${stage_dir}/package.blood", pkg_manifest)?
     }
 }

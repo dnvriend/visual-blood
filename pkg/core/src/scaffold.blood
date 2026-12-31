@@ -1,6 +1,6 @@
 namespace visual_blood_core
 
-// Pure-Blood Project Scaffolder: generates a complete, build-ready Blood 0.0.25
+// Pure-Blood Project Scaffolder: generates a complete, build-ready Blood 0.0.28
 // CLI or native macOS GUI + CLI workspace (Makefile pipeline, workspace.blood,
 // app.vbf.json, pkg/core, apps/cli, optional apps/gui,
 // scripts/dist.sh, scripts/dist-verify.sh, scripts/security-check.sh, macos/Info.plist).
@@ -139,21 +139,21 @@ fn write_scaffold_file(path: str, content: str, mut count: i64) -> str needs { s
 
 fn emit_workspace(include_gui: bool) -> str {
     if include_gui {
-        "Workspace {\n    toolchain: \"0.0.25\"\n    members: [\n        \"pkg/core\",\n        \"apps/cli\",\n        \"apps/gui\",\n    ]\n}\n"
+        "Workspace {\n    toolchain: \"0.0.28\"\n    members: [\n        \"pkg/core\",\n        \"apps/cli\",\n        \"apps/gui\",\n    ]\n}\n"
     } else {
-        "Workspace {\n    toolchain: \"0.0.25\"\n    members: [\n        \"pkg/core\",\n        \"apps/cli\",\n    ]\n}\n"
+        "Workspace {\n    toolchain: \"0.0.28\"\n    members: [\n        \"pkg/core\",\n        \"apps/cli\",\n    ]\n}\n"
     }
 }
 
 fn emit_makefile(app_name: str, slug: str, pkg: str, include_gui: bool) -> str {
     let gui_flag = if include_gui { "yes" } else { "no" }
-    let out = "# ${app_name} — pure Blood 0.0.25 workspace (scaffolded by Visual Blood)\n"
+    let out = "# ${app_name} — pure Blood 0.0.28 workspace (scaffolded by Visual Blood)\n"
     out = "${out}export PATH := $$(HOME)/.blood/bin:$$(PATH):$$(HOME)/.local/bin\n\n"
     out = "${out}APP_NAME    := ${app_name}\n"
     out = "${out}CLI_BIN     := ${slug}\n"
     out = "${out}PKG_PREFIX  := ${pkg}\n"
     out = "${out}INCLUDE_GUI := ${gui_flag}\n"
-    out = "${out}BLOOD_VER   := 0.0.25\n\n"
+    out = "${out}BLOOD_VER   := 0.0.28\n\n"
     out = "${out}.DEFAULT_GOAL := help\n\n"
     out = "${out}.PHONY: help pipeline doctor lock check lint quality test build dist dist-verify security run-cli run-gui clean\n\n"
     out = "${out}pipeline: doctor lock check lint quality test build dist dist-verify security\n\n"
@@ -243,7 +243,7 @@ fn emit_cli_tests(pkg: str) -> str {
 }
 
 fn emit_gui_pkg(pkg: str) -> str {
-    "Package {\n    name: \"${pkg}_gui\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"${pkg}_gui.main\"\n    caps: [.Fs, .Clock, .Stdio, .Env]\n    test_caps: []\n    deps: [\n        Dep { name: \"${pkg}_core\", caps: [] }\n        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.10.0\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+    "Package {\n    name: \"${pkg}_gui\"\n    version: \"0.1.0\"\n    src: \"src\"\n    entry: \"${pkg}_gui.main\"\n    caps: [.Fs, .Clock, .Stdio, .Env]\n    test_caps: []\n    deps: [\n        Dep { name: \"${pkg}_core\", caps: [] }\n        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.10.3\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
 }
 
 fn emit_gui_main(pkg: str, app_name: str) -> str {
@@ -304,7 +304,7 @@ fn emit_security_check_sh() -> str {
     "#!/usr/bin/env bash\nset -euo pipefail\nROOT=\"$$(cd \"$$(dirname \"$$0\")/..\" && pwd)\"\ncd \"$$ROOT\"\nBAD=\"$$(grep -rnE '\\bstd\\.Unsafe\\b|\\bunsafe\\s*\\{' pkg apps 2>/dev/null | grep -v '/ffi/' || true)\"\nif [[ -n \"$$BAD\" ]]; then echo \"FAIL: unsafe outside ffi/\" >&2; exit 1; fi\nNATIVE=\"$$(find pkg apps -type f \\( -name '*.swift' -o -name '*.m' -o -name '*.mm' \\) 2>/dev/null || true)\"\nif [[ -n \"$$NATIVE\" ]]; then echo \"FAIL: Swift/Obj-C found in pkg/ or apps/\" >&2; exit 1; fi\necho \"OK: security check clean\"\n"
 }
 
-/// Scaffold a complete Blood 0.0.25 CLI or GUI+CLI project directory with Makefile pipeline and app.vbf.json.
+/// Scaffold a complete Blood 0.0.28 CLI or GUI+CLI project directory with Makefile pipeline and app.vbf.json.
 pub fn scaffold_project(spec: NewProjectSpec) -> ScaffoldResult needs { std.sys.Fs } {
     let validation = validate_new_project(spec)
     if !validation.is_empty() {
@@ -389,7 +389,7 @@ pub fn scaffold_project(spec: NewProjectSpec) -> ScaffoldResult needs { std.sys.
     e = write_scaffold_file("${root}/.mcp.json", "{\n  \"mcpServers\": {\n    \"blood\": { \"command\": \"blood-mcp\", \"args\": [] }\n  }\n}\n", mut count)
     if !e.is_empty() { return ScaffoldResult { ok: false, project_dir: root, error: e } }
     let kind_label = if include_gui { "Native macOS GUI + CLI" } else { "CLI" }
-    let readme = "# ${spec.name}\n\n${spec.description}\n\n- **Type:** ${kind_label} (Blood 0.0.25)\n- **Pipeline:** `make pipeline`\n- **Visual Blood Project:** `app.vbf.json`\n"
+    let readme = "# ${spec.name}\n\n${spec.description}\n\n- **Type:** ${kind_label} (Blood 0.0.28)\n- **Pipeline:** `make pipeline`\n- **Visual Blood Project:** `app.vbf.json`\n"
     e = write_scaffold_file("${root}/README.md", readme, mut count)
     if !e.is_empty() { return ScaffoldResult { ok: false, project_dir: root, error: e } }
 

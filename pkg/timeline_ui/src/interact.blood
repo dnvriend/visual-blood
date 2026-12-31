@@ -1,0 +1,394 @@
+/// Generic After Effects-grade pointer hit-testing & drag interaction engine (`caps: []`).
+/// Enforces strict ruler-only scrubbing: clicks/drags below the Time Ruler NEVER move `playhead_s`
+/// unless grabbing the red vertical playhead line directly (±6 px).
+namespace visual_blood_timeline_ui
+
+@derive(Copy, Eq)
+pub enum DragTarget {
+    None,
+    Playhead,
+    VScroll,
+    HScroll,
+    PinnedSpanMove(u64, u64),
+    PinnedSpanTrim(u64, u64, bool),
+    LayerKeyframe(u64, u64),
+    LayerSpanMove(u64, u64),
+    LayerSpanTrim(u64, u64, bool),
+    SubKeyframe(u64, u64, u64),
+    SubSpanMove(u64, u64, u64),
+    SubSpanTrim(u64, u64, u64, bool),
+}
+
+pub struct TimelineDragState {
+    pub target: DragTarget = .None
+    pub grab_t: f64 = 0.0
+    pub orig_start: f64 = 0.0
+    pub orig_end: f64 = 0.0
+    pub active_vscroll: bool = false
+    pub active_hscroll: bool = false
+}
+
+pub fn TimelineDragState.idle() -> TimelineDragState {
+    TimelineDragState {}
+}
+
+pub fn TimelineDragState.clear(mut d: TimelineDragState) {
+    d.target = .None
+    d.grab_t = 0.0
+    d.orig_start = 0.0
+    d.orig_end = 0.0
+    d.active_vscroll = false
+    d.active_hscroll = false
+}
+
+priv fn hit_keyframe_in(model: TimelineModel, kfs: Vec<TimelineKeyframe>, x: f64, width: f64, tol: f64) -> Option<u64> {
+    for ki in 0u64..kfs.len() {
+        let kx = time_to_x(model, kfs[ki].t, width)
+        if (x - kx).abs() <= tol {
+            return .Some(ki)
+        }
+    }
+    .None
+}
+
+/// Returns `(span_idx, mode)` where `mode`: `0 = body move`, `1 = trim start`, `2 = trim end`.
+priv fn hit_span_in(model: TimelineModel, spans: Vec<TimelineSpan>, x: f64, width: f64) -> Option<(u64, i64)> {
+    for si in 0u64..spans.len() {
+        let sp = spans[si]
+        let x0 = time_to_x(model, sp.t_start, width)
+        let x1 = time_to_x(model, sp.t_end, width)
+        if sp.trimmable && (x - x0).abs() <= 6.0 {
+            return .Some((si, 1))
+        }
+        if sp.trimmable && (x - x1).abs() <= 6.0 {
+            return .Some((si, 2))
+        }
+        if x >= x0 && x <= x1 {
+            return .Some((si, 0))
+        }
+    }
+    .None
+}
+
+priv fn clamp_keyframe_monotonic(kfs: Vec<TimelineKeyframe>, ki: u64, raw_t: f64, dur: f64) -> f64 {
+    let lo = if ki > 0u64 { kfs[ki - 1u64].t + TIMELINE_MIN_KF_GAP_S } else { 0.0 }
+    let hi = if ki + 1u64 < kfs.len() { kfs[ki + 1u64].t - TIMELINE_MIN_KF_GAP_S } else { dur }
+    let safe_hi = if hi >= lo { hi } else { lo }
+    clamp_f64(raw_t, lo, safe_hi)
+}
+
+priv fn apply_span_move(mut sp: TimelineSpan, orig_s: f64, orig_e: f64, grab_t: f64, cur_t: f64, dur: f64) -> (f64, f64) {
+    let len = orig_e - orig_s
+    let ns = clamp_f64(orig_s + (cur_t - grab_t), 0.0, if dur > len { dur - len } else { 0.0 })
+    let ne = ns + len
+    sp.t_start = ns
+    sp.t_end = ne
+    (ns, ne)
+}
+
+priv fn apply_span_trim(mut sp: TimelineSpan, is_start: bool, cur_t: f64, dur: f64) -> f64 {
+    if is_start {
+        let max_s = sp.t_end - TIMELINE_MIN_SPAN_S
+        let ns = clamp_f64(cur_t, 0.0, if max_s > 0.0 { max_s } else { 0.0 })
+        sp.t_start = ns
+        ns
+    } else {
+        let min_e = sp.t_start + TIMELINE_MIN_SPAN_S
+        let ne = clamp_f64(cur_t, if min_e < dur { min_e } else { dur }, dur)
+        sp.t_end = ne
+        ne
+    }
+}
+
+priv fn handle_pinned_down(mut model: TimelineModel, mut drag: TimelineDragState, pi: u64, x: f64, width: f64) -> TimelineEvent {
+    let pr = model.pinned_rows[pi]
+    model.selected_row_id = pr.id.clone()
+    if x >= TIMELINE_LABEL_W {
+        if hit_span_in(model, pr.spans, x, width) is .Some((si, mode)) {
+            let sp = pr.spans[si]
+            model.selected_item_id = sp.id.clone()
+            if mode == 1 {
+                drag.target = .PinnedSpanTrim(pi, si, true)
+            } else if mode == 2 {
+                drag.target = .PinnedSpanTrim(pi, si, false)
+            } else if sp.draggable {
+                drag.target = .PinnedSpanMove(pi, si)
+                drag.grab_t = x_to_time(model, x, width)
+                drag.orig_start = sp.t_start
+                drag.orig_end = sp.t_end
+            }
+        }
+    }
+    .SelectRow(pr.id.clone())
+}
+
+priv fn handle_layer_down(mut model: TimelineModel, mut drag: TimelineDragState, li: u64, x: f64, width: f64, height: f64) -> TimelineEvent {
+    let lid = model.layers[li].id.clone()
+    if x < 22.0 {
+        model.layers[li].expanded = !model.layers[li].expanded
+        model.clamp_scroll_y(height)
+        return .ToggleExpand(lid)
+    }
+    if x < 42.0 {
+        model.layers[li].visible = !model.layers[li].visible
+        return .ToggleVisible(lid)
+    }
+    if x < 80.0 {
+        return .CycleModeBadge(lid)
+    }
+    model.selected_row_id = lid.clone()
+    if x >= TIMELINE_LABEL_W {
+        if hit_keyframe_in(model, model.layers[li].keyframes, x, width, 8.0) is .Some(ki) {
+            let kf = model.layers[li].keyframes[ki]
+            model.selected_item_id = kf.id.clone()
+            if kf.draggable {
+                drag.target = .LayerKeyframe(li, ki)
+            }
+            return .SelectRow(lid)
+        }
+        if hit_span_in(model, model.layers[li].spans, x, width) is .Some((si, mode)) {
+            let sp = model.layers[li].spans[si]
+            model.selected_item_id = sp.id.clone()
+            if mode == 1 {
+                drag.target = .LayerSpanTrim(li, si, true)
+            } else if mode == 2 {
+                drag.target = .LayerSpanTrim(li, si, false)
+            } else if sp.draggable {
+                drag.target = .LayerSpanMove(li, si)
+                drag.grab_t = x_to_time(model, x, width)
+                drag.orig_start = sp.t_start
+                drag.orig_end = sp.t_end
+            }
+        }
+    }
+    .SelectRow(lid)
+}
+
+priv fn handle_subtrack_down(mut model: TimelineModel, mut drag: TimelineDragState, li: u64, si: u64, x: f64, width: f64) -> TimelineEvent {
+    let sub_id = model.layers[li].subtracks[si].id.clone()
+    model.selected_row_id = sub_id.clone()
+    if x >= TIMELINE_LABEL_W {
+        if hit_keyframe_in(model, model.layers[li].subtracks[si].keyframes, x, width, 9.0) is .Some(ki) {
+            let kf = model.layers[li].subtracks[si].keyframes[ki]
+            model.selected_item_id = kf.id.clone()
+            if kf.draggable {
+                drag.target = .SubKeyframe(li, si, ki)
+            }
+            return .SelectRow(sub_id)
+        }
+        if hit_span_in(model, model.layers[li].subtracks[si].spans, x, width) is .Some((spi, mode)) {
+            let sp = model.layers[li].subtracks[si].spans[spi]
+            model.selected_item_id = sp.id.clone()
+            if mode == 1 {
+                drag.target = .SubSpanTrim(li, si, spi, true)
+            } else if mode == 2 {
+                drag.target = .SubSpanTrim(li, si, spi, false)
+            } else if sp.draggable {
+                drag.target = .SubSpanMove(li, si, spi)
+                drag.grab_t = x_to_time(model, x, width)
+                drag.orig_start = sp.t_start
+                drag.orig_end = sp.t_end
+            }
+        }
+    }
+    .SelectRow(sub_id)
+}
+
+priv fn handle_pointer_down(mut model: TimelineModel, mut drag: TimelineDragState, x: f64, y: f64, width: f64, height: f64) -> TimelineEvent {
+    drag.clear()
+    let sticky_h = model.sticky_height()
+    let body_bottom = height - TIMELINE_HSCROLL_H
+
+    // 1. Vertical scrollbar rail (right side)
+    if x >= width - TIMELINE_VSCROLL_W && y >= sticky_h && y < body_bottom {
+        let frac = clamp_f64((y - sticky_h) / model.viewport_height(height), 0.0, 1.0)
+        model.scroll_y = frac * model.max_scroll_y(height)
+        model.clamp_scroll_y(height)
+        drag.target = .VScroll
+        drag.active_vscroll = true
+        return .Scroll(model.scroll_y, model.scroll_t)
+    }
+
+    // 2. Horizontal scrollbar rail (bottom)
+    if y >= body_bottom && x >= TIMELINE_LABEL_W && x < width - TIMELINE_VSCROLL_W {
+        let hs_w = width - TIMELINE_LABEL_W - TIMELINE_VSCROLL_W
+        let frac = if hs_w > 1.0 { clamp_f64((x - TIMELINE_LABEL_W) / hs_w, 0.0, 1.0) } else { 0.0 }
+        model.scroll_t = frac * model.max_scroll_t()
+        model.clamp_scroll_t()
+        drag.target = .HScroll
+        drag.active_hscroll = true
+        return .Scroll(model.scroll_y, model.scroll_t)
+    }
+
+    // 3. Sticky Time Ruler (ALWAYS scrubs playhead when in track area)
+    if y < TIMELINE_RULER_H {
+        if x >= TIMELINE_LABEL_W {
+            let nt = x_to_time(model, x, width)
+            model.playhead_s = nt
+            drag.target = .Playhead
+            return .Scrub(nt)
+        }
+        return .None
+    }
+
+    // 4. Direct grab on vertical red playhead line (±6 px)
+    let playhead_x = time_to_x(model, model.playhead_s, width)
+    if x >= TIMELINE_LABEL_W && y < body_bottom && (x - playhead_x).abs() <= 6.0 {
+        let nt = x_to_time(model, x, width)
+        model.playhead_s = nt
+        drag.target = .Playhead
+        return .Scrub(nt)
+    }
+
+    // 5. Sticky Pinned Rows (NEVER scrubs playhead)
+    if y < sticky_h {
+        let pi = ((y - TIMELINE_RULER_H) / TIMELINE_ROW_H).to_u64()
+        if pi < model.pinned_rows.len() {
+            return handle_pinned_down(mut model, mut drag, pi, x, width)
+        }
+        return .None
+    }
+
+    // 6. Scrollable Layer & Subtrack Rows (NEVER scrubs playhead)
+    if y >= body_bottom { return .None }
+    let content_y = (y - sticky_h) + model.scroll_y
+    if content_y < 0.0 { return .None }
+    let row_idx = (content_y / TIMELINE_ROW_H).to_u64()
+    let rows = flatten_visible_rows(model)
+    if row_idx >= rows.len() { return .None }
+
+    match rows[row_idx] {
+        .Layer(li) => handle_layer_down(mut model, mut drag, li, x, width, height),
+        .Subtrack(li, si) => handle_subtrack_down(mut model, mut drag, li, si, x, width),
+    }
+}
+
+priv fn handle_pointer_drag(mut model: TimelineModel, drag: TimelineDragState, x: f64, y: f64, width: f64, height: f64) -> TimelineEvent {
+    let dur = model.safe_duration()
+    let cur_t = x_to_time(model, x, width)
+
+    match drag.target {
+        .None => .None,
+        .Playhead => {
+            model.playhead_s = cur_t
+            .Scrub(cur_t)
+        }
+        .VScroll => {
+            let sticky_h = model.sticky_height()
+            let frac = clamp_f64((y - sticky_h) / model.viewport_height(height), 0.0, 1.0)
+            model.scroll_y = frac * model.max_scroll_y(height)
+            model.clamp_scroll_y(height)
+            .Scroll(model.scroll_y, model.scroll_t)
+        }
+        .HScroll => {
+            let hs_w = width - TIMELINE_LABEL_W - TIMELINE_VSCROLL_W
+            let frac = if hs_w > 1.0 { clamp_f64((x - TIMELINE_LABEL_W) / hs_w, 0.0, 1.0) } else { 0.0 }
+            model.scroll_t = frac * model.max_scroll_t()
+            model.clamp_scroll_t()
+            .Scroll(model.scroll_y, model.scroll_t)
+        }
+        .PinnedSpanMove(pi, si) => {
+            if pi < model.pinned_rows.len() && si < model.pinned_rows[pi].spans.len() {
+                let (ns, ne) = apply_span_move(mut model.pinned_rows[pi].spans[si], drag.orig_start, drag.orig_end, drag.grab_t, cur_t, dur)
+                return .MoveSpan(model.pinned_rows[pi].id.clone(), model.pinned_rows[pi].spans[si].id.clone(), ns, ne)
+            }
+            .None
+        }
+        .PinnedSpanTrim(pi, si, is_start) => {
+            if pi < model.pinned_rows.len() && si < model.pinned_rows[pi].spans.len() {
+                let nt = apply_span_trim(mut model.pinned_rows[pi].spans[si], is_start, cur_t, dur)
+                return .TrimSpan(model.pinned_rows[pi].id.clone(), model.pinned_rows[pi].spans[si].id.clone(), is_start, nt)
+            }
+            .None
+        }
+        .LayerKeyframe(li, ki) => {
+            if li < model.layers.len() && ki < model.layers[li].keyframes.len() {
+                let nt = clamp_keyframe_monotonic(model.layers[li].keyframes, ki, cur_t, dur)
+                model.layers[li].keyframes[ki].t = nt
+                return .MoveKeyframe(model.layers[li].id.clone(), model.layers[li].keyframes[ki].id.clone(), nt)
+            }
+            .None
+        }
+        .LayerSpanMove(li, si) => {
+            if li < model.layers.len() && si < model.layers[li].spans.len() {
+                let (ns, ne) = apply_span_move(mut model.layers[li].spans[si], drag.orig_start, drag.orig_end, drag.grab_t, cur_t, dur)
+                return .MoveSpan(model.layers[li].id.clone(), model.layers[li].spans[si].id.clone(), ns, ne)
+            }
+            .None
+        }
+        .LayerSpanTrim(li, si, is_start) => {
+            if li < model.layers.len() && si < model.layers[li].spans.len() {
+                let nt = apply_span_trim(mut model.layers[li].spans[si], is_start, cur_t, dur)
+                return .TrimSpan(model.layers[li].id.clone(), model.layers[li].spans[si].id.clone(), is_start, nt)
+            }
+            .None
+        }
+        .SubKeyframe(li, si, ki) => {
+            if li < model.layers.len() && si < model.layers[li].subtracks.len() && ki < model.layers[li].subtracks[si].keyframes.len() {
+                let nt = clamp_keyframe_monotonic(model.layers[li].subtracks[si].keyframes, ki, cur_t, dur)
+                model.layers[li].subtracks[si].keyframes[ki].t = nt
+                return .MoveKeyframe(model.layers[li].subtracks[si].id.clone(), model.layers[li].subtracks[si].keyframes[ki].id.clone(), nt)
+            }
+            .None
+        }
+        .SubSpanMove(li, si, spi) => {
+            if li < model.layers.len() && si < model.layers[li].subtracks.len() && spi < model.layers[li].subtracks[si].spans.len() {
+                let (ns, ne) = apply_span_move(mut model.layers[li].subtracks[si].spans[spi], drag.orig_start, drag.orig_end, drag.grab_t, cur_t, dur)
+                return .MoveSpan(model.layers[li].subtracks[si].id.clone(), model.layers[li].subtracks[si].spans[spi].id.clone(), ns, ne)
+            }
+            .None
+        }
+        .SubSpanTrim(li, si, spi, is_start) => {
+            if li < model.layers.len() && si < model.layers[li].subtracks.len() && spi < model.layers[li].subtracks[si].spans.len() {
+                let nt = apply_span_trim(mut model.layers[li].subtracks[si].spans[spi], is_start, cur_t, dur)
+                return .TrimSpan(model.layers[li].subtracks[si].id.clone(), model.layers[li].subtracks[si].spans[spi].id.clone(), is_start, nt)
+            }
+            .None
+        }
+    }
+}
+
+/// Apply wheel scroll deltas `(dx, dy)` to `scroll_t` and `scroll_y`.
+pub fn handle_wheel(mut model: TimelineModel, dx: f64, dy: f64, height: f64) -> TimelineEvent {
+    model.scroll_y = model.scroll_y - dy * 18.0
+    model.clamp_scroll_y(height)
+    let vis = model.visible_duration()
+    model.scroll_t = model.scroll_t - dx * (vis * 0.04)
+    model.clamp_scroll_t()
+    .Scroll(model.scroll_y, model.scroll_t)
+}
+
+/// Apply pinch/zoom delta anchored around `anchor_t`.
+pub fn handle_pinch_zoom(mut model: TimelineModel, delta: f64, anchor_t: f64) -> TimelineEvent {
+    let factor = clamp_f64(1.0 + delta * 0.25, 0.5, 2.0)
+    model.set_zoom(model.zoom * factor, anchor_t)
+    .Zoom(model.zoom)
+}
+
+/// Unified pointer handler matching `BSKDrawView` phases:
+/// `0` = down, `1` = drag, `2` = up, `3` = cancel, `4` = double-click, `6` = wheel `(x=dx, y=dy)`, `7` = pinch zoom `(x=delta)`.
+pub fn handle_pointer(
+    mut model: TimelineModel,
+    mut drag: TimelineDragState,
+    x: f64,
+    y: f64,
+    phase: i64,
+    width: f64,
+    height: f64,
+) -> TimelineEvent {
+    let base_phase = phase % 10
+    if base_phase == 0 || base_phase == 4 {
+        handle_pointer_down(mut model, mut drag, x, y, width, height)
+    } else if base_phase == 1 {
+        handle_pointer_drag(mut model, drag, x, y, width, height)
+    } else if base_phase == 2 || base_phase == 3 {
+        drag.clear()
+        .None
+    } else if base_phase == 6 {
+        handle_wheel(mut model, x, y, height)
+    } else if base_phase == 7 {
+        handle_pinch_zoom(mut model, x, model.playhead_s)
+    } else {
+        .None
+    }
+}

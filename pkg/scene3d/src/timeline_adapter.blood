@@ -1,0 +1,351 @@
+/// Adapter mapping `SceneProject` (3D Director model) onto `visual_blood_timeline_ui.TimelineModel`.
+/// Keeps `visual_blood_timeline_ui` 100% generic (zero 3D dependency) while giving 3D apps sticky
+/// `Camera Cuts` & `Dialogue` rows, `Authority` badges, `Waypoints`, `Look-At`, and `Hints` subtracks.
+namespace visual_blood_scene3d
+
+priv fn str_in_slice(items: [str], needle: str) -> bool {
+    for it in items {
+        if it == needle { return true }
+    }
+    false
+}
+
+priv fn layer_kind_badge(k: LayerKind) -> str {
+    match k {
+        .Stage => "STG",
+        .Ship => "SHP",
+        .Fleet => "FLT",
+        .Character => "CHR",
+        .Camera => "CAM",
+    }
+}
+
+priv fn layer_kind_color(k: LayerKind) -> str {
+    match k {
+        .Stage => "#64748B",
+        .Ship => "#28B8E8",
+        .Fleet => "#34C77B",
+        .Character => "#A78BFA",
+        .Camera => "#E59A38",
+    }
+}
+
+priv fn authority_mode_badge(a: Authority) -> str {
+    match a {
+        .Locked => "LOCK",
+        .Guided => "GUID",
+        .Free => "FREE",
+    }
+}
+
+priv fn ease_label(e: EaseKind) -> str {
+    match e {
+        .Linear => "Linear",
+        .MinJerk => "MinJerk",
+        .EaseIn => "EaseIn",
+        .EaseOut => "EaseOut",
+    }
+}
+
+priv fn hint_kind_color(k: HintKind) -> str {
+    match k {
+        .Phaser => "#F97316",
+        .Pulse => "#FBBF24",
+        .Torpedo => "#EF4444",
+        .ShieldHit => "#38BDF8",
+        .Scorch => "#A16207",
+        .Breach => "#DC2626",
+        .SeverPart => "#E11D48",
+        .Breakup => "#991B1B",
+        .Acting => "#A855F7",
+        .CameraFx => "#F59E0B",
+        .Note => "#64748B",
+    }
+}
+
+priv fn hint_kind_name(k: HintKind) -> str {
+    match k {
+        .Phaser => "Phaser",
+        .Pulse => "Pulse",
+        .Torpedo => "Torpedo",
+        .ShieldHit => "Shield",
+        .Scorch => "Scorch",
+        .Breach => "Breach",
+        .SeverPart => "Sever",
+        .Breakup => "Breakup",
+        .Acting => "Acting",
+        .CameraFx => "CamFX",
+        .Note => "Note",
+    }
+}
+
+priv fn layer_name_by_id(p: SceneProject, id: str) -> str {
+    if id.is_empty() { return "" }
+    for l in p.layers {
+        if l.id == id { return l.name.clone() }
+    }
+    id.clone()
+}
+
+/// Project a `SceneProject` onto the generic After Effects `visual_blood_timeline_ui.TimelineModel`.
+pub fn scene_to_timeline(
+    p: SceneProject,
+    t: f64,
+    selected_layer_id: str,
+    expanded_ids: [str],
+) -> visual_blood_timeline_ui.TimelineModel {
+    let dur = if p.duration_s > 0.1 { p.duration_s } else { 10.0 }
+    let fps = if p.fps > 1.0 { p.fps } else { 30.0 }
+    let playhead = visual_blood_timeline_ui.clamp_f64(t, 0.0, dur)
+
+    let pinned: Vec<visual_blood_timeline_ui.TimelinePinnedRow> = []
+
+    // Pinned row 1: Camera Cuts
+    let cut_spans: Vec<visual_blood_timeline_ui.TimelineSpan> = []
+    for ci in 0u64..p.camera_cuts.len() {
+        let c = p.camera_cuts[ci]
+        let col = if (ci % 2u64) == 0u64 { "#E59A38" } else { "#D97706" }
+        cut_spans.push(visual_blood_timeline_ui.TimelineSpan {
+            id: c.id.clone(),
+            label: c.name.clone(),
+            t_start: c.t_start,
+            t_end: c.t_end,
+            color: col,
+            draggable: true,
+            trimmable: true,
+        })
+    }
+    pinned.push(visual_blood_timeline_ui.TimelinePinnedRow {
+        id: "pinned_camera_cuts",
+        label: "Camera Cuts",
+        badge: "CAM",
+        count_label: "${p.camera_cuts.len()} cuts",
+        spans: cut_spans,
+        markers: [],
+    })
+
+    // Pinned row 2: Dialogue (when present)
+    if !p.dialogue.is_empty() {
+        let dlg_spans: Vec<visual_blood_timeline_ui.TimelineSpan> = []
+        for di in 0u64..p.dialogue.len() {
+            let d = p.dialogue[di]
+            let col = match (di % 3u64) {
+                0u64 => "#38BDF8",
+                1u64 => "#A78BFA",
+                _ => "#34D399",
+            }
+            dlg_spans.push(visual_blood_timeline_ui.TimelineSpan {
+                id: d.id.clone(),
+                label: "${d.speaker}: ${d.text}",
+                t_start: d.t_start,
+                t_end: d.t_end,
+                color: col,
+                draggable: false,
+                trimmable: false,
+            })
+        }
+        pinned.push(visual_blood_timeline_ui.TimelinePinnedRow {
+            id: "pinned_dialogue",
+            label: "Dialogue",
+            badge: "DLG",
+            count_label: "${p.dialogue.len()} lines",
+            spans: dlg_spans,
+            markers: [],
+        })
+    }
+
+    // Scene layers -> AE TimelineLayers + Waypoints / Look-At / Hints subtracks
+    let tl_layers: Vec<visual_blood_timeline_ui.TimelineLayer> = []
+    for l in p.layers {
+        let wp_kfs: Vec<visual_blood_timeline_ui.TimelineKeyframe> = []
+        for wi in 0u64..l.waypoints.len() {
+            let wp = l.waypoints[wi]
+            wp_kfs.push(visual_blood_timeline_ui.TimelineKeyframe {
+                id: "wp_${wi}",
+                t: wp.t,
+                label: "WP ${wi}",
+                ease: ease_label(wp.ease),
+                color: "#38BDF8",
+                draggable: true,
+            })
+        }
+
+        let la_spans: Vec<visual_blood_timeline_ui.TimelineSpan> = []
+        for li in 0u64..l.look_at.len() {
+            let la = l.look_at[li]
+            let tgt = if la.target_layer_id.is_empty() {
+                "Point"
+            } else {
+                layer_name_by_id(p, la.target_layer_id)
+            }
+            la_spans.push(visual_blood_timeline_ui.TimelineSpan {
+                id: "lookat_${li}",
+                label: "Look -> ${tgt}",
+                t_start: la.t_start,
+                t_end: la.t_end,
+                color: "#F26444",
+                draggable: true,
+                trimmable: true,
+            })
+        }
+
+        let hint_spans: Vec<visual_blood_timeline_ui.TimelineSpan> = []
+        for h in p.hints {
+            if h.layer_id == l.id {
+                let hlbl = if h.note.is_empty() {
+                    hint_kind_name(h.kind)
+                } else {
+                    "${hint_kind_name(h.kind)}: ${h.note}"
+                }
+                hint_spans.push(visual_blood_timeline_ui.TimelineSpan {
+                    id: h.id.clone(),
+                    label: hlbl,
+                    t_start: h.t_start,
+                    t_end: h.t_end,
+                    color: hint_kind_color(h.kind),
+                    draggable: true,
+                    trimmable: true,
+                })
+            }
+        }
+
+        let subtracks: Vec<visual_blood_timeline_ui.TimelineSubtrack> = []
+        if !wp_kfs.is_empty() {
+            subtracks.push(visual_blood_timeline_ui.TimelineSubtrack {
+                id: "${l.id}::waypoints",
+                label: "Waypoints (${wp_kfs.len()})",
+                kind: "keyframes",
+                keyframes: wp_kfs.clone(),
+            })
+        }
+        if !la_spans.is_empty() {
+            subtracks.push(visual_blood_timeline_ui.TimelineSubtrack {
+                id: "${l.id}::look_at",
+                label: "Look-At (${la_spans.len()})",
+                kind: "spans",
+                spans: la_spans,
+            })
+        }
+        if !hint_spans.is_empty() {
+            subtracks.push(visual_blood_timeline_ui.TimelineSubtrack {
+                id: "${l.id}::hints",
+                label: "Hints (${hint_spans.len()})",
+                kind: "spans",
+                spans: hint_spans,
+            })
+        }
+
+        tl_layers.push(visual_blood_timeline_ui.TimelineLayer {
+            id: l.id.clone(),
+            label: l.name.clone(),
+            badge: layer_kind_badge(l.kind),
+            parent_label: layer_name_by_id(p, l.parent_id),
+            visible: l.visible,
+            mode_badge: authority_mode_badge(l.authority),
+            expanded: str_in_slice(expanded_ids, l.id),
+            color: layer_kind_color(l.kind),
+            in_s: l.in_s,
+            out_s: l.out_s,
+            spans: [],
+            keyframes: wp_kfs,
+            subtracks: subtracks,
+        })
+    }
+
+    visual_blood_timeline_ui.TimelineModel {
+        duration_s: dur,
+        fps: fps,
+        playhead_s: playhead,
+        work_in_s: 0.0,
+        work_out_s: dur,
+        zoom: 1.0,
+        scroll_y: 0.0,
+        scroll_t: 0.0,
+        selected_row_id: selected_layer_id.clone(),
+        selected_item_id: "",
+        pinned_rows: pinned,
+        layers: tl_layers,
+    }
+}
+
+/// Apply interactive edits returned by `visual_blood_timeline_ui.handle_pointer` back onto `SceneProject`.
+/// Returns `true` if `p` was mutated.
+pub fn apply_timeline_event_to_scene(
+    mut p: SceneProject,
+    ev: visual_blood_timeline_ui.TimelineEvent,
+) -> bool {
+    match ev {
+        .ToggleVisible(layer_id) => {
+            for i in 0u64..p.layers.len() {
+                if p.layers[i].id == layer_id {
+                    p.layers[i].visible = !p.layers[i].visible
+                    return true
+                }
+            }
+            false
+        },
+        .CycleModeBadge(layer_id) => {
+            for i in 0u64..p.layers.len() {
+                if p.layers[i].id == layer_id {
+                    p.layers[i].authority = match p.layers[i].authority {
+                        .Locked => .Guided,
+                        .Guided => .Free,
+                        .Free => .Locked,
+                    }
+                    return true
+                }
+            }
+            false
+        },
+        .MoveKeyframe(layer_id, kf_id, new_t) => {
+            for i in 0u64..p.layers.len() {
+                if p.layers[i].id == layer_id {
+                    for wi in 0u64..p.layers[i].waypoints.len() {
+                        if "wp_${wi}" == kf_id {
+                            p.layers[i].waypoints[wi].t = new_t
+                            return true
+                        }
+                    }
+                }
+            }
+            false
+        },
+        .MoveSpan(row_id, span_id, new_start, new_end) => {
+            if row_id == "pinned_camera_cuts" {
+                for ci in 0u64..p.camera_cuts.len() {
+                    if p.camera_cuts[ci].id == span_id {
+                        p.camera_cuts[ci].t_start = new_start
+                        p.camera_cuts[ci].t_end = new_end
+                        return true
+                    }
+                }
+            }
+            for hi in 0u64..p.hints.len() {
+                if p.hints[hi].id == span_id {
+                    p.hints[hi].t_start = new_start
+                    p.hints[hi].t_end = new_end
+                    return true
+                }
+            }
+            false
+        },
+        .TrimSpan(row_id, span_id, is_start, new_t) => {
+            if row_id == "pinned_camera_cuts" {
+                for ci in 0u64..p.camera_cuts.len() {
+                    if p.camera_cuts[ci].id == span_id {
+                        if is_start { p.camera_cuts[ci].t_start = new_t } else { p.camera_cuts[ci].t_end = new_t }
+                        return true
+                    }
+                }
+            }
+            for hi in 0u64..p.hints.len() {
+                if p.hints[hi].id == span_id {
+                    if is_start { p.hints[hi].t_start = new_t } else { p.hints[hi].t_end = new_t }
+                    return true
+                }
+            }
+            false
+        },
+        _ => false,
+    }
+}

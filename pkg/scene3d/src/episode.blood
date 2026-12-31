@@ -1,0 +1,315 @@
+/// Pure-Blood (`caps: []`) importer for 3D episode `work/timeline.json` and `scene_script.json`.
+/// Accurately converts Blender Z-up `pos_bl: [x, y, z]` -> Godot/Metal Y-up `(x, z, -y)` and
+/// extracts stage GLBs, actors, cameras/cuts (including animated `pos_end_bl` / `tgt_end_bl`), and dialogue cues.
+namespace visual_blood_scene3d
+
+priv struct RawCamDef {
+    name: str
+    pos: Vec3
+    tgt: Vec3
+    pos_end: Option<Vec3>
+    tgt_end: Option<Vec3>
+    fov_deg: f64
+}
+
+priv fn read_bl_vec3(c: std.json.Cursor) -> Option<Vec3> fails { std.json.Bad } {
+    let arr = c
+    let nums: Vec<f64> = []
+    loop {
+        let .Some(el) = arr.next_elem()? else { break }
+        nums.push(el.as_f64()?)
+    }
+    if nums.len() >= 3u64 {
+        .Some(blender_to_yup(nums[0], nums[1], nums[2]))
+    } else {
+        .None
+    }
+}
+
+priv fn resolve_stage_glb(stage_glb: str, stage_dir: str, stage: str, factory_dir: str) -> str {
+    if stage_glb.is_empty() { return "" }
+    if stage_glb.starts_with("/") { return stage_glb.clone() }
+    if !stage_dir.is_empty() { return "$stage_dir/$stage_glb" }
+    if !stage.is_empty() && !factory_dir.is_empty() { return "$factory_dir/3d/stages/$stage/$stage_glb" }
+    stage_glb.clone()
+}
+
+/// Extract read-only `DialogueCue` list from a `timeline.json` or `scene_script.json` string.
+pub fn parse_dialogue_cues(json_text: str) -> Vec<DialogueCue> fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(json_text).view_of())
+    let out: Vec<DialogueCue> = []
+    let est_t = 0.8
+    if root.opt_field("lines")? is .Some(lc) {
+        let arr = lc
+        let idx: u64 = 0
+        loop {
+            let .Some(lo) = arr.next_elem()? else { break }
+            let id = lo.opt_str("id")? ?? "line_$idx"
+            let speaker = lo.opt_str("actor")? ?? (lo.opt_str("speaker")? ?? "unknown")
+            let text = lo.opt_str("text")? ?? ""
+            let emotion = lo.opt_str("emotion")? ?? "neutral"
+            let start_opt = lo.opt_f64("start_s")?
+            let end_opt = lo.opt_f64("end_s")?
+            let (ts, te) = match (start_opt, end_opt) {
+                (.Some(s), .Some(e)) => (s, if e > s { e } else { s + 1.0 })
+                _ => {
+                    let gap = lo.f64_or("gap_before_s", 0.42)?
+                    let s = est_t + gap
+                    let dur = (text.len().to_f64() / 16.0)
+                    let d = if dur < 1.8 { 1.8 } else if dur > 14.0 { 14.0 } else { dur }
+                    est_t = s + d
+                    (s, s + d)
+                }
+            }
+            out.push(DialogueCue { id, speaker, text, t_start: ts, t_end: te, emotion })
+            idx += 1u64
+        }
+    }
+    out
+}
+
+/// Refresh read-only dialogue cues and `audio_path` onto an already-saved `director.json` project
+/// without overwriting any user-edited layers, waypoints, camera cuts, or hints.
+pub fn refresh_project_dialogue_and_audio(mut p: SceneProject, timeline_json: str, audio_path: str, episode_dir: str, scene_id: str) {
+    if !timeline_json.is_empty() {
+        let cues = try { parse_dialogue_cues(timeline_json)? } catch { std.json.Bad { .. } => [] }
+        if !cues.is_empty() {
+            p.dialogue = cues
+        }
+    }
+    if !audio_path.is_empty() { p.audio_path = audio_path.clone() }
+    if !episode_dir.is_empty() { p.source_episode = episode_dir.clone() }
+    if !scene_id.is_empty() { p.scene_id = scene_id.clone() }
+}
+
+/// Import a 3D episode `work/timeline.json` (or `scene_script.json` fallback)
+/// into a live editable `SceneProject`.
+pub fn import_timeline_json(
+    json_text: str,
+    scene_id_fallback: str,
+    episode_dir: str,
+    actor_glbs: Map<str, str>,
+    factory_dir: str,
+    audio_path: str,
+) -> SceneProject fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(json_text).view_of())
+    let scene_id = root.opt_str("scene_id")? ?? scene_id_fallback
+    let title = root.opt_str("title")? ?? scene_id
+    let stage = root.opt_str("stage")? ?? ""
+    let stage_dir = root.opt_str("stage_dir")? ?? ""
+    let stage_glb_raw = root.opt_str("stage_glb")? ?? ""
+    let stage_glb = resolve_stage_glb(stage_glb_raw, stage_dir, stage, factory_dir)
+    let fps = root.f64_or("fps", 30.0)?
+    let safe_fps = if fps > 1.0 { fps } else { 30.0 }
+
+    let dialogue = parse_dialogue_cues(json_text)?
+    let dur_from_json = root.f64_or("duration_s", 0.0)?
+    let dur = dur_from_json
+    if dur <= 0.1 {
+        for d in dialogue {
+            if d.t_end + 1.0 > dur { dur = d.t_end + 1.0 }
+        }
+    }
+    if dur < 1.0 { dur = 10.0 }
+
+    let layers: Vec<SceneLayer> = []
+
+    // 1. Stage GLB as Locked Stage layer (1:1 true meters)
+    if !stage_glb.is_empty() {
+        let st_name = if stage.is_empty() { "Stage" } else { "Stage ($stage)" }
+        layers.push(SceneLayer {
+            id: "stage",
+            name: st_name,
+            kind: .Stage,
+            asset_path: stage_glb,
+            visible: true,
+            authority: .Locked,
+            in_s: 0.0,
+            out_s: dur,
+            scale: 1.0,
+            preserve_scale: true,
+            waypoints: [Waypoint { t: 0.0, pos: vec3(0.0, 0.0, 0.0), ease: .Linear }],
+            note: "Imported stage: $stage",
+        })
+    }
+
+    // 2. Parse cameras object into a lookup map
+    let cam_defs: Vec<RawCamDef> = []
+    if root.opt_field("cameras")? is .Some(cc) {
+        let obj = cc
+        loop {
+            let .Some(fld) = obj.next_field()? else { break }
+            let cname = std.text.from_utf8_lossy(fld.key_raw)
+            let cval = fld.value
+            let pos = if cval.opt_field("pos_bl")? is .Some(pv) { read_bl_vec3(pv)? ?? vec3(0.0, 1.7, 5.0) } else { vec3(0.0, 1.7, 5.0) }
+            let tgt = if cval.opt_field("tgt_bl")? is .Some(tv) { read_bl_vec3(tv)? ?? vec3(0.0, 1.4, 0.0) } else { vec3(0.0, 1.4, 0.0) }
+            let pos_end: Option<Vec3> = if cval.opt_field("pos_end_bl")? is .Some(pev) { read_bl_vec3(pev)? } else { .None }
+            let tgt_end: Option<Vec3> = if cval.opt_field("tgt_end_bl")? is .Some(tev) { read_bl_vec3(tev)? } else { .None }
+            let fov = cval.f64_or("fov_deg", 42.0)?
+            cam_defs.push(RawCamDef { name: cname, pos, tgt, pos_end, tgt_end, fov_deg: fov })
+        }
+    }
+
+    // 3. Parse cuts / camera_cuts and build Camera layers
+    let cuts: Vec<CameraCut> = []
+    let cuts_cur: Option<std.json.Cursor> = match root.opt_field("camera_cuts")? {
+        .Some(c) => .Some(c)
+        .None => root.opt_field("cuts")?
+    }
+    let added_cams: Set<str> = Set.new()
+    if cuts_cur is .Some(cc) {
+        let arr = cc
+        let cidx: u64 = 0
+        loop {
+            let .Some(co) = arr.next_elem()? else { break }
+            let cam_name = co.opt_str("camera")? ?? "cam_$cidx"
+            let sf = co.f64_or("start_frame", 0.0)?
+            let ef = co.f64_or("end_frame", dur * safe_fps)?
+            let ts = sf / safe_fps
+            let te = if ef / safe_fps > ts { ef / safe_fps } else { dur }
+            let cam_layer_id = "cam_$cam_name"
+
+            let fov = 42.0
+            let found_def: Option<RawCamDef> = .None
+            for cd in cam_defs {
+                if cd.name == cam_name {
+                    fov = cd.fov_deg
+                    found_def = .Some(cd.clone())
+                    break
+                }
+            }
+
+            cuts.push(CameraCut {
+                id: "cut_$cidx",
+                name: cam_name.clone(),
+                camera_layer_id: cam_layer_id.clone(),
+                t_start: ts,
+                t_end: te,
+                fov_deg: fov,
+                authority: .Guided,
+            })
+
+            if !added_cams.contains(cam_layer_id.clone()) {
+                let _ = added_cams.insert(cam_layer_id.clone())
+                let (wps, las) = match found_def {
+                    .Some(cd) => {
+                        let w: Vec<Waypoint> = [Waypoint { t: ts, pos: cd.pos, ease: .MinJerk }]
+                        if cd.pos_end is .Some(pe) {
+                            w.push(Waypoint { t: te, pos: pe, ease: .MinJerk })
+                        }
+                        let la: Vec<LookAtSpan> = match cd.tgt_end {
+                            .Some(te_pt) => [
+                                LookAtSpan { t_start: ts, t_end: te, target_point: cd.tgt, target_end_point: .Some(te_pt) },
+                            ]
+                            .None => [LookAtSpan { t_start: 0.0, t_end: dur, target_point: cd.tgt }]
+                        }
+                        (w, la)
+                    }
+                    .None => {
+                        let w_fb: Vec<Waypoint> = [Waypoint { t: ts, pos: vec3(0.0, 1.8, 5.5), ease: .MinJerk }]
+                        let la_fb: Vec<LookAtSpan> = [LookAtSpan { t_start: 0.0, t_end: dur, target_point: vec3(0.0, 1.4, 0.0) }]
+                        (w_fb, la_fb)
+                    }
+                }
+                layers.push(SceneLayer {
+                    id: cam_layer_id,
+                    name: cam_name,
+                    kind: .Camera,
+                    authority: .Guided,
+                    in_s: ts,
+                    out_s: te,
+                    waypoints: wps,
+                    look_at: las,
+                    note: "fov=${fov} deg",
+                })
+            }
+            cidx += 1u64
+        }
+    } else {
+        // Fallback if scene_script.json has `cameras` without `cuts`
+        for ci in 0u64..cam_defs.len() {
+            let cd = cam_defs[ci].clone()
+            let cid = "cam_${cd.name}"
+            layers.push(SceneLayer {
+                id: cid.clone(),
+                name: cd.name.clone(),
+                kind: .Camera,
+                authority: .Guided,
+                in_s: 0.0,
+                out_s: dur,
+                waypoints: [Waypoint { t: 0.0, pos: cd.pos, ease: .MinJerk }],
+                look_at: [LookAtSpan { t_start: 0.0, t_end: dur, target_point: cd.tgt }],
+                note: "fov=${cd.fov_deg} deg",
+            })
+            if ci == 0u64 {
+                cuts.push(CameraCut {
+                    id: "cut_0",
+                    name: cd.name.clone(),
+                    camera_layer_id: cid,
+                    t_start: 0.0,
+                    t_end: dur,
+                    fov_deg: cd.fov_deg,
+                    authority: .Guided,
+                })
+            }
+        }
+    }
+
+    // 4. Parse actors object (`pos_bl` -> Y-up, `rot_z_deg`, baked `work/<actor>.glb` if present)
+    if root.opt_field("actors")? is .Some(ac) {
+        let obj = ac
+        loop {
+            let .Some(fld) = obj.next_field()? else { break }
+            let aid = std.text.from_utf8_lossy(fld.key_raw)
+            let aval = fld.value
+            let aname = aval.opt_str("name")? ?? aid.clone()
+            let pos = if aval.opt_field("pos_bl")? is .Some(pv) { read_bl_vec3(pv)? ?? vec3(0.0, 0.0, 0.0) } else { vec3(0.0, 0.0, 0.0) }
+            let rot_z = aval.f64_or("rot_z_deg", 0.0)?
+            let body_id = aval.opt_str("body_id")? ?? ""
+            let head_char = aval.opt_str("head_char")? ?? ""
+            let (glb_path, has_baked) = match actor_glbs.lookup(aid.clone()) {
+                .Some(p) => (p.clone(), true)
+                .None => ("", false)
+            }
+            let head_path = if !head_char.is_empty() && !factory_dir.is_empty() {
+                "$factory_dir/3d/heads/$head_char/head.glb"
+            } else {
+                ""
+            }
+            layers.push(SceneLayer {
+                id: aid,
+                name: aname,
+                kind: .Character,
+                asset_path: glb_path,
+                head_asset_path: head_path,
+                head_scale: 0.10,
+                visible: true,
+                authority: .Locked,
+                in_s: 0.0,
+                out_s: dur,
+                scale: 1.0,
+                rot_z_deg: rot_z,
+                baked_rot_z_deg: if has_baked { rot_z } else { 0.0 },
+                preserve_scale: has_baked,
+                waypoints: [Waypoint { t: 0.0, pos, ease: .MinJerk }],
+                note: if !body_id.is_empty() { "body=$body_id head=$head_char" } else { "" },
+            })
+        }
+    }
+
+    SceneProject {
+        name: title,
+        series_profile: "generic",
+        duration_s: dur,
+        fps: safe_fps,
+        mode: .Stage,
+        source_episode: episode_dir.clone(),
+        scene_id,
+        audio_path: audio_path.clone(),
+        dialogue,
+        camera_cuts: cuts,
+        layers,
+        hints: [],
+        ai_freedom: AiFreedomPolicy {},
+    }
+}

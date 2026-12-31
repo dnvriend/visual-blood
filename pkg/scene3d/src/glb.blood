@@ -1,0 +1,1114 @@
+/// Pure-Blood glTF 2.0 / GLB binary mesh loader (`caps: []`, bytes-in -> GPU mesh out).
+namespace visual_blood_scene3d
+
+pub struct GlbError {
+    pub msg: str
+}
+
+priv const GLB_MAGIC: u32 = 0x46546C67u32
+priv const GLB_CHUNK_JSON: u32 = 0x4E4F534Au32
+priv const GLB_CHUNK_BIN: u32 = 0x004E4942u32
+
+priv const GLTF_BYTE: u32 = 5120u32
+priv const GLTF_UBYTE: u32 = 5121u32
+priv const GLTF_SHORT: u32 = 5122u32
+priv const GLTF_USHORT: u32 = 5123u32
+priv const GLTF_FLOAT: u32 = 5126u32
+
+@derive(Copy)
+priv struct BufferViewInfo {
+    buffer: u64
+    byte_offset: u64
+    byte_stride: u64
+}
+
+priv struct AccessorInfo {
+    buffer_view: Option<u64>
+    byte_offset: u64
+    component_type: u32
+    count: u64
+    kind: str
+}
+
+priv struct PrimInfo {
+    pos_acc: Option<u64>
+    norm_acc: Option<u64>
+    joints_acc: Option<u64>
+    weights_acc: Option<u64>
+    idx_acc: Option<u64>
+    mat_idx: Option<u64>
+    mode: u64
+}
+
+priv struct MeshInfo {
+    prims: Vec<PrimInfo>
+}
+
+priv struct SkinInfo {
+    joints: Vec<u64>
+    inv_bind_acc: Option<u64>
+}
+
+@derive(Copy)
+priv struct AnimSamplerInfo {
+    input_acc: u64
+    output_acc: u64
+}
+
+priv struct NodeInfo {
+    name: str
+    mesh: Option<u64>
+    skin: Option<u64>
+    children: Vec<u64>
+    has_matrix: bool
+    tx: f64
+    ty: f64
+    tz: f64
+    qx: f64
+    qy: f64
+    qz: f64
+    qw: f64
+    sx: f64
+    sy: f64
+    sz: f64
+    local: Mat4
+}
+
+@derive(Copy)
+priv struct MatColor {
+    r: f32
+    g: f32
+    b: f32
+    a: f32
+    emissive: f32
+    roughness: f32
+}
+
+/// GPU-ready interleaved mesh: 12 f32 per vertex (px,py,pz, nx,ny,nz, r,g,b,a, emissive, roughness),
+/// matching `blood_swift_kit.metal_upload_mesh` with zero repack overhead.
+pub struct GpuMesh {
+    pub vertices: Vec<f32>
+    pub indices: Vec<u32>
+    pub vertex_count: u64
+    pub triangle_count: u64
+    pub node_count: u64
+    pub material_count: u64
+    pub raw_bounds: Bounds
+    pub norm_scale: f64
+    pub has_head_bone: bool = false
+    pub head_bone_mat: Mat4 = Mat4.identity()
+    pub has_baked_root: bool = false
+    pub baked_root_pos: Vec3 = Vec3 {}
+    pub baked_root_yaw_deg: f64 = 0.0
+}
+
+priv fn json_err(e: std.json.Bad) -> GlbError {
+    GlbError { msg: "glTF JSON error at byte ${e.at}: expected ${e.expected}" }
+}
+
+priv fn decode_data_uri(uri: str) -> Option<Vec<u8>> fails { GlbError } {
+    let prefix = "base64,"
+    let pos = try { uri.find(prefix)? } catch { NotFound => return .None }
+    let ub = std.bytes.of_str(uri)
+    let raw = ub.view_of()
+    let b64_slice = raw[(pos + prefix.len())..]
+    match try std.enc.base64_decode_vec(b64_slice, .Standard) {
+        .Ok(vec) => .Some(vec)
+        .Err(_) => fail GlbError { msg: "invalid base64 data URI in glTF" }
+    }
+}
+
+priv fn accessor_elem_size(component_type: u32, kind: str) -> u64 {
+    let comp_sz: u64 = if component_type == GLTF_BYTE || component_type == GLTF_UBYTE {
+        1u64
+    } else if component_type == GLTF_SHORT || component_type == GLTF_USHORT {
+        2u64
+    } else {
+        4u64
+    }
+    let comps: u64 = if kind == "VEC2" { 2u64 } else if kind == "VEC3" { 3u64 } else if kind == "VEC4" { 4u64 } else if kind == "MAT4" { 16u64 } else { 1u64 }
+    comp_sz * comps
+}
+
+priv fn read_u32_idx(buf: [u8], at: u64, ctype: u32) -> u32 {
+    if ctype == GLTF_UBYTE {
+        buf[at].to_u32()
+    } else if ctype == GLTF_USHORT {
+        std.bytes.load_u16_le(buf, at).to_u32()
+    } else {
+        std.bytes.load_u32_le(buf, at)
+    }
+}
+
+priv fn read_f64_comp(buf: [u8], at: u64, ctype: u32) -> f64 {
+    if ctype == GLTF_FLOAT {
+        f32.from_bits(std.bytes.load_u32_le(buf, at)).to_f64()
+    } else if ctype == GLTF_USHORT {
+        std.bytes.load_u16_le(buf, at).to_f64() / 65535.0
+    } else if ctype == GLTF_UBYTE {
+        buf[at].to_f64() / 255.0
+    } else {
+        0.0
+    }
+}
+
+priv fn read_vec3s(buffers: Vec<Vec<u8>>, views: Vec<BufferViewInfo>, acc: AccessorInfo) -> Vec<Vec3> fails { GlbError } {
+    let out: Vec<Vec3> = Vec.with_capacity(acc.count)
+    let .Some(bvi) = acc.buffer_view else { return out }
+    if bvi >= views.len() { fail GlbError { msg: "glTF bufferView index out of range" } }
+    let bv = views[bvi]
+    if bv.buffer >= buffers.len() { fail GlbError { msg: "glTF buffer index out of range" } }
+    let buf = buffers[bv.buffer].view_of()
+    let elem_sz = accessor_elem_size(acc.component_type, acc.kind)
+    let stride = if bv.byte_stride > 0u64 { bv.byte_stride } else { elem_sz }
+    let base = bv.byte_offset + acc.byte_offset
+    for i in 0u64..acc.count {
+        let off = base + i * stride
+        if off + 12u64 > buf.len() { fail GlbError { msg: "glTF VEC3 accessor out of bounds" } }
+        out.push(vec3(
+            read_f64_comp(buf, off, acc.component_type),
+            read_f64_comp(buf, off + 4u64, acc.component_type),
+            read_f64_comp(buf, off + 8u64, acc.component_type),
+        ))
+    }
+    out
+}
+
+priv fn read_indices(buffers: Vec<Vec<u8>>, views: Vec<BufferViewInfo>, acc: AccessorInfo) -> Vec<u32> fails { GlbError } {
+    let out: Vec<u32> = Vec.with_capacity(acc.count)
+    let .Some(bvi) = acc.buffer_view else { return out }
+    if bvi >= views.len() { fail GlbError { msg: "glTF bufferView index out of range" } }
+    let bv = views[bvi]
+    if bv.buffer >= buffers.len() { fail GlbError { msg: "glTF buffer index out of range" } }
+    let buf = buffers[bv.buffer].view_of()
+    let elem_sz = accessor_elem_size(acc.component_type, "SCALAR")
+    let stride = if bv.byte_stride > 0u64 { bv.byte_stride } else { elem_sz }
+    let base = bv.byte_offset + acc.byte_offset
+    for i in 0u64..acc.count {
+        let off = base + i * stride
+        if off + elem_sz > buf.len() { fail GlbError { msg: "glTF indices accessor out of bounds" } }
+        out.push(read_u32_idx(buf, off, acc.component_type))
+    }
+    out
+}
+
+priv fn read_scalars_f64(buffers: Vec<Vec<u8>>, views: Vec<BufferViewInfo>, acc: AccessorInfo) -> Vec<f64> fails { GlbError } {
+    let out: Vec<f64> = Vec.with_capacity(acc.count)
+    let .Some(bvi) = acc.buffer_view else { return out }
+    if bvi >= views.len() { fail GlbError { msg: "glTF bufferView index out of range" } }
+    let bv = views[bvi]
+    if bv.buffer >= buffers.len() { fail GlbError { msg: "glTF buffer index out of range" } }
+    let buf = buffers[bv.buffer].view_of()
+    let elem_sz = accessor_elem_size(acc.component_type, "SCALAR")
+    let stride = if bv.byte_stride > 0u64 { bv.byte_stride } else { elem_sz }
+    let base = bv.byte_offset + acc.byte_offset
+    for i in 0u64..acc.count {
+        let off = base + i * stride
+        if off + elem_sz > buf.len() { fail GlbError { msg: "glTF SCALAR accessor out of bounds" } }
+        out.push(read_f64_comp(buf, off, acc.component_type))
+    }
+    out
+}
+
+priv fn read_vec4s(buffers: Vec<Vec<u8>>, views: Vec<BufferViewInfo>, acc: AccessorInfo) -> Vec<[f64; 4]> fails { GlbError } {
+    let out: Vec<[f64; 4]> = Vec.with_capacity(acc.count)
+    let .Some(bvi) = acc.buffer_view else { return out }
+    if bvi >= views.len() { fail GlbError { msg: "glTF bufferView index out of range" } }
+    let bv = views[bvi]
+    if bv.buffer >= buffers.len() { fail GlbError { msg: "glTF buffer index out of range" } }
+    let buf = buffers[bv.buffer].view_of()
+    let comp_sz: u64 = if acc.component_type == GLTF_BYTE || acc.component_type == GLTF_UBYTE { 1u64 }
+        else if acc.component_type == GLTF_SHORT || acc.component_type == GLTF_USHORT { 2u64 }
+        else { 4u64 }
+    let elem_sz = comp_sz * 4u64
+    let stride = if bv.byte_stride > 0u64 { bv.byte_stride } else { elem_sz }
+    let base = bv.byte_offset + acc.byte_offset
+    for i in 0u64..acc.count {
+        let off = base + i * stride
+        if off + elem_sz > buf.len() { fail GlbError { msg: "glTF VEC4 accessor out of bounds" } }
+        out.push([
+            read_f64_comp(buf, off, acc.component_type),
+            read_f64_comp(buf, off + comp_sz, acc.component_type),
+            read_f64_comp(buf, off + comp_sz * 2u64, acc.component_type),
+            read_f64_comp(buf, off + comp_sz * 3u64, acc.component_type),
+        ])
+    }
+    out
+}
+
+priv fn read_joints4(buffers: Vec<Vec<u8>>, views: Vec<BufferViewInfo>, acc: AccessorInfo) -> Vec<[u64; 4]> fails { GlbError } {
+    let out: Vec<[u64; 4]> = Vec.with_capacity(acc.count)
+    let .Some(bvi) = acc.buffer_view else { return out }
+    if bvi >= views.len() { fail GlbError { msg: "glTF bufferView index out of range" } }
+    let bv = views[bvi]
+    if bv.buffer >= buffers.len() { fail GlbError { msg: "glTF buffer index out of range" } }
+    let buf = buffers[bv.buffer].view_of()
+    let comp_sz: u64 = if acc.component_type == GLTF_UBYTE { 1u64 }
+        else if acc.component_type == GLTF_USHORT { 2u64 }
+        else { 4u64 }
+    let elem_sz = comp_sz * 4u64
+    let stride = if bv.byte_stride > 0u64 { bv.byte_stride } else { elem_sz }
+    let base = bv.byte_offset + acc.byte_offset
+    for i in 0u64..acc.count {
+        let off = base + i * stride
+        if off + elem_sz > buf.len() { fail GlbError { msg: "glTF JOINTS_0 accessor out of bounds" } }
+        out.push([
+            read_u32_idx(buf, off, acc.component_type).to_u64(),
+            read_u32_idx(buf, off + comp_sz, acc.component_type).to_u64(),
+            read_u32_idx(buf, off + comp_sz * 2u64, acc.component_type).to_u64(),
+            read_u32_idx(buf, off + comp_sz * 3u64, acc.component_type).to_u64(),
+        ])
+    }
+    out
+}
+
+priv fn read_mat4s(buffers: Vec<Vec<u8>>, views: Vec<BufferViewInfo>, acc: AccessorInfo) -> Vec<Mat4> fails { GlbError } {
+    let out: Vec<Mat4> = Vec.with_capacity(acc.count)
+    let .Some(bvi) = acc.buffer_view else { return out }
+    if bvi >= views.len() { fail GlbError { msg: "glTF bufferView index out of range" } }
+    let bv = views[bvi]
+    if bv.buffer >= buffers.len() { fail GlbError { msg: "glTF buffer index out of range" } }
+    let buf = buffers[bv.buffer].view_of()
+    let stride = if bv.byte_stride > 0u64 { bv.byte_stride } else { 64u64 }
+    let base = bv.byte_offset + acc.byte_offset
+    for i in 0u64..acc.count {
+        let off = base + i * stride
+        if off + 64u64 > buf.len() { fail GlbError { msg: "glTF MAT4 accessor out of bounds" } }
+        let m: Vec<f64> = Vec.with_capacity(16)
+        for k in 0u64..16u64 {
+            m.push(read_f64_comp(buf, off + k * 4u64, GLTF_FLOAT))
+        }
+        out.push(Mat4.from_array(m.view_of()))
+    }
+    out
+}
+
+priv fn sample_keyframe_bracket(times: [f64], t: f64) -> (u64, u64, f64) {
+    let n = times.len()
+    if n <= 1u64 || t <= times[0] { return (0u64, 0u64, 0.0) }
+    if t >= times[n - 1u64] { return (n - 1u64, n - 1u64, 0.0) }
+    let lo: u64 = 0u64
+    let hi: u64 = n - 1u64
+    while lo + 1u64 < hi {
+        let mid = (lo + hi) / 2u64
+        if times[mid] <= t { lo = mid } else { hi = mid }
+    }
+    let dt = times[hi] - times[lo]
+    let u = if dt > 1e-7 { clamp01((t - times[lo]) / dt) } else { 0.0 }
+    (lo, hi, u)
+}
+
+priv fn read_f64_vec(c: std.json.Cursor) -> Vec<f64> fails { GlbError } {
+    let out: Vec<f64> = []
+    let arr = c
+    loop {
+        let elem = match try arr.next_elem() { .Ok(e) => e, .Err(je) => fail json_err(je) }
+        let .Some(item) = elem else { break }
+        let val = match try item.as_f64() { .Ok(v) => v, .Err(je) => fail json_err(je) }
+        out.push(val)
+    }
+    out
+}
+
+priv fn read_u64_vec(c: std.json.Cursor) -> Vec<u64> fails { GlbError } {
+    let out: Vec<u64> = []
+    let arr = c
+    loop {
+        let elem = match try arr.next_elem() { .Ok(e) => e, .Err(je) => fail json_err(je) }
+        let .Some(item) = elem else { break }
+        let val = match try item.as_u64() { .Ok(v) => v, .Err(je) => fail json_err(je) }
+        out.push(val)
+    }
+    out
+}
+
+priv fn material_color_from_name(name: str, has_factor: bool, fr: f64, fg: f64, fb: f64, emissive: f32) -> MatColor {
+    if name.contains("impulse_cyan") || name.contains("warp") || name.contains("glow_blue") {
+        return MatColor { r: 0.25, g: 0.86, b: 1.0, a: 1.0, emissive: 0.95, roughness: 0.15 }
+    }
+    if name.contains("impulse_amber") || name.contains("emit_console") || name.contains("bussard") {
+        return MatColor { r: 1.0, g: 0.56, b: 0.14, a: 1.0, emissive: 0.85, roughness: 0.18 }
+    }
+    if name.contains("nav_red") { return MatColor { r: 1.0, g: 0.16, b: 0.14, a: 1.0, emissive: 1.0, roughness: 0.15 } }
+    if name.contains("nav_green") { return MatColor { r: 0.14, g: 1.0, b: 0.35, a: 1.0, emissive: 1.0, roughness: 0.15 } }
+    if name.contains("glass") || name.contains("cockpit") { return MatColor { r: 0.14, g: 0.32, b: 0.50, a: 1.0, emissive: 0.08, roughness: 0.08 } }
+    if has_factor {
+        let r = (if fr > 0.0 { std.f64.sqrt(fr) } else { 0.0 }) * 0.88 + 0.04
+        let g = (if fg > 0.0 { std.f64.sqrt(fg) } else { 0.0 }) * 0.88 + 0.04
+        let b = (if fb > 0.0 { std.f64.sqrt(fb) } else { 0.0 }) * 0.88 + 0.04
+        return MatColor { r: r.to_f32(), g: g.to_f32(), b: b.to_f32(), a: 1.0, emissive, roughness: 0.42 }
+    }
+    if name.contains("skin") { return MatColor { r: 0.86, g: 0.67, b: 0.56, a: 1.0, emissive: 0.0, roughness: 0.55 } }
+    if name.contains("iris") { return MatColor { r: 0.90, g: 0.93, b: 0.96, a: 1.0, emissive: 0.04, roughness: 0.15 } }
+    if name.contains("ochre_dark") { return MatColor { r: 0.56, g: 0.37, b: 0.20, a: 1.0, emissive: 0.0, roughness: 0.45 } }
+    if name.contains("ochre") { return MatColor { r: 0.78, g: 0.56, b: 0.30, a: 1.0, emissive: 0.0, roughness: 0.38 } }
+    if name.contains("terracotta") { return MatColor { r: 0.68, g: 0.34, b: 0.22, a: 1.0, emissive: 0.0, roughness: 0.42 } }
+    if name.contains("gunmetal") || name.contains("carbon") { return MatColor { r: 0.34, g: 0.38, b: 0.44, a: 1.0, emissive: 0.0, roughness: 0.30 } }
+    if name.contains("hull") || name.contains("steel") || name.contains("chrome") { return MatColor { r: 0.66, g: 0.70, b: 0.76, a: 1.0, emissive: 0.0, roughness: 0.28 } }
+    if name.contains("green") || name.contains("klingon") { return MatColor { r: 0.36, g: 0.52, b: 0.34, a: 1.0, emissive: 0.0, roughness: 0.40 } }
+    if name.contains("purple") || name.contains("violet") { return MatColor { r: 0.48, g: 0.44, b: 0.62, a: 1.0, emissive: 0.0, roughness: 0.36 } }
+    MatColor { r: 0.68, g: 0.65, b: 0.60, a: 1.0, emissive, roughness: 0.42 }
+}
+
+priv fn push_vert(mut out: Vec<f32>, p: Vec3, n: Vec3, c: MatColor) {
+    out.push(p.x.to_f32()); out.push(p.y.to_f32()); out.push(p.z.to_f32())
+    out.push(n.x.to_f32()); out.push(n.y.to_f32()); out.push(n.z.to_f32())
+    out.push(c.r); out.push(c.g); out.push(c.b); out.push(c.a)
+    out.push(c.emissive); out.push(c.roughness)
+}
+
+/// Build a unit 3D octahedron marker mesh (12 f32/vert) for waypoints, Look-At pins, and torpedo warheads.
+pub fn build_marker_mesh() -> (Vec<f32>, Vec<u32>) {
+    let top = vec3(0.0, 1.0, 0.0)
+    let bot = vec3(0.0, -1.0, 0.0)
+    let px = vec3(1.0, 0.0, 0.0)
+    let nx = vec3(-1.0, 0.0, 0.0)
+    let pz = vec3(0.0, 0.0, 1.0)
+    let nz = vec3(0.0, 0.0, -1.0)
+    let tris: [(Vec3, Vec3, Vec3); 8] = [
+        (top, pz, px), (top, px, nz), (top, nz, nx), (top, nx, pz),
+        (bot, px, pz), (bot, nz, px), (bot, nx, nz), (bot, pz, nx),
+    ]
+    let c = MatColor { r: 1.0, g: 1.0, b: 1.0, a: 1.0, emissive: 0.45, roughness: 0.25 }
+    let verts: Vec<f32> = []
+    let idxs: Vec<u32> = []
+    let vi: u32 = 0
+    for (a, b, d) in tris {
+        let n = b.sub(a).cross(d.sub(a)).normalize()
+        push_vert(mut verts, a, n, c)
+        push_vert(mut verts, b, n, c)
+        push_vert(mut verts, d, n, c)
+        idxs.push(vi); idxs.push(vi + 1u32); idxs.push(vi + 2u32)
+        vi += 3u32
+    }
+    (verts, idxs)
+}
+
+/// Build a bold 3D translate gizmo arrow mesh (12 f32/vert) pointing along +X from x=0..1
+/// (cylindrical shaft + flared cone tip) for easy hardware `r32Uint` GPU picking.
+pub fn build_arrow_mesh() -> (Vec<f32>, Vec<u32>) {
+    let verts: Vec<f32> = []
+    let idxs: Vec<u32> = []
+    let c = MatColor { r: 1.0, g: 1.0, b: 1.0, a: 1.0, emissive: 0.08, roughness: 0.22 }
+    let segs: u64 = 12
+    let r_shaft = 0.045
+    let r_cone = 0.125
+    let x_mid = 0.75
+    let vi: u32 = 0
+
+    for k in 0u64..segs {
+        let a0 = (k.to_f64() / segs.to_f64()) * 2.0 * PI
+        let a1 = ((k + 1u64).to_f64() / segs.to_f64()) * 2.0 * PI
+        let (s0, c0) = a0.sin_cos()
+        let (s1, c1) = a1.sin_cos()
+
+        // Shaft quad (2 triangles)
+        let p00 = vec3(0.06, c0 * r_shaft, s0 * r_shaft)
+        let p10 = vec3(x_mid, c0 * r_shaft, s0 * r_shaft)
+        let p11 = vec3(x_mid, c1 * r_shaft, s1 * r_shaft)
+        let p01 = vec3(0.06, c1 * r_shaft, s1 * r_shaft)
+        let n0 = vec3(0.0, c0, s0)
+        let n1 = vec3(0.0, c1, s1)
+        push_vert(mut verts, p00, n0, c); push_vert(mut verts, p10, n0, c); push_vert(mut verts, p11, n1, c)
+        idxs.push(vi); idxs.push(vi + 1u32); idxs.push(vi + 2u32); vi += 3u32
+        push_vert(mut verts, p00, n0, c); push_vert(mut verts, p11, n1, c); push_vert(mut verts, p01, n1, c)
+        idxs.push(vi); idxs.push(vi + 1u32); idxs.push(vi + 2u32); vi += 3u32
+
+        // Cone side triangle
+        let tip = vec3(1.0, 0.0, 0.0)
+        let b0 = vec3(x_mid, c0 * r_cone, s0 * r_cone)
+        let b1 = vec3(x_mid, c1 * r_cone, s1 * r_cone)
+        let cn = b1.sub(b0).cross(tip.sub(b0)).normalize()
+        push_vert(mut verts, b0, cn, c); push_vert(mut verts, tip, cn, c); push_vert(mut verts, b1, cn, c)
+        idxs.push(vi); idxs.push(vi + 1u32); idxs.push(vi + 2u32); vi += 3u32
+
+        // Cone base cap triangle
+        let cap_c = vec3(x_mid, 0.0, 0.0)
+        let bn = vec3(-1.0, 0.0, 0.0)
+        push_vert(mut verts, cap_c, bn, c); push_vert(mut verts, b1, bn, c); push_vert(mut verts, b0, bn, c)
+        idxs.push(vi); idxs.push(vi + 1u32); idxs.push(vi + 2u32); vi += 3u32
+    }
+    (verts, idxs)
+}
+
+/// Build a horizontal unit-radius Rotate-Y torus/ring mesh in the XZ plane (around Y axis)
+/// for hardware `r32Uint` GPU picking of `PICK_GIZMO_ROT_Y`.
+pub fn build_ring_mesh(major_r: f64 = 1.0, tube_r: f64 = 0.055, segs: u64 = 36u64, tube_segs: u64 = 10u64) -> (Vec<f32>, Vec<u32>) {
+    let verts: Vec<f32> = []
+    let idxs: Vec<u32> = []
+    let c = MatColor { r: 1.0, g: 1.0, b: 1.0, a: 1.0, emissive: 0.12, roughness: 0.20 }
+    let vi: u32 = 0
+
+    for i in 0u64..segs {
+        let u0 = (i.to_f64() / segs.to_f64()) * 2.0 * PI
+        let u1 = ((i + 1u64).to_f64() / segs.to_f64()) * 2.0 * PI
+        let (su0, cu0) = u0.sin_cos()
+        let (su1, cu1) = u1.sin_cos()
+        for j in 0u64..tube_segs {
+            let v0 = (j.to_f64() / tube_segs.to_f64()) * 2.0 * PI
+            let v1 = ((j + 1u64).to_f64() / tube_segs.to_f64()) * 2.0 * PI
+            let (sv0, cv0) = v0.sin_cos()
+            let (sv1, cv1) = v1.sin_cos()
+
+            let r00 = major_r + tube_r * cv0
+            let r01 = major_r + tube_r * cv1
+            let p00 = vec3(r00 * cu0, tube_r * sv0, r00 * su0)
+            let p10 = vec3(r00 * cu1, tube_r * sv0, r00 * su1)
+            let p11 = vec3(r01 * cu1, tube_r * sv1, r01 * su1)
+            let p01 = vec3(r01 * cu0, tube_r * sv1, r01 * su0)
+
+            let n00 = vec3(cv0 * cu0, sv0, cv0 * su0)
+            let n10 = vec3(cv0 * cu1, sv0, cv0 * su1)
+            let n11 = vec3(cv1 * cu1, sv1, cv1 * su1)
+            let n01 = vec3(cv1 * cu0, sv1, cv1 * su0)
+
+            push_vert(mut verts, p00, n00, c); push_vert(mut verts, p10, n10, c); push_vert(mut verts, p11, n11, c)
+            idxs.push(vi); idxs.push(vi + 1u32); idxs.push(vi + 2u32); vi += 3u32
+            push_vert(mut verts, p00, n00, c); push_vert(mut verts, p11, n11, c); push_vert(mut verts, p01, n01, c)
+            idxs.push(vi); idxs.push(vi + 1u32); idxs.push(vi + 2u32); vi += 3u32
+        }
+    }
+    (verts, idxs)
+}
+
+/// Build a 1.75 m tall humanoid stand-in mesh (feet at y=0.0, head at y=1.58..1.75)
+/// for characters whose baked `.glb` is not yet present on disk.
+pub fn build_standin_mesh() -> (Vec<f32>, Vec<u32>) {
+    let verts: Vec<f32> = []
+    let idxs: Vec<u32> = []
+    let body_c = MatColor { r: 0.88, g: 0.90, b: 0.95, a: 1.0, emissive: 0.06, roughness: 0.45 }
+    let head_c = MatColor { r: 1.0, g: 0.92, b: 0.84, a: 1.0, emissive: 0.08, roughness: 0.35 }
+    let segs: u64 = 12
+    let vi: u32 = 0
+    // Tapered body cylinder from y=0.0..1.35 (base r=0.22, shoulders r=0.26)
+    for k in 0u64..segs {
+        let a0 = (k.to_f64() / segs.to_f64()) * 2.0 * PI
+        let a1 = ((k + 1u64).to_f64() / segs.to_f64()) * 2.0 * PI
+        let (s0, c0) = a0.sin_cos()
+        let (s1, c1) = a1.sin_cos()
+        let rb = 0.22
+        let rt = 0.26
+        let p00 = vec3(c0 * rb, 0.0, s0 * rb)
+        let p10 = vec3(c0 * rt, 1.35, s0 * rt)
+        let p11 = vec3(c1 * rt, 1.35, s1 * rt)
+        let p01 = vec3(c1 * rb, 0.0, s1 * rb)
+        let n0 = vec3(c0, 0.0, s0)
+        let n1 = vec3(c1, 0.0, s1)
+        push_vert(mut verts, p00, n0, body_c); push_vert(mut verts, p10, n0, body_c); push_vert(mut verts, p11, n1, body_c)
+        idxs.push(vi); idxs.push(vi + 1u32); idxs.push(vi + 2u32); vi += 3u32
+        push_vert(mut verts, p00, n0, body_c); push_vert(mut verts, p11, n1, body_c); push_vert(mut verts, p01, n1, body_c)
+        idxs.push(vi); idxs.push(vi + 1u32); idxs.push(vi + 2u32); vi += 3u32
+        // Top shoulder cap
+        let tc = vec3(0.0, 1.35, 0.0)
+        let up = vec3(0.0, 1.0, 0.0)
+        push_vert(mut verts, tc, up, body_c); push_vert(mut verts, p11, up, body_c); push_vert(mut verts, p10, up, body_c)
+        idxs.push(vi); idxs.push(vi + 1u32); idxs.push(vi + 2u32); vi += 3u32
+    }
+    // Head octahedron centered at (0, 1.56, 0), radius 0.16
+    let hc = vec3(0.0, 1.56, 0.0)
+    let hr = 0.16
+    let top = hc.add(vec3(0.0, hr * 1.15, 0.0))
+    let bot = hc.add(vec3(0.0, -hr * 1.05, 0.0))
+    let px = hc.add(vec3(hr, 0.0, 0.0))
+    let nx = hc.add(vec3(-hr, 0.0, 0.0))
+    let pz = hc.add(vec3(0.0, 0.0, hr))
+    let nz = hc.add(vec3(0.0, 0.0, -hr))
+    let htris: [(Vec3, Vec3, Vec3); 8] = [
+        (top, pz, px), (top, px, nz), (top, nz, nx), (top, nx, pz),
+        (bot, px, pz), (bot, nz, px), (bot, nx, nz), (bot, pz, nx),
+    ]
+    for (a, b, d) in htris {
+        let n = b.sub(a).cross(d.sub(a)).normalize()
+        push_vert(mut verts, a, n, head_c); push_vert(mut verts, b, n, head_c); push_vert(mut verts, d, n, head_c)
+        idxs.push(vi); idxs.push(vi + 1u32); idxs.push(vi + 2u32); vi += 3u32
+    }
+    (verts, idxs)
+}
+
+/// Parse GLB / embedded glTF bytes into a GPU-ready mesh.
+/// - Evaluates glTF 2.0 `skins` (Linear Blend Skinning) + `animations[0]` at `pose_time_s` when present,
+///   ignoring mesh-node transform per glTF 2.0 §3.7.3.1, and extracts the exact posed `Head` bone world transform.
+/// - If `target_span > 0.0`, vertices are centered and uniformly scaled to fit `target_span`.
+/// - If `subtract_origin` is `.Some(orig)`, subtracts `orig` from vertices and `head_bone_mat` so the actor
+///   lands at exact 1:1 Godot world coordinates when placed at `orig` (zero drift!).
+/// - Else if `recenter_xz_feet` is true, centers XZ at 0 and puts `lo.y` at 0.0.
+pub fn parse_glb(
+    bytes: [u8],
+    target_span: f64 = 0.0,
+    recenter_xz_feet: bool = false,
+    pose_time_s: f64 = 0.0,
+    subtract_origin: Option<Vec3> = .None,
+) -> GpuMesh fails { GlbError } {
+    let json_slice = bytes
+    let glb_bin: Option<[u8]> = .None
+
+    if bytes.len() >= 12u64 && std.bytes.load_u32_le(bytes, 0u64) == GLB_MAGIC {
+        let version = std.bytes.load_u32_le(bytes, 4u64)
+        if version != 2u32 { fail GlbError { msg: "unsupported GLB version $version" } }
+        let total_len = std.bytes.load_u32_le(bytes, 8u64).to_u64()
+        let end = if total_len < bytes.len() { total_len } else { bytes.len() }
+        let at: u64 = 12u64
+        let found_json = false
+        while at + 8u64 <= end {
+            let clen = std.bytes.load_u32_le(bytes, at).to_u64()
+            let ctype = std.bytes.load_u32_le(bytes, at + 4u64)
+            let p_start = at + 8u64
+            let p_end = p_start + clen
+            if p_end > end { fail GlbError { msg: "truncated GLB chunk" } }
+            if ctype == GLB_CHUNK_JSON && !found_json {
+                json_slice = bytes[p_start..p_end]
+                found_json = true
+            } else if ctype == GLB_CHUNK_BIN && glb_bin.is_none() {
+                glb_bin = .Some(bytes[p_start..p_end])
+            }
+            at = p_end
+        }
+        if !found_json { fail GlbError { msg: "GLB missing JSON chunk" } }
+    }
+
+    let root = std.json.Cursor.new(json_slice)
+
+    let buffers: Vec<Vec<u8>> = []
+    if (match try root.opt_field("buffers") { .Ok(v) => v, .Err(je) => fail json_err(je) }) is .Some(bc) {
+        let arr = bc
+        loop {
+            let .Some(bobj) = (match try arr.next_elem() { .Ok(e) => e, .Err(je) => fail json_err(je) }) else { break }
+            let uri_opt = match try bobj.opt_str("uri") { .Ok(u) => u, .Err(je) => fail json_err(je) }
+            let data: Vec<u8> = if uri_opt is .Some(uri) {
+                match decode_data_uri(uri)? {
+                    .Some(decoded) => decoded
+                    .None => fail GlbError { msg: "external glTF buffer URI not supported: $uri" }
+                }
+            } else if glb_bin is .Some(gb) {
+                let b = std.bytes.Bytes.with_capacity(gb.len())
+                b.push_bytes(gb)
+                std.bytes.Bytes.into_vec(move b)
+            } else { [] }
+            buffers.push(move data)
+        }
+    }
+
+    let views: Vec<BufferViewInfo> = []
+    if (match try root.opt_field("bufferViews") { .Ok(v) => v, .Err(je) => fail json_err(je) }) is .Some(vc) {
+        let arr = vc
+        loop {
+            let .Some(vo) = (match try arr.next_elem() { .Ok(e) => e, .Err(je) => fail json_err(je) }) else { break }
+            let buf_idx = match try vo.u64_or("buffer", 0u64) { .Ok(x) => x, .Err(je) => fail json_err(je) }
+            let boff = match try vo.u64_or("byteOffset", 0u64) { .Ok(x) => x, .Err(je) => fail json_err(je) }
+            let bstr = match try vo.u64_or("byteStride", 0u64) { .Ok(x) => x, .Err(je) => fail json_err(je) }
+            views.push(BufferViewInfo { buffer: buf_idx, byte_offset: boff, byte_stride: bstr })
+        }
+    }
+
+    let accessors: Vec<AccessorInfo> = []
+    if (match try root.opt_field("accessors") { .Ok(v) => v, .Err(je) => fail json_err(je) }) is .Some(ac) {
+        let arr = ac
+        loop {
+            let .Some(ao) = (match try arr.next_elem() { .Ok(e) => e, .Err(je) => fail json_err(je) }) else { break }
+            let bv = match try ao.opt_u64("bufferView") { .Ok(x) => x, .Err(je) => fail json_err(je) }
+            let boff = match try ao.u64_or("byteOffset", 0u64) { .Ok(x) => x, .Err(je) => fail json_err(je) }
+            let ctype = match try ao.u64_or("componentType", GLTF_FLOAT.to_u64()) { .Ok(x) => x.to_u32(), .Err(je) => fail json_err(je) }
+            let count = match try ao.u64_or("count", 0u64) { .Ok(x) => x, .Err(je) => fail json_err(je) }
+            let kind = (match try ao.opt_str("type") { .Ok(x) => x, .Err(je) => fail json_err(je) }) ?? "SCALAR"
+            accessors.push(AccessorInfo { buffer_view: bv, byte_offset: boff, component_type: ctype, count, kind })
+        }
+    }
+
+    let mat_colors: Vec<MatColor> = []
+    if (match try root.opt_field("materials") { .Ok(v) => v, .Err(je) => fail json_err(je) }) is .Some(mc) {
+        let arr = mc
+        let idx: u64 = 0
+        loop {
+            let .Some(mo) = (match try arr.next_elem() { .Ok(e) => e, .Err(je) => fail json_err(je) }) else { break }
+            let mname = (match try mo.opt_str("name") { .Ok(x) => x, .Err(je) => fail json_err(je) }) ?? "mat_$idx"
+            let has_factor = false
+            let (fr, fg, fb) = (0.7f64, 0.7f64, 0.7f64)
+            if (match try mo.opt_field("pbrMetallicRoughness") { .Ok(v) => v, .Err(je) => fail json_err(je) }) is .Some(pbr) {
+                if (match try pbr.opt_field("baseColorFactor") { .Ok(v) => v, .Err(je) => fail json_err(je) }) is .Some(bc) {
+                    let v = read_f64_vec(bc)?
+                    if v.len() >= 3 { has_factor = true; fr = v[0]; fg = v[1]; fb = v[2] }
+                }
+            }
+            let em: f32 = 0.0
+            if (match try mo.opt_field("emissiveFactor") { .Ok(v) => v, .Err(je) => fail json_err(je) }) is .Some(ef) {
+                let v = read_f64_vec(ef)?
+                if v.len() >= 3 && (v[0] + v[1] + v[2]) > 0.1 { em = 0.65 }
+            }
+            mat_colors.push(material_color_from_name(mname, has_factor, fr, fg, fb, em))
+            idx += 1
+        }
+    }
+
+    let meshes: Vec<MeshInfo> = []
+    if (match try root.opt_field("meshes") { .Ok(v) => v, .Err(je) => fail json_err(je) }) is .Some(mc) {
+        let arr = mc
+        loop {
+            let .Some(mo) = (match try arr.next_elem() { .Ok(e) => e, .Err(je) => fail json_err(je) }) else { break }
+            let prims: Vec<PrimInfo> = []
+            if (match try mo.opt_field("primitives") { .Ok(v) => v, .Err(je) => fail json_err(je) }) is .Some(pcursor) {
+                let parr = pcursor
+                loop {
+                    let .Some(po) = (match try parr.next_elem() { .Ok(e) => e, .Err(je) => fail json_err(je) }) else { break }
+                    let idx_acc = match try po.opt_u64("indices") { .Ok(x) => x, .Err(je) => fail json_err(je) }
+                    let mat_idx = match try po.opt_u64("material") { .Ok(x) => x, .Err(je) => fail json_err(je) }
+                    let mode = match try po.u64_or("mode", 4u64) { .Ok(x) => x, .Err(je) => fail json_err(je) }
+                    let pos_acc: Option<u64> = .None
+                    let norm_acc: Option<u64> = .None
+                    let joints_acc: Option<u64> = .None
+                    let weights_acc: Option<u64> = .None
+                    if (match try po.opt_field("attributes") { .Ok(v) => v, .Err(je) => fail json_err(je) }) is .Some(ao) {
+                        pos_acc = match try ao.opt_u64("POSITION") { .Ok(x) => x, .Err(je) => fail json_err(je) }
+                        norm_acc = match try ao.opt_u64("NORMAL") { .Ok(x) => x, .Err(je) => fail json_err(je) }
+                        joints_acc = match try ao.opt_u64("JOINTS_0") { .Ok(x) => x, .Err(je) => fail json_err(je) }
+                        weights_acc = match try ao.opt_u64("WEIGHTS_0") { .Ok(x) => x, .Err(je) => fail json_err(je) }
+                    }
+                    prims.push(PrimInfo { pos_acc, norm_acc, joints_acc, weights_acc, idx_acc, mat_idx, mode })
+                }
+            }
+            meshes.push(MeshInfo { prims })
+        }
+    }
+
+    let nodes: Vec<NodeInfo> = []
+    if (match try root.opt_field("nodes") { .Ok(v) => v, .Err(je) => fail json_err(je) }) is .Some(nc) {
+        let arr = nc
+        loop {
+            let .Some(no) = (match try arr.next_elem() { .Ok(e) => e, .Err(je) => fail json_err(je) }) else { break }
+            let nname = (match try no.opt_str("name") { .Ok(x) => x, .Err(je) => fail json_err(je) }) ?? ""
+            let mesh = match try no.opt_u64("mesh") { .Ok(x) => x, .Err(je) => fail json_err(je) }
+            let skin = match try no.opt_u64("skin") { .Ok(x) => x, .Err(je) => fail json_err(je) }
+            let children: Vec<u64> = []
+            if (match try no.opt_field("children") { .Ok(v) => v, .Err(je) => fail json_err(je) }) is .Some(ch) {
+                children = read_u64_vec(ch)?
+            }
+            let has_matrix = false
+            let (tx, ty, tz) = (0.0f64, 0.0f64, 0.0f64)
+            let (qx, qy, qz, qw) = (0.0f64, 0.0f64, 0.0f64, 1.0f64)
+            let (sx, sy, sz) = (1.0f64, 1.0f64, 1.0f64)
+            let local = Mat4.identity()
+            if (match try no.opt_field("matrix") { .Ok(v) => v, .Err(je) => fail json_err(je) }) is .Some(mc) {
+                let mv = read_f64_vec(mc)?
+                local = Mat4.from_array(mv.view_of())
+                has_matrix = true
+            } else {
+                if (match try no.opt_field("translation") { .Ok(v) => v, .Err(je) => fail json_err(je) }) is .Some(tv) {
+                    let v = read_f64_vec(tv)?; if v.len() >= 3 { tx = v[0]; ty = v[1]; tz = v[2] }
+                }
+                if (match try no.opt_field("rotation") { .Ok(v) => v, .Err(je) => fail json_err(je) }) is .Some(rv) {
+                    let v = read_f64_vec(rv)?; if v.len() >= 4 { qx = v[0]; qy = v[1]; qz = v[2]; qw = v[3] }
+                }
+                if (match try no.opt_field("scale") { .Ok(v) => v, .Err(je) => fail json_err(je) }) is .Some(sv) {
+                    let v = read_f64_vec(sv)?; if v.len() >= 3 { sx = v[0]; sy = v[1]; sz = v[2] }
+                }
+                local = Mat4.from_trs(tx, ty, tz, qx, qy, qz, qw, sx, sy, sz)
+            }
+            nodes.push(NodeInfo { name: nname, mesh, skin, children, has_matrix, tx, ty, tz, qx, qy, qz, qw, sx, sy, sz, local })
+        }
+    }
+
+    // Parse optional glTF skins (`joints`, `inverseBindMatrices`)
+    let skins: Vec<SkinInfo> = []
+    if (match try root.opt_field("skins") { .Ok(v) => v, .Err(je) => fail json_err(je) }) is .Some(sc) {
+        let arr = sc
+        loop {
+            let .Some(so) = (match try arr.next_elem() { .Ok(e) => e, .Err(je) => fail json_err(je) }) else { break }
+            let inv_bind_acc = match try so.opt_u64("inverseBindMatrices") { .Ok(x) => x, .Err(je) => fail json_err(je) }
+            let joints: Vec<u64> = []
+            if (match try so.opt_field("joints") { .Ok(v) => v, .Err(je) => fail json_err(je) }) is .Some(jc) {
+                joints = read_u64_vec(jc)?
+            }
+            skins.push(SkinInfo { joints, inv_bind_acc })
+        }
+    }
+
+    // Apply animations[0] channels at `pose_time_s` when skins are present (drops T-pose to exact baked posture!)
+    if !skins.is_empty() {
+        if (match try root.opt_field("animations") { .Ok(v) => v, .Err(je) => fail json_err(je) }) is .Some(ac) {
+            let aarr = ac
+            if (match try aarr.next_elem() { .Ok(e) => e, .Err(je) => fail json_err(je) }) is .Some(anim0) {
+                let samplers: Vec<AnimSamplerInfo> = []
+                if (match try anim0.opt_field("samplers") { .Ok(v) => v, .Err(je) => fail json_err(je) }) is .Some(smc) {
+                    let sarr = smc
+                    loop {
+                        let .Some(so) = (match try sarr.next_elem() { .Ok(e) => e, .Err(je) => fail json_err(je) }) else { break }
+                        let inp = match try so.u64_or("input", 0u64) { .Ok(x) => x, .Err(je) => fail json_err(je) }
+                        let outp = match try so.u64_or("output", 0u64) { .Ok(x) => x, .Err(je) => fail json_err(je) }
+                        samplers.push(AnimSamplerInfo { input_acc: inp, output_acc: outp })
+                    }
+                }
+                let t_cache: Map<u64, Vec<f64>> = Map.new()
+                if (match try anim0.opt_field("channels") { .Ok(v) => v, .Err(je) => fail json_err(je) }) is .Some(chc) {
+                    let carr = chc
+                    loop {
+                        let .Some(co) = (match try carr.next_elem() { .Ok(e) => e, .Err(je) => fail json_err(je) }) else { break }
+                        let sidx = match try co.u64_or("sampler", 0u64) { .Ok(x) => x, .Err(je) => fail json_err(je) }
+                        if sidx >= samplers.len() { continue }
+                        let target_opt = match try co.opt_field("target") { .Ok(v) => v, .Err(je) => fail json_err(je) }
+                        let .Some(tgt) = target_opt else { continue }
+                        let nid_opt = match try tgt.opt_u64("node") { .Ok(x) => x, .Err(je) => fail json_err(je) }
+                        let .Some(nid) = nid_opt else { continue }
+                        if nid >= nodes.len() || nodes[nid].has_matrix { continue }
+                        let path = (match try tgt.opt_str("path") { .Ok(x) => x, .Err(je) => fail json_err(je) }) ?? ""
+                        let smp = samplers[sidx]
+                        if smp.input_acc >= accessors.len() || smp.output_acc >= accessors.len() { continue }
+                        let times = match t_cache.lookup(smp.input_acc) {
+                            .Some(cached) => cached.clone()
+                            .None => {
+                                let ts = read_scalars_f64(buffers, views, accessors[smp.input_acc])?
+                                let _ = t_cache.insert(smp.input_acc, ts.clone())
+                                ts
+                            }
+                        }
+                        let (i0, i1, u) = sample_keyframe_bracket(times.view_of(), pose_time_s)
+                        if path == "translation" {
+                            let vs = read_vec3s(buffers, views, accessors[smp.output_acc])?
+                            if i1 < vs.len() {
+                                let p = vs[i0].lerp(vs[i1], u)
+                                nodes[nid].tx = p.x; nodes[nid].ty = p.y; nodes[nid].tz = p.z
+                            }
+                        } else if path == "scale" {
+                            let vs = read_vec3s(buffers, views, accessors[smp.output_acc])?
+                            if i1 < vs.len() {
+                                let sv = vs[i0].lerp(vs[i1], u)
+                                nodes[nid].sx = sv.x; nodes[nid].sy = sv.y; nodes[nid].sz = sv.z
+                            }
+                        } else if path == "rotation" {
+                            let qs = read_vec4s(buffers, views, accessors[smp.output_acc])?
+                            if i1 < qs.len() {
+                                let a = qs[i0]
+                                let b = qs[i1]
+                                let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
+                                let sgn = if dot < 0.0 { -1.0 } else { 1.0 }
+                                let rx = a[0] + (b[0] * sgn - a[0]) * u
+                                let ry = a[1] + (b[1] * sgn - a[1]) * u
+                                let rz = a[2] + (b[2] * sgn - a[2]) * u
+                                let rw = a[3] + (b[3] * sgn - a[3]) * u
+                                let rl = (rx * rx + ry * ry + rz * rz + rw * rw).sqrt()
+                                if rl > 1e-8 {
+                                    nodes[nid].qx = rx / rl; nodes[nid].qy = ry / rl
+                                    nodes[nid].qz = rz / rl; nodes[nid].qw = rw / rl
+                                }
+                            }
+                        }
+                    }
+                }
+                for ni in 0u64..nodes.len() {
+                    if !nodes[ni].has_matrix {
+                        let nd = nodes[ni]
+                        nodes[ni].local = Mat4.from_trs(nd.tx, nd.ty, nd.tz, nd.qx, nd.qy, nd.qz, nd.qw, nd.sx, nd.sy, nd.sz)
+                    }
+                }
+            }
+        }
+    }
+
+    let root_nodes: Vec<u64> = []
+    let scene_idx = match try root.u64_or("scene", 0u64) { .Ok(x) => x, .Err(je) => fail json_err(je) }
+    if (match try root.opt_field("scenes") { .Ok(v) => v, .Err(je) => fail json_err(je) }) is .Some(sc) {
+        let arr = sc
+        let si: u64 = 0
+        loop {
+            let .Some(so) = (match try arr.next_elem() { .Ok(e) => e, .Err(je) => fail json_err(je) }) else { break }
+            if si == scene_idx {
+                if (match try so.opt_field("nodes") { .Ok(v) => v, .Err(je) => fail json_err(je) }) is .Some(nl) {
+                    root_nodes = read_u64_vec(nl)?
+                }
+                break
+            }
+            si += 1
+        }
+    }
+    if root_nodes.is_empty() && !nodes.is_empty() {
+        let is_child: Vec<bool> = Vec.filled(nodes.len(), false)
+        for ni in 0u64..nodes.len() {
+            for ci in nodes[ni].children { if ci < nodes.len() { is_child[ci] = true } }
+        }
+        for ni in 0u64..nodes.len() { if !is_child[ni] { root_nodes.push(ni) } }
+    }
+
+    let has_baked_root = false
+    let baked_root_pos = vec3(0.0, 0.0, 0.0)
+    let baked_root_yaw_deg = 0.0
+    if !skins.is_empty() && !root_nodes.is_empty() && root_nodes[0] < nodes.len() {
+        let rm = nodes[root_nodes[0]].local
+        has_baked_root = true
+        baked_root_pos = vec3(rm.cols[3][0], rm.cols[3][1], rm.cols[3][2])
+        baked_root_yaw_deg = normalize_yaw_deg(std.f64.atan2(rm.cols[2][0], rm.cols[2][2]) * 180.0 / PI)
+    }
+
+    // Precompute world matrix for every node in the scene tree (needed for both skins and Head bone!)
+    let world_mats: Vec<Mat4> = Vec.filled(nodes.len(), Mat4.identity())
+    let stack: Vec<(u64, Mat4)> = []
+    let ri = root_nodes.len()
+    while ri > 0 { ri -= 1; stack.push((root_nodes[ri], Mat4.identity())) }
+    while stack.len() > 0 {
+        let top = stack[stack.len() - 1]
+        stack.truncate(stack.len() - 1)
+        let ni = top.0
+        if ni >= nodes.len() { continue }
+        let world = top.1.mul(nodes[ni].local)
+        world_mats[ni] = world
+        let children = nodes[ni].children
+        let ci = children.len()
+        while ci > 0 { ci -= 1; stack.push((children[ci], world)) }
+    }
+
+    // Precompute joint skinning matrices `world_mats[joint] * inverseBindMatrix` for every skin
+    let skin_joint_mats: Vec<Vec<Mat4>> = []
+    for sk in skins {
+        let ibms: Vec<Mat4> = match sk.inv_bind_acc {
+            .Some(iba) => if iba < accessors.len() { read_mat4s(buffers, views, accessors[iba])? } else { [] }
+            .None => []
+        }
+        let jmats: Vec<Mat4> = Vec.with_capacity(sk.joints.len())
+        for ji in 0u64..sk.joints.len() {
+            let jnode = sk.joints[ji]
+            let jw = if jnode < world_mats.len() { world_mats[jnode] } else { Mat4.identity() }
+            let ibm = if ji < ibms.len() { ibms[ji] } else { Mat4.identity() }
+            jmats.push(jw.mul(ibm))
+        }
+        skin_joint_mats.push(jmats)
+    }
+
+    // Extract exact posed `Head` bone world transform if present
+    let has_head_bone = false
+    let head_bone_mat = Mat4.identity()
+    for ni in 0u64..nodes.len() {
+        if nodes[ni].name == "Head" {
+            has_head_bone = true
+            head_bone_mat = world_mats[ni]
+            break
+        }
+    }
+    if !has_head_bone {
+        for ni in 0u64..nodes.len() {
+            if nodes[ni].name.ends_with("Head") {
+                has_head_bone = true
+                head_bone_mat = world_mats[ni]
+                break
+            }
+        }
+    }
+
+    let vertices: Vec<f32> = []
+    let indices: Vec<u32> = []
+    let raw_bounds = Bounds.empty()
+    let default_col = MatColor { r: 0.72, g: 0.65, b: 0.54, a: 1.0, emissive: 0.0, roughness: 0.42 }
+
+    let mstack: Vec<u64> = []
+    let mri = root_nodes.len()
+    while mri > 0 { mri -= 1; mstack.push(root_nodes[mri]) }
+    while mstack.len() > 0 {
+        let ni = mstack[mstack.len() - 1]
+        mstack.truncate(mstack.len() - 1)
+        if ni >= nodes.len() { continue }
+        let children = nodes[ni].children
+        let ci = children.len()
+        while ci > 0 { ci -= 1; mstack.push(children[ci]) }
+        let .Some(mi) = nodes[ni].mesh else { continue }
+        if mi >= meshes.len() { continue }
+        let world = world_mats[ni]
+        let node_skin = nodes[ni].skin
+
+        for prim in meshes[mi].prims {
+            if prim.mode != 4u64 { continue }
+            let .Some(pa) = prim.pos_acc else { continue }
+            if pa >= accessors.len() { continue }
+            let local_pos = read_vec3s(buffers, views, accessors[pa])?
+            if local_pos.is_empty() { continue }
+            let col = match prim.mat_idx {
+                .Some(m) => if m < mat_colors.len() { mat_colors[m] } else { default_col }
+                .None => default_col
+            }
+            let has_norms = false
+            let local_norms: Vec<Vec3> = []
+            if prim.norm_acc is .Some(na) && na < accessors.len() {
+                local_norms = read_vec3s(buffers, views, accessors[na])?
+                if local_norms.len() == local_pos.len() { has_norms = true }
+            }
+
+            // Check if this primitive uses glTF 2.0 Linear Blend Skinning
+            let use_skin = false
+            let skin_idx: u64 = 0u64
+            let v_joints: Vec<[u64; 4]> = []
+            let v_weights: Vec<[f64; 4]> = []
+            if node_skin is .Some(si) && si < skin_joint_mats.len() {
+                if prim.joints_acc is .Some(ja) && prim.weights_acc is .Some(wa) && ja < accessors.len() && wa < accessors.len() {
+                    v_joints = read_joints4(buffers, views, accessors[ja])?
+                    v_weights = read_vec4s(buffers, views, accessors[wa])?
+                    if v_joints.len() == local_pos.len() && v_weights.len() == local_pos.len() {
+                        use_skin = true
+                        skin_idx = si
+                    }
+                }
+            }
+
+            let base_v = (vertices.len() / 12u64).to_u32()
+            if has_norms {
+                for i in 0u64..local_pos.len() {
+                    let (wp, wn) = if use_skin {
+                        let jm = skin_joint_mats[skin_idx]
+                        let js = v_joints[i]
+                        let ws = v_weights[i]
+                        let sp = vec3(0.0, 0.0, 0.0)
+                        let sn = vec3(0.0, 0.0, 0.0)
+                        let wsum = 0.0
+                        for k in 0u64..4u64 {
+                            let wk = ws[k]
+                            if wk > 1e-6 && js[k] < jm.len() {
+                                let m = jm[js[k]]
+                                sp = sp.add(m.transform_point(local_pos[i]).scale(wk))
+                                sn = sn.add(m.transform_dir(local_norms[i]).scale(wk))
+                                wsum += wk
+                            }
+                        }
+                        if wsum > 1e-6 { (sp, sn.normalize()) } else { (local_pos[i], local_norms[i].normalize()) }
+                    } else {
+                        (world.transform_point(local_pos[i]), world.transform_dir(local_norms[i]).normalize())
+                    }
+                    raw_bounds = raw_bounds.expand(wp)
+                    push_vert(mut vertices, wp, wn, col)
+                }
+                if prim.idx_acc is .Some(ia) && ia < accessors.len() {
+                    let idxs = read_indices(buffers, views, accessors[ia])?
+                    let k: u64 = 0
+                    while k + 2u64 < idxs.len() {
+                        let (i0, i1, i2) = (idxs[k].to_u64(), idxs[k + 1u64].to_u64(), idxs[k + 2u64].to_u64())
+                        if i0 < local_pos.len() && i1 < local_pos.len() && i2 < local_pos.len() {
+                            indices.push(base_v + idxs[k]); indices.push(base_v + idxs[k + 1u64]); indices.push(base_v + idxs[k + 2u64])
+                        }
+                        k += 3u64
+                    }
+                } else {
+                    let k: u64 = 0
+                    while k + 2u64 < local_pos.len() {
+                        indices.push(base_v + k.to_u32()); indices.push(base_v + (k + 1u64).to_u32()); indices.push(base_v + (k + 2u64).to_u32())
+                        k += 3u64
+                    }
+                }
+            } else {
+                let world_pos: Vec<Vec3> = Vec.with_capacity(local_pos.len())
+                for i in 0u64..local_pos.len() {
+                    let wp = if use_skin {
+                        let jm = skin_joint_mats[skin_idx]
+                        let js = v_joints[i]
+                        let ws = v_weights[i]
+                        let sp = vec3(0.0, 0.0, 0.0)
+                        let wsum = 0.0
+                        for k in 0u64..4u64 {
+                            let wk = ws[k]
+                            if wk > 1e-6 && js[k] < jm.len() {
+                                sp = sp.add(jm[js[k]].transform_point(local_pos[i]).scale(wk))
+                                wsum += wk
+                            }
+                        }
+                        if wsum > 1e-6 { sp } else { local_pos[i] }
+                    } else {
+                        world.transform_point(local_pos[i])
+                    }
+                    raw_bounds = raw_bounds.expand(wp)
+                    world_pos.push(wp)
+                }
+                if prim.idx_acc is .Some(ia) && ia < accessors.len() {
+                    let idxs = read_indices(buffers, views, accessors[ia])?
+                    let k: u64 = 0
+                    while k + 2u64 < idxs.len() {
+                        let (i0, i1, i2) = (idxs[k].to_u64(), idxs[k + 1u64].to_u64(), idxs[k + 2u64].to_u64())
+                        if i0 < world_pos.len() && i1 < world_pos.len() && i2 < world_pos.len() {
+                            let (p0, p1, p2) = (world_pos[i0], world_pos[i1], world_pos[i2])
+                            let fn_ = p1.sub(p0).cross(p2.sub(p0)).normalize()
+                            let v0 = (vertices.len() / 12u64).to_u32()
+                            push_vert(mut vertices, p0, fn_, col); push_vert(mut vertices, p1, fn_, col); push_vert(mut vertices, p2, fn_, col)
+                            indices.push(v0); indices.push(v0 + 1u32); indices.push(v0 + 2u32)
+                        }
+                        k += 3u64
+                    }
+                } else {
+                    let k: u64 = 0
+                    while k + 2u64 < world_pos.len() {
+                        let (p0, p1, p2) = (world_pos[k], world_pos[k + 1u64], world_pos[k + 2u64])
+                        let fn_ = p1.sub(p0).cross(p2.sub(p0)).normalize()
+                        let v0 = (vertices.len() / 12u64).to_u32()
+                        push_vert(mut vertices, p0, fn_, col); push_vert(mut vertices, p1, fn_, col); push_vert(mut vertices, p2, fn_, col)
+                        indices.push(v0); indices.push(v0 + 1u32); indices.push(v0 + 2u32)
+                        k += 3u64
+                    }
+                }
+            }
+        }
+    }
+
+    if indices.is_empty() { fail GlbError { msg: "GLB contained zero triangles" } }
+
+    let norm_scale = 1.0
+    let vcount = vertices.len() / 12u64
+    if target_span > 0.0 {
+        let center = raw_bounds.center()
+        let ext = raw_bounds.size()
+        let max_ext = ext.x
+        if ext.y > max_ext { max_ext = ext.y }
+        if ext.z > max_ext { max_ext = ext.z }
+        norm_scale = if max_ext > 1e-4 { target_span / max_ext } else { 1.0 }
+        let sc = norm_scale.to_f32()
+        let (cx, cy, cz) = (center.x.to_f32(), center.y.to_f32(), center.z.to_f32())
+        for vi in 0u64..vcount {
+            let base = vi * 12u64
+            vertices[base] = (vertices[base] - cx) * sc
+            vertices[base + 1u64] = (vertices[base + 1u64] - cy) * sc
+            vertices[base + 2u64] = (vertices[base + 2u64] - cz) * sc
+        }
+    } else if subtract_origin is .Some(orig) {
+        let eff_orig = if has_baked_root && orig.sub(baked_root_pos).len() > 0.15 {
+            baked_root_pos
+        } else {
+            orig
+        }
+        let (ox, oy, oz) = (eff_orig.x.to_f32(), eff_orig.y.to_f32(), eff_orig.z.to_f32())
+        for vi in 0u64..vcount {
+            let base = vi * 12u64
+            vertices[base] = vertices[base] - ox
+            vertices[base + 1u64] = vertices[base + 1u64] - oy
+            vertices[base + 2u64] = vertices[base + 2u64] - oz
+        }
+        if has_head_bone {
+            head_bone_mat.cols[3][0] = head_bone_mat.cols[3][0] - eff_orig.x
+            head_bone_mat.cols[3][1] = head_bone_mat.cols[3][1] - eff_orig.y
+            head_bone_mat.cols[3][2] = head_bone_mat.cols[3][2] - eff_orig.z
+        }
+    } else if recenter_xz_feet {
+        let pivot = if has_baked_root {
+            baked_root_pos
+        } else {
+            let center = raw_bounds.center()
+            vec3(center.x, raw_bounds.lo.y, center.z)
+        }
+        let (cx, fy, cz) = (pivot.x.to_f32(), pivot.y.to_f32(), pivot.z.to_f32())
+        for vi in 0u64..vcount {
+            let base = vi * 12u64
+            vertices[base] = vertices[base] - cx
+            vertices[base + 1u64] = vertices[base + 1u64] - fy
+            vertices[base + 2u64] = vertices[base + 2u64] - cz
+        }
+        if has_head_bone {
+            head_bone_mat.cols[3][0] = head_bone_mat.cols[3][0] - pivot.x
+            head_bone_mat.cols[3][1] = head_bone_mat.cols[3][1] - pivot.y
+            head_bone_mat.cols[3][2] = head_bone_mat.cols[3][2] - pivot.z
+        }
+    }
+
+    GpuMesh {
+        vertices,
+        indices,
+        vertex_count: vcount,
+        triangle_count: indices.len() / 3u64,
+        node_count: nodes.len(),
+        material_count: mat_colors.len(),
+        raw_bounds,
+        norm_scale,
+        has_head_bone,
+        head_bone_mat,
+        has_baked_root,
+        baked_root_pos,
+        baked_root_yaw_deg,
+    }
+}

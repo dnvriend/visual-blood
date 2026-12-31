@@ -1543,66 +1543,8 @@ pub fn emit_component_runtime_helpers(project: visual_blood_core.Project) -> str
         out = "${out}}\n\n"
     }
 
-    // --- 3D & Director Opt-In Helpers (zero overhead unless placed on a form) ---
-    if project_has_visual_kind(project, "TViewport3D") || project_has_nv_kind(project, "TScene3DDirector") {
-        out = "${out}// TViewport3D: retained Metal 3 MTKView helpers (BloodSwiftKit v0.10.0 flat C-ABI)\n"
-        out = "${out}pub fn viewport3d_init(viewport_id: str) -> str needs { blood_swift_kit.Bridge } {\n"
-        out = "${out}    let ok = blood_swift_kit.metal_init(viewport_id)\n"
-        out = "${out}    if ok { blood_swift_kit.metal_device_name() } else { \"unavailable\" }\n"
-        out = "${out}}\n\n"
-        out = "${out}pub fn viewport3d_snapshot(viewport_id: str, path: str, width: u32, height: u32) -> bool needs { blood_swift_kit.Bridge } {\n"
-        out = "${out}    blood_swift_kit.metal_render_snapshot(viewport_id, path, width, height)\n"
-        out = "${out}}\n\n"
-    }
-
-    if project_has_visual_kind(project, "TMetalSurface") || project_has_visual_kind(project, "TBgpuViewport") {
-        out = "${out}// TMetalSurface / TBgpuViewport: raw CAMetalLayer opt-in scaffold for pure-Blood bgpu-metal\n"
-        out = "${out}pub fn metal_surface_attach_info(surface_id: str) -> (u64, u64, u32, u32) needs { blood_swift_kit.Bridge } {\n"
-        out = "${out}    let ns_view = blood_swift_kit.surface_ns_view(surface_id.clone())\n"
-        out = "${out}    let layer = blood_swift_kit.surface_metal_layer(surface_id.clone())\n"
-        out = "${out}    match blood_swift_kit.surface_drawable_size(surface_id) {\n"
-        out = "${out}        .Some((w, h)) => (ns_view, layer, w, h),\n"
-        out = "${out}        .None => (ns_view, layer, 0u32, 0u32),\n"
-        out = "${out}    }\n"
-        out = "${out}}\n\n"
-        out = "${out}pub fn metal_surface_enable_tick(surface_id: str, fps: u32) needs { blood_swift_kit.Bridge } {\n"
-        out = "${out}    blood_swift_kit.surface_set_tick(surface_id, fps)\n"
-        out = "${out}}\n\n"
-    }
-
-    if project_has_visual_kind(project, "TDirectorTimeline") {
-        out = "${out}// TDirectorTimeline: After Effects-style 3D director layer & keyframe timeline (draw_view)\n"
-        out = "${out}pub fn director_timeline_draw_json(tracks: Vec<str>, duration_s: f64, playhead_s: f64, width: f64, height: f64) -> str {\n"
-        out = "${out}    let dur = if duration_s > 0.1 { duration_s } else { 10.0 }\n"
-        out = "${out}    let rail_w = 160.0\n"
-        out = "${out}    let lane_w = if width > rail_w + 40.0 { width - rail_w } else { 200.0 }\n"
-        out = "${out}    let ops = \"[{\\\"op\\\":\\\"rect\\\",\\\"x\\\":0,\\\"y\\\":0,\\\"w\\\":$${width},\\\"h\\\":$${height},\\\"fill\\\":\\\"#11151C\\\"},\"\n"
-        out = "${out}    ops = \"$${ops}{\\\"op\\\":\\\"rect\\\",\\\"x\\\":0,\\\"y\\\":0,\\\"w\\\":$${width},\\\"h\\\":24,\\\"fill\\\":\\\"#18202B\\\"},\"\n"
-        out = "${out}    ops = \"$${ops}{\\\"op\\\":\\\"rect\\\",\\\"x\\\":0,\\\"y\\\":24,\\\"w\\\":$${rail_w},\\\"h\\\":$${height - 24.0},\\\"fill\\\":\\\"#141A24\\\"},\"\n"
-        out = "${out}    ops = \"$${ops}{\\\"op\\\":\\\"text\\\",\\\"x\\\":10,\\\"y\\\":6,\\\"text\\\":\\\"LAYERS · 30 FPS\\\",\\\"color\\\":\\\"#8FA4BE\\\",\\\"size\\\":10}\"\n"
-        out = "${out}    let idx: u64 = 0\n"
-        out = "${out}    while idx < tracks.len() {\n"
-        out = "${out}        let y = 26.0 + (idx.to_f64() * 26.0)\n"
-        out = "${out}        let row_bg = if idx == 0 { \"#221D15\" } else if (idx % 2) == 0 { \"#131922\" } else { \"#161D28\" }\n"
-        out = "${out}        let bar_col = if idx == 0 { \"#E59A38\" } else if (idx % 3) == 1 { \"#28B8E8\" } else if (idx % 3) == 2 { \"#34C77B\" } else { \"#F26444\" }\n"
-        out = "${out}        let bx = rail_w + 12.0 + (idx.to_f64() * 18.0)\n"
-        out = "${out}        let bw = if lane_w > 120.0 { lane_w * 0.58 } else { 80.0 }\n"
-        out = "${out}        ops = \"$${ops},{\\\"op\\\":\\\"rect\\\",\\\"x\\\":$${rail_w},\\\"y\\\":$${y},\\\"w\\\":$${lane_w},\\\"h\\\":24,\\\"fill\\\":\\\"$${row_bg}\\\"}\"\n"
-        out = "${out}        ops = \"$${ops},{\\\"op\\\":\\\"text\\\",\\\"x\\\":10,\\\"y\\\":$${y + 5.0},\\\"text\\\":\\\"$${tracks[idx]}\\\",\\\"color\\\":\\\"#DCE6F4\\\",\\\"size\\\":11}\"\n"
-        out = "${out}        ops = \"$${ops},{\\\"op\\\":\\\"rect\\\",\\\"x\\\":$${bx},\\\"y\\\":$${y + 4.0},\\\"w\\\":$${bw},\\\"h\\\":16,\\\"fill\\\":\\\"$${bar_col}\\\"}\"\n"
-        out = "${out}        ops = \"$${ops},{\\\"op\\\":\\\"rect\\\",\\\"x\\\":$${bx + 6.0},\\\"y\\\":$${y + 8.0},\\\"w\\\":8,\\\"h\\\":8,\\\"fill\\\":\\\"#FFF3B0\\\"}\"\n"
-        out = "${out}        idx = idx + 1\n"
-        out = "${out}    }\n"
-        out = "${out}    let frac = if playhead_s < 0.0 { 0.0 } else if playhead_s > dur { 1.0 } else { playhead_s / dur }\n"
-        out = "${out}    let px = rail_w + frac * lane_w\n"
-        out = "${out}    ops = \"$${ops},{\\\"op\\\":\\\"line\\\",\\\"x1\\\":$${px},\\\"y1\\\":0,\\\"x2\\\":$${px},\\\"y2\\\":$${height},\\\"stroke\\\":\\\"#FF4D4F\\\",\\\"width\\\":2}]\"\n"
-        out = "${out}    ops\n"
-        out = "${out}}\n\n"
-        out = "${out}pub fn rad_director_timeline_node(tl: TDirectorTimeline, action: str) -> blood_swift_kit.Node {\n"
-        out = "${out}    let cmds = director_timeline_draw_json(tl.tracks.clone(), tl.duration_s, tl.playhead_s, 960.0, 200.0)\n"
-        out = "${out}    blood_swift_kit.draw_view_interactive(cmds, 960.0, 200.0, action, \"crosshair\", false)\n"
-        out = "${out}}\n\n"
-    }
+    // --- Timeline & Media + 3D & Scene Opt-In Helpers (zero overhead unless placed on a form) ---
+    out = "${out}${emit_timeline_scene3d_runtime_helpers(project)}"
 
     out
 }

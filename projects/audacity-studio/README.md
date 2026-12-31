@@ -1,6 +1,6 @@
 # AudacityStudio — Modular Multi-Track Audio Editor & DAW for Visual Blood
 
-Built in pure Blood `0.0.25` by composing **7 atomic DAW visual controls** into **3 reusable `TFrame` sub-frames** inside **`DawRootFrame`**, powered by **4 standalone, independently reusable audio packages** (`visual_blood_audio_store`, `visual_blood_audio_dsp`, `visual_blood_audio_io`, and `visual_blood_daw_ui`) — zero Homebrew runtime dependencies, zero Swift/Objective-C in `pkg/` or `apps/`.
+Built in pure Blood `0.0.28` by composing **7 atomic DAW visual controls** into **3 reusable `TFrame` sub-frames** inside **`DawRootFrame`**, powered by **4 standalone, independently reusable audio packages** (`visual_blood_audio_store`, `visual_blood_audio_dsp`, `visual_blood_audio_io`, and `visual_blood_daw_ui`) — zero Homebrew runtime dependencies, zero Swift/Objective-C in `pkg/` or `apps/`.
 
 > Need a single drop-in widget instead of modular `TFrame` sub-frames? Drop `TAudacityWorkbench` onto any form to get the full responsive Audacity workbench in one control.
 

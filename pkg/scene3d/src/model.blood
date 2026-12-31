@@ -1,0 +1,481 @@
+/// Series-agnostic 3D Director Studio data model (`SceneProject`, `SceneLayer`, `HintEvent`, `SeriesProfile`).
+namespace visual_blood_scene3d
+
+@derive(Copy, Eq, std.Json)
+pub enum SceneMode {
+    Space,
+    Stage,
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum LayerKind {
+    Stage,
+    Ship,
+    Fleet,
+    Character,
+    Camera,
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum Authority {
+    Locked,
+    Guided,
+    Free,
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum FormationKind {
+    Wedge,
+    Echelon,
+    Escort,
+    Swarm,
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum HintKind {
+    Phaser,
+    Pulse,
+    Torpedo,
+    ShieldHit,
+    Scorch,
+    Breach,
+    SeverPart,
+    Breakup,
+    Acting,
+    CameraFx,
+    Note,
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum EaseKind {
+    Linear,
+    MinJerk,
+    EaseIn,
+    EaseOut,
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Waypoint {
+    pub t: f64
+    pub pos: Vec3
+    pub ease: EaseKind = .MinJerk
+    pub bank_deg: f64 = 0.0
+}
+
+@derive(Eq, std.Json)
+pub struct LookAtSpan {
+    pub t_start: f64
+    pub t_end: f64
+    pub target_layer_id: str = ""
+    pub target_point: Vec3 = Vec3 {}
+    pub target_end_point: Option<Vec3> = .None
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct FleetFormation {
+    pub kind: FormationKind = .Wedge
+    pub count: u64 = 3
+    pub spacing: f64 = 6.5
+}
+
+@derive(Eq, std.Json)
+pub struct CameraCut {
+    pub id: str
+    pub name: str
+    pub camera_layer_id: str
+    pub t_start: f64
+    pub t_end: f64
+    pub fov_deg: f64 = 42.0
+    pub authority: Authority = .Guided
+}
+
+@derive(Eq, std.Json)
+pub struct DialogueCue {
+    pub id: str
+    pub speaker: str
+    pub text: str
+    pub t_start: f64
+    pub t_end: f64
+    pub emotion: str = "neutral"
+}
+
+@derive(Eq, std.Json)
+pub struct EpisodeManifest {
+    pub episode_slug: str
+    pub title: str
+    pub series_profile: str = "generic"
+    pub fps: i64 = 30
+    pub resolution: str = "1920x1080"
+    pub factory_dir: str = ""
+    pub scenes_dir: str = "scenes"
+    pub godot_still_cmd: str = ""
+    pub godot_draft_cmd: str = ""
+    pub scenes: Vec<str> = []
+}
+
+@derive(Eq, std.Json)
+pub struct EpisodeSceneEntry {
+    pub id: str
+    pub title: str
+    pub scene_dir: str
+    pub duration_s: f64 = 10.0
+    pub has_audio: bool = false
+    pub audio_path: str = ""
+    pub glb_count: u64 = 0
+    pub has_director_json: bool = false
+    pub has_brief_json: bool = false
+    pub stage: str = ""
+}
+
+/// Convert Blender Z-up `pos_bl: [x_bl, y_bl, z_bl]` to Godot/Metal Y-up `(x_bl, z_bl, -y_bl)`.
+pub fn blender_to_yup(x_bl: f64, y_bl: f64, z_bl: f64) -> Vec3 {
+    vec3(x_bl, z_bl, -y_bl)
+}
+
+/// Convert Godot/Metal Y-up `Vec3` to Blender Z-up `pos_bl: [x_gd, -z_gd, y_gd]`.
+pub fn yup_to_blender(p: Vec3) -> Vec<f64> {
+    [p.x, -p.z, p.y]
+}
+
+@derive(Eq, std.Json)
+pub struct SceneLayer {
+    pub id: str
+    pub name: str
+    pub kind: LayerKind
+    pub asset_path: str = ""
+    pub head_asset_path: str = ""
+    pub head_scale: f64 = 0.10
+    pub head_pos_gltf: Vec3 = Vec3 { x: 0.0, y: 0.12, z: 0.04 }
+    pub visible: bool = true
+    pub authority: Authority = .Guided
+    pub parent_id: str = ""
+    pub in_s: f64 = 0.0
+    pub out_s: f64 = 10.0
+    pub scale: f64 = 1.0
+    pub forward_sign: f64 = 1.0
+    pub rot_z_deg: f64 = 0.0
+    pub baked_rot_z_deg: f64 = 0.0
+    pub preserve_scale: bool = false
+    pub waypoints: Vec<Waypoint> = []
+    pub look_at: Vec<LookAtSpan> = []
+    pub formation: Option<FleetFormation> = .None
+    pub note: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct HintEvent {
+    pub id: str
+    pub layer_id: str
+    pub target_layer_id: str = ""
+    pub kind: HintKind
+    pub t_start: f64
+    pub t_end: f64
+    pub intensity: f64 = 0.85
+    pub authority: Authority = .Guided
+    pub note: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct AiFreedomPolicy {
+    pub allow_camera_polish: bool = true
+    pub allow_secondary_motion: bool = true
+    pub allow_weapon_timing_jitter_s: f64 = 0.15
+    pub respect_locked_waypoints: bool = true
+    pub max_character_walk_mps: f64 = 1.6
+    pub director_notes: str = "Respect all Locked constraints strictly; polish Guided cues with authentic 1990s prestige cinematography."
+}
+
+@derive(Eq, std.Json)
+pub struct SceneProject {
+    pub name: str
+    pub series_profile: str = "starter"
+    pub duration_s: f64 = 10.0
+    pub fps: f64 = 30.0
+    pub mode: SceneMode = .Space
+    pub source_episode: str = ""
+    pub scene_id: str = ""
+    pub audio_path: str = ""
+    pub still_cmd: str = ""
+    pub dialogue: Vec<DialogueCue> = []
+    pub camera_cuts: Vec<CameraCut> = []
+    pub layers: Vec<SceneLayer> = []
+    pub hints: Vec<HintEvent> = []
+    pub ai_freedom: AiFreedomPolicy = AiFreedomPolicy {}
+}
+
+/// Series Profile schema (loaded from `profiles/<series>.json`).
+@derive(Eq, std.Json)
+pub struct AssetRoot {
+    pub category: str
+    pub path: str
+    pub pattern: str = "*.glb"
+}
+
+@derive(Eq, std.Json)
+pub struct EffectPreset {
+    pub id: str
+    pub name: str
+    pub category: str
+    pub hint_kind: HintKind
+    pub default_duration_s: f64 = 1.5
+    pub default_intensity: f64 = 0.85
+    pub description: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct SeriesProfile {
+    pub id: str
+    pub name: str
+    pub description: str = ""
+    pub fps_default: f64 = 30.0
+    pub asset_roots: Vec<AssetRoot> = []
+    pub presets: Vec<EffectPreset> = []
+}
+
+@derive(Eq, std.Json)
+pub struct AssetEntry {
+    pub id: str
+    pub name: str
+    pub category: str
+    pub path: str
+    pub size_bytes: u64 = 0
+}
+
+pub fn authority_label(a: Authority) -> str {
+    match a {
+        .Locked => "locked"
+        .Guided => "guided"
+        .Free => "free"
+    }
+}
+
+pub fn layer_kind_label(k: LayerKind) -> str {
+    match k {
+        .Stage => "stage"
+        .Ship => "ship"
+        .Fleet => "fleet"
+        .Character => "character"
+        .Camera => "camera"
+    }
+}
+
+pub fn hint_kind_label(k: HintKind) -> str {
+    match k {
+        .Phaser => "phaser"
+        .Pulse => "pulse"
+        .Torpedo => "torpedo"
+        .ShieldHit => "shield_hit"
+        .Scorch => "scorch"
+        .Breach => "breach"
+        .SeverPart => "sever_part"
+        .Breakup => "breakup"
+        .Acting => "acting"
+        .CameraFx => "camera_fx"
+        .Note => "note"
+    }
+}
+
+pub fn parse_authority(s: str) -> Authority {
+    if s == "Locked" || s == "locked" { .Locked }
+    else if s == "Free" || s == "free" { .Free }
+    else { .Guided }
+}
+
+pub fn parse_layer_kind(s: str) -> LayerKind {
+    if s == "Stage" || s == "stage" { .Stage }
+    else if s == "Fleet" || s == "fleet" { .Fleet }
+    else if s == "Character" || s == "character" { .Character }
+    else if s == "Camera" || s == "camera" { .Camera }
+    else { .Ship }
+}
+
+pub fn parse_hint_kind(s: str) -> HintKind {
+    if s == "Phaser" || s == "phaser" { .Phaser }
+    else if s == "Pulse" || s == "pulse" { .Pulse }
+    else if s == "Torpedo" || s == "torpedo" { .Torpedo }
+    else if s == "ShieldHit" || s == "shield_hit" { .ShieldHit }
+    else if s == "Scorch" || s == "scorch" { .Scorch }
+    else if s == "Breach" || s == "breach" { .Breach }
+    else if s == "SeverPart" || s == "sever_part" { .SeverPart }
+    else if s == "Breakup" || s == "breakup" { .Breakup }
+    else if s == "Acting" || s == "acting" { .Acting }
+    else if s == "CameraFx" || s == "camera_fx" { .CameraFx }
+    else { .Note }
+}
+
+pub fn SceneProject.find_layer_index(p: SceneProject, id: str) -> Option<u64> {
+    for i in 0u64..p.layers.len() {
+        if p.layers[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// Update `duration_s` (clamped to `1.0..=600.0`). Layers, camera cuts, and look-at spans
+/// pinned to the previous end are cleanly extended/clamped while preserving all existing keyframes & hints.
+pub fn SceneProject.set_duration(mut p: SceneProject, new_dur_raw: f64) {
+    let old_dur = p.duration_s
+    let new_dur = if new_dur_raw < 1.0 { 1.0 } else if new_dur_raw > 600.0 { 600.0 } else { new_dur_raw }
+    p.duration_s = new_dur
+    for i in 0u64..p.layers.len() {
+        if (p.layers[i].out_s - old_dur).abs() < 0.05 || p.layers[i].out_s > new_dur {
+            p.layers[i].out_s = new_dur
+        }
+        if p.layers[i].in_s > new_dur { p.layers[i].in_s = 0.0 }
+        for li in 0u64..p.layers[i].look_at.len() {
+            if (p.layers[i].look_at[li].t_end - old_dur).abs() < 0.05 || p.layers[i].look_at[li].t_end > new_dur {
+                p.layers[i].look_at[li].t_end = new_dur
+            }
+        }
+    }
+    for ci in 0u64..p.camera_cuts.len() {
+        if (p.camera_cuts[ci].t_end - old_dur).abs() < 0.05 || p.camera_cuts[ci].t_end > new_dur {
+            p.camera_cuts[ci].t_end = new_dur
+        }
+    }
+}
+
+/// Build a generic, non-series starter scene.
+pub fn starter_scene(name: str = "Untitled Scene") -> SceneProject {
+    SceneProject {
+        name: name.clone(),
+        series_profile: "starter",
+        duration_s: 10.0,
+        fps: 30.0,
+        mode: .Stage,
+        camera_cuts: [
+            CameraCut { id: "cut_1", name: "Wide Master", camera_layer_id: "cam_wide", t_start: 0.0, t_end: 10.0, fov_deg: 40.0, authority: .Guided },
+        ],
+        layers: [
+            SceneLayer {
+                id: "cam_wide", name: "Wide Master Cam", kind: .Camera, authority: .Guided, in_s: 0.0, out_s: 10.0,
+                waypoints: [
+                    Waypoint { t: 0.0, pos: vec3(0.0, 2.2, 6.0), ease: .MinJerk },
+                    Waypoint { t: 10.0, pos: vec3(0.8, 2.0, 5.2), ease: .MinJerk },
+                ],
+                look_at: [LookAtSpan { t_start: 0.0, t_end: 10.0, target_layer_id: "actor_1", target_point: vec3(0.0, 1.4, 0.0) }],
+            },
+            SceneLayer {
+                id: "actor_1", name: "Lead Actor", kind: .Character, authority: .Locked, in_s: 0.0, out_s: 10.0,
+                waypoints: [
+                    Waypoint { t: 0.0, pos: vec3(-1.5, 0.0, 0.5), ease: .MinJerk },
+                    Waypoint { t: 6.0, pos: vec3(1.2, 0.0, 0.2), ease: .MinJerk },
+                ],
+                look_at: [LookAtSpan { t_start: 0.0, t_end: 10.0, target_point: vec3(2.5, 1.5, -1.0) }],
+                note: "Cross deck slowly at <= 1.2 m/s",
+            },
+        ],
+        hints: [
+            HintEvent { id: "hint_1", layer_id: "actor_1", kind: .Acting, t_start: 1.5, t_end: 4.0, intensity: 0.7, authority: .Guided, note: "Turn toward console on line 2" },
+        ],
+        ai_freedom: AiFreedomPolicy {},
+    }
+}
+
+/// Create a fresh blank Stage scene for an episode (`+ New Stage Scene`).
+pub fn new_stage_scene(scene_id: str, title: str, series_profile: str = "generic", source_episode: str = "") -> SceneProject {
+    let p = starter_scene(title)
+    p.series_profile = series_profile.clone()
+    p.scene_id = scene_id.clone()
+    p.source_episode = source_episode.clone()
+    p.duration_s = 15.0
+    p.set_duration(15.0)
+    p
+}
+
+/// Create a fresh Space Battle scene for an episode (`+ New Space Battle`).
+pub fn new_space_battle_scene(scene_id: str, title: str, series_profile: str = "generic", source_episode: str = "") -> SceneProject {
+    let p = demo_space_scene()
+    p.name = title.clone()
+    p.series_profile = series_profile.clone()
+    p.scene_id = scene_id.clone()
+    p.source_episode = source_episode.clone()
+    p
+}
+
+/// Rich generic 3D space skirmish demo scene with splines, Look-At, formation, and cuts.
+pub fn demo_space_scene() -> SceneProject {
+    SceneProject {
+        name: "Orbital Perimeter Skirmish",
+        series_profile: "generic",
+        duration_s: 10.0,
+        fps: 30.0,
+        mode: .Space,
+        camera_cuts: [
+            CameraCut { id: "cut_wide", name: "Establishing Arc", camera_layer_id: "cam_hero", t_start: 0.0, t_end: 5.0, fov_deg: 42.0, authority: .Locked },
+            CameraCut { id: "cut_chase", name: "Interceptor Chase", camera_layer_id: "cam_chase", t_start: 5.0, t_end: 10.0, fov_deg: 36.0, authority: .Guided },
+        ],
+        layers: [
+            SceneLayer {
+                id: "cam_hero", name: "Hero Wide Cam", kind: .Camera, authority: .Locked, in_s: 0.0, out_s: 10.0,
+                waypoints: [
+                    Waypoint { t: 0.0, pos: vec3(-13.5, 8.2, 14.0), ease: .MinJerk },
+                    Waypoint { t: 5.0, pos: vec3(-10.0, 7.2, 12.5), ease: .MinJerk },
+                ],
+                look_at: [LookAtSpan { t_start: 0.0, t_end: 10.0, target_layer_id: "lead_ship", target_point: vec3(0.0, 3.0, 0.0) }],
+            },
+            SceneLayer {
+                id: "cam_chase", name: "Chase Wing Cam", kind: .Camera, authority: .Guided, in_s: 4.5, out_s: 10.0,
+                parent_id: "lead_ship",
+                waypoints: [
+                    Waypoint { t: 5.0, pos: vec3(-4.5, 3.2, -9.0), ease: .MinJerk },
+                    Waypoint { t: 10.0, pos: vec3(-3.0, 2.5, -7.5), ease: .MinJerk },
+                ],
+                look_at: [LookAtSpan { t_start: 5.0, t_end: 10.0, target_layer_id: "target_cruiser", target_point: vec3(6.0, 2.5, 4.0) }],
+            },
+            SceneLayer {
+                id: "lead_ship", name: "Lead Interceptor", kind: .Ship,
+                asset_path: "assets/lead_interceptor.glb",
+                authority: .Locked, in_s: 0.0, out_s: 10.0, scale: 6.0, forward_sign: 1.0,
+                waypoints: [
+                    Waypoint { t: 0.0, pos: vec3(-13.0, 2.4, 7.5), ease: .MinJerk, bank_deg: -18.0 },
+                    Waypoint { t: 3.2, pos: vec3(-5.0, 5.4, 1.5), ease: .MinJerk, bank_deg: -28.0 },
+                    Waypoint { t: 6.5, pos: vec3(2.8, 6.2, -4.5), ease: .MinJerk, bank_deg: 22.0 },
+                    Waypoint { t: 10.0, pos: vec3(13.5, 3.4, 3.0), ease: .MinJerk, bank_deg: 10.0 },
+                ],
+                look_at: [LookAtSpan { t_start: 0.0, t_end: 10.0, target_layer_id: "target_cruiser", target_point: vec3(4.0, 2.2, 4.8) }],
+                note: "Hero attack banking arc across Cruiser bow",
+            },
+            SceneLayer {
+                id: "escort_wedge", name: "Escort Wedge", kind: .Fleet,
+                asset_path: "assets/escort_fighter.glb",
+                authority: .Guided, in_s: 0.0, out_s: 10.0, scale: 4.2, forward_sign: 1.0,
+                waypoints: [
+                    Waypoint { t: 0.0, pos: vec3(-10.0, 7.2, -9.5), ease: .MinJerk, bank_deg: 12.0 },
+                    Waypoint { t: 5.0, pos: vec3(-1.5, 4.8, -5.5), ease: .MinJerk, bank_deg: 18.0 },
+                    Waypoint { t: 10.0, pos: vec3(9.5, 3.0, -9.0), ease: .MinJerk, bank_deg: 8.0 },
+                ],
+                look_at: [LookAtSpan { t_start: 0.0, t_end: 10.0, target_layer_id: "lead_ship", target_point: vec3(0.0, 4.0, 0.0) }],
+                formation: .Some(FleetFormation { kind: .Wedge, count: 3, spacing: 5.2 }),
+                note: "3-ship 3-ship escort wedge pursuing lead ship",
+            },
+            SceneLayer {
+                id: "target_cruiser", name: "Target Cruiser", kind: .Ship,
+                asset_path: "assets/target_cruiser.glb",
+                authority: .Locked, in_s: 0.0, out_s: 10.0, scale: 8.2, forward_sign: 1.0,
+                waypoints: [
+                    Waypoint { t: 0.0, pos: vec3(6.5, 2.2, 6.2), ease: .Linear, bank_deg: 0.0 },
+                    Waypoint { t: 10.0, pos: vec3(1.5, 2.4, 3.8), ease: .Linear, bank_deg: -4.0 },
+                ],
+                look_at: [LookAtSpan { t_start: 0.0, t_end: 10.0, target_layer_id: "lead_ship", target_point: vec3(-4.0, 4.5, 1.0) }],
+                note: "Heavy target cruiser holding defense corridor",
+            },
+        ],
+        hints: [
+            HintEvent { id: "h_phaser_1", layer_id: "lead_ship", target_layer_id: "target_cruiser", kind: .Phaser, t_start: 1.6, t_end: 4.2, intensity: 0.95, authority: .Locked, note: "Opening phaser strafe on Cruiser dorsal shield" },
+            HintEvent { id: "h_shield_1", layer_id: "target_cruiser", target_layer_id: "lead_ship", kind: .ShieldHit, t_start: 2.0, t_end: 4.0, intensity: 0.85, authority: .Guided, note: "Amber hex shield ripple on starboard bow" },
+            HintEvent { id: "h_torp_1", layer_id: "lead_ship", target_layer_id: "target_cruiser", kind: .Torpedo, t_start: 3.0, t_end: 6.2, intensity: 1.0, authority: .Locked, note: "Curving twin photon torpedo salvo" },
+            HintEvent { id: "h_pulse_1", layer_id: "escort_wedge", target_layer_id: "lead_ship", kind: .Pulse, t_start: 2.2, t_end: 5.5, intensity: 0.9, authority: .Guided, note: "Pulse-beam barrage from wedge" },
+            HintEvent { id: "h_breach_1", layer_id: "target_cruiser", target_layer_id: "", kind: .Breach, t_start: 5.4, t_end: 9.5, intensity: 0.92, authority: .Guided, note: "Molten ventral hull breach venting plasma" },
+            HintEvent { id: "h_snap_1", layer_id: "cam_chase", target_layer_id: "target_cruiser", kind: .CameraFx, t_start: 5.2, t_end: 6.2, intensity: 0.8, authority: .Free, note: "BSG snap-zoom on torpedo impact" },
+        ],
+        ai_freedom: AiFreedomPolicy {},
+    }
+}
+
+/// Persisted user preferences saved to `~/.config/director-studio/settings.json`.
+@derive(Eq, std.Json)
+pub struct DirectorSettings {
+    pub draft_length_s: f64 = 8.0
+    pub draft_window: str = "centered"
+    pub auto_sync: bool = true
+}

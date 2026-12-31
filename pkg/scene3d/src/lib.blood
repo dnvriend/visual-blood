@@ -1,0 +1,6 @@
+/// Pure-Blood 3D Director Engine (`caps: []`).
+/// Zero I/O, zero unsafe, zero series hardcoding.
+namespace visual_blood_scene3d
+
+pub const VERSION: str = "0.1.0"
+pub const BRIEF_SCHEMA_VERSION: str = "scene_brief.v1"

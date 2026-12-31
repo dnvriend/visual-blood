@@ -1,0 +1,10 @@
+Package {
+    name: "visual_blood_scene3d"
+    version: "0.1.0"
+    src: "src"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "visual_blood_timeline_ui", caps: [] }
+    ]
+}

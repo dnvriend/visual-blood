@@ -327,8 +327,12 @@ pub fn main() -> u8 {
             try { std.sys.Stdio.write_out("${res.log}\n")? } catch { std.sys.IoError { .. } => () }
             return if res.ok { 0u8 } else { 1u8 }
         }
+        let init_project_arg = ""
+        if cli_args.len() >= 1u64 && !cli_args[0].starts_with("-") && cli_args[0].ends_with(".json") {
+            init_project_arg = cli_args[0].clone()
+        }
         blood_swift_kit.prepare("Visual Blood", ".")
-        let s = load_state_from_disk("")
+        let s = load_state_from_disk(init_project_arg)
         let sess = RuntimeSession {}
         publish_app_output(mut s, sess)
         blood_swift_kit.render(build_window(s))
@@ -668,10 +672,7 @@ pub fn main() -> u8 {
                     }
                     match message(e) {
                         .Some(msg) => on_live(mut s, move msg),
-                        .None => {
-                            session_close(move sess, mut s)
-                            return 1
-                        },
+                        .None => continue,
                     }
                     if e.action == "code_edit" {
                         publish_app_output(mut s, sess)

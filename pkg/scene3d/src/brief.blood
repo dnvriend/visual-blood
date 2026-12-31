@@ -1,0 +1,241 @@
+/// Full `scene_brief.v1.json` serializer & deserializer separating non-negotiable
+/// `constraints` (`Locked`) from creative `hints` (`Guided` / `Free`) + `ai_freedom`,
+/// emitting BOTH Godot/Metal Y-up `pos` AND Blender Z-up `pos_bl` + `rot_z_deg`.
+namespace visual_blood_scene3d
+
+@derive(Eq, std.Json)
+pub struct BriefWaypoint {
+    pub t: f64
+    pub pos: Vec3
+    pub pos_bl: Vec<f64>
+    pub rot_z_deg: f64 = 0.0
+    pub ease: EaseKind = .MinJerk
+    pub bank_deg: f64 = 0.0
+}
+
+@derive(Eq, std.Json)
+pub struct BriefLookAt {
+    pub t_start: f64
+    pub t_end: f64
+    pub target_layer_id: str = ""
+    pub target_point: Vec3 = Vec3 {}
+    pub target_bl: Vec<f64> = [0.0f64, 0.0, 0.0]
+}
+
+@derive(Eq, std.Json)
+pub struct BriefConstraint {
+    pub kind: str
+    pub id: str
+    pub name: str
+    pub layer_kind: str = ""
+    pub asset_path: str = ""
+    pub parent_id: str = ""
+    pub t_start: f64
+    pub t_end: f64
+    pub pos_bl: Vec<f64> = [0.0f64, 0.0, 0.0]
+    pub rot_z_deg: f64 = 0.0
+    pub waypoints: Vec<BriefWaypoint> = []
+    pub look_at: Vec<BriefLookAt> = []
+    pub target_layer_id: str = ""
+    pub hint_kind: str = ""
+    pub intensity: f64 = 1.0
+    pub note: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct BriefHint {
+    pub authority: str
+    pub kind: str
+    pub id: str
+    pub name: str
+    pub layer_id: str = ""
+    pub target_layer_id: str = ""
+    pub asset_path: str = ""
+    pub t_start: f64
+    pub t_end: f64
+    pub intensity: f64 = 0.85
+    pub pos_bl: Vec<f64> = [0.0f64, 0.0, 0.0]
+    pub rot_z_deg: f64 = 0.0
+    pub waypoints: Vec<BriefWaypoint> = []
+    pub look_at: Vec<BriefLookAt> = []
+    pub formation: Option<FleetFormation> = .None
+    pub note: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct SceneBriefV1 {
+    pub schema: str = BRIEF_SCHEMA_VERSION
+    pub project_name: str
+    pub series_profile: str
+    pub mode: SceneMode
+    pub source_episode: str = ""
+    pub scene_id: str = ""
+    pub audio_path: str = ""
+    pub duration_s: f64
+    pub fps: f64
+    pub camera_cuts: Vec<CameraCut> = []
+    pub constraints: Vec<BriefConstraint> = []
+    pub hints: Vec<BriefHint> = []
+    pub ai_freedom: AiFreedomPolicy = AiFreedomPolicy {}
+    pub assets_used: Vec<str> = []
+    pub validation: ValidationReport
+}
+
+priv fn to_brief_waypoints(wps: [Waypoint], rot_z_deg: f64) -> Vec<BriefWaypoint> {
+    let out: Vec<BriefWaypoint> = Vec.with_capacity(wps.len())
+    for w in wps {
+        out.push(BriefWaypoint {
+            t: w.t,
+            pos: w.pos,
+            pos_bl: yup_to_blender(w.pos),
+            rot_z_deg,
+            ease: w.ease,
+            bank_deg: w.bank_deg,
+        })
+    }
+    out
+}
+
+priv fn to_brief_lookats(spans: [LookAtSpan]) -> Vec<BriefLookAt> {
+    let out: Vec<BriefLookAt> = Vec.with_capacity(spans.len())
+    for s in spans {
+        out.push(BriefLookAt {
+            t_start: s.t_start,
+            t_end: s.t_end,
+            target_layer_id: s.target_layer_id.clone(),
+            target_point: s.target_point,
+            target_bl: yup_to_blender(s.target_point),
+        })
+    }
+    out
+}
+
+/// Compile a `SceneProject` into a dual-coordinate `scene_brief.v1` contract separating
+/// `Locked` constraints from `Guided`/`Free` hints (with both Y-up `pos` and Blender Z-up `pos_bl`).
+pub fn export_scene_brief(
+    p: SceneProject,
+    stage_grid: Option<StageObstacleGrid> = .None,
+    t: f64 = 0.0,
+    actor_samples: [Vec<Vec3>] = [],
+) -> SceneBriefV1 {
+    let constraints: Vec<BriefConstraint> = []
+    let hints: Vec<BriefHint> = []
+    let assets_set: Set<str> = Set.new()
+
+    for l in p.layers {
+        if !l.asset_path.is_empty() {
+            let _ = assets_set.insert(l.asset_path.clone())
+        }
+        let bwps = to_brief_waypoints(l.waypoints.view_of(), l.rot_z_deg)
+        let blas = to_brief_lookats(l.look_at.view_of())
+        let primary_bl: Vec<f64> = if !l.waypoints.is_empty() { yup_to_blender(l.waypoints[0].pos) } else { [0.0f64, 0.0, 0.0] }
+        if l.authority is .Locked {
+            constraints.push(BriefConstraint {
+                kind: "layer",
+                id: l.id.clone(),
+                name: l.name.clone(),
+                layer_kind: layer_kind_label(l.kind),
+                asset_path: l.asset_path.clone(),
+                parent_id: l.parent_id.clone(),
+                t_start: l.in_s,
+                t_end: l.out_s,
+                pos_bl: primary_bl,
+                rot_z_deg: l.rot_z_deg,
+                waypoints: bwps,
+                look_at: blas,
+                note: l.note.clone(),
+            })
+        } else {
+            hints.push(BriefHint {
+                authority: authority_label(l.authority),
+                kind: "layer_${layer_kind_label(l.kind)}",
+                id: l.id.clone(),
+                name: l.name.clone(),
+                layer_id: l.id.clone(),
+                asset_path: l.asset_path.clone(),
+                t_start: l.in_s,
+                t_end: l.out_s,
+                pos_bl: primary_bl,
+                rot_z_deg: l.rot_z_deg,
+                waypoints: bwps,
+                look_at: blas,
+                formation: l.formation,
+                note: l.note.clone(),
+            })
+        }
+    }
+
+    for cut in p.camera_cuts {
+        if cut.authority is .Locked {
+            constraints.push(BriefConstraint {
+                kind: "camera_cut",
+                id: cut.id.clone(),
+                name: cut.name.clone(),
+                target_layer_id: cut.camera_layer_id.clone(),
+                t_start: cut.t_start,
+                t_end: cut.t_end,
+                note: "fov=${cut.fov_deg} deg",
+            })
+        }
+    }
+
+    for h in p.hints {
+        if h.authority is .Locked {
+            constraints.push(BriefConstraint {
+                kind: "event",
+                id: h.id.clone(),
+                name: hint_kind_label(h.kind),
+                target_layer_id: h.target_layer_id.clone(),
+                hint_kind: hint_kind_label(h.kind),
+                t_start: h.t_start,
+                t_end: h.t_end,
+                intensity: h.intensity,
+                note: h.note.clone(),
+            })
+        } else {
+            hints.push(BriefHint {
+                authority: authority_label(h.authority),
+                kind: "event",
+                id: h.id.clone(),
+                name: hint_kind_label(h.kind),
+                layer_id: h.layer_id.clone(),
+                target_layer_id: h.target_layer_id.clone(),
+                t_start: h.t_start,
+                t_end: h.t_end,
+                intensity: h.intensity,
+                note: h.note.clone(),
+            })
+        }
+    }
+
+    let assets_used: Vec<str> = []
+    for a in assets_set.items_view() { assets_used.push(a.clone()) }
+    assets_used.sort()
+
+    SceneBriefV1 {
+        schema: BRIEF_SCHEMA_VERSION,
+        project_name: p.name.clone(),
+        series_profile: p.series_profile.clone(),
+        mode: p.mode,
+        source_episode: p.source_episode.clone(),
+        scene_id: p.scene_id.clone(),
+        audio_path: p.audio_path.clone(),
+        duration_s: p.duration_s,
+        fps: p.fps,
+        camera_cuts: p.camera_cuts.clone(),
+        constraints,
+        hints,
+        ai_freedom: p.ai_freedom.clone(),
+        assets_used,
+        validation: validate_scene_with_stage(p, stage_grid, t, actor_samples),
+    }
+}
+
+pub fn encode_scene_brief_pretty(b: SceneBriefV1) -> str fails { std.json.Bad } {
+    let raw = std.json.encode(b)
+    std.json.format_pretty(raw)?
+}
+
+pub fn decode_scene_brief(json: str) -> SceneBriefV1 fails { std.json.Bad } {
+    std.json.decode<SceneBriefV1>(json)?
+}

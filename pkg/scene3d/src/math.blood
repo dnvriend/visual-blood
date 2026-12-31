@@ -1,0 +1,261 @@
+/// Pure-Blood 3D vector, matrix, bounds, C² spline, and ray-picking math.
+namespace visual_blood_scene3d
+
+pub const PI: f64 = 3.141592653589793
+
+@derive(Copy, Eq, std.Json)
+pub struct Vec3 {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub z: f64 = 0.0
+}
+
+pub fn vec3(x: f64, y: f64, z: f64) -> Vec3 { Vec3 { x, y, z } }
+
+pub fn Vec3.add(a: Vec3, b: Vec3) -> Vec3 { vec3(a.x + b.x, a.y + b.y, a.z + b.z) }
+pub fn Vec3.sub(a: Vec3, b: Vec3) -> Vec3 { vec3(a.x - b.x, a.y - b.y, a.z - b.z) }
+pub fn Vec3.scale(a: Vec3, k: f64) -> Vec3 { vec3(a.x * k, a.y * k, a.z * k) }
+pub fn Vec3.dot(a: Vec3, b: Vec3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn Vec3.cross(a: Vec3, b: Vec3) -> Vec3 {
+    vec3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+pub fn Vec3.len_sq(a: Vec3) -> f64 { a.dot(a) }
+pub fn Vec3.len(a: Vec3) -> f64 { std.f64.sqrt(a.len_sq()) }
+pub fn Vec3.normalize(a: Vec3) -> Vec3 {
+    let l = a.len()
+    if l <= 1e-9 { vec3(0.0, 0.0, 1.0) } else { a.scale(1.0 / l) }
+}
+pub fn Vec3.min(a: Vec3, b: Vec3) -> Vec3 {
+    vec3(
+        if a.x < b.x { a.x } else { b.x },
+        if a.y < b.y { a.y } else { b.y },
+        if a.z < b.z { a.z } else { b.z },
+    )
+}
+pub fn Vec3.max(a: Vec3, b: Vec3) -> Vec3 {
+    vec3(
+        if a.x > b.x { a.x } else { b.x },
+        if a.y > b.y { a.y } else { b.y },
+        if a.z > b.z { a.z } else { b.z },
+    )
+}
+pub fn Vec3.lerp(a: Vec3, b: Vec3, t: f64) -> Vec3 { a.add(b.sub(a).scale(t)) }
+
+@derive(Copy, std.Json)
+pub struct Bounds {
+    pub lo: Vec3
+    pub hi: Vec3
+}
+
+pub fn Bounds.empty() -> Bounds {
+    Bounds { lo: vec3(1e30, 1e30, 1e30), hi: vec3(-1e30, -1e30, -1e30) }
+}
+pub fn Bounds.is_empty(b: Bounds) -> bool {
+    b.lo.x > b.hi.x || b.lo.y > b.hi.y || b.lo.z > b.hi.z
+}
+pub fn Bounds.expand(b: Bounds, p: Vec3) -> Bounds {
+    Bounds { lo: b.lo.min(p), hi: b.hi.max(p) }
+}
+pub fn Bounds.center(b: Bounds) -> Vec3 {
+    if b.is_empty() { vec3(0.0, 0.0, 0.0) } else { b.lo.add(b.hi).scale(0.5) }
+}
+pub fn Bounds.size(b: Bounds) -> Vec3 {
+    if b.is_empty() { vec3(1.0, 1.0, 1.0) } else { b.hi.sub(b.lo) }
+}
+
+/// Column-major 4x4 matrix (matching glTF 2.0, Metal, and WGSL conventions).
+@derive(Copy)
+pub struct Mat4 {
+    pub cols: [[f64; 4]; 4]
+}
+
+pub fn Mat4.identity() -> Mat4 {
+    Mat4 { cols: [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ] }
+}
+
+pub fn Mat4.from_array(a: [f64]) -> Mat4 {
+    if a.len() < 16 { return Mat4.identity() }
+    Mat4 { cols: [
+        [a[0], a[1], a[2], a[3]],
+        [a[4], a[5], a[6], a[7]],
+        [a[8], a[9], a[10], a[11]],
+        [a[12], a[13], a[14], a[15]],
+    ] }
+}
+
+pub fn Mat4.from_trs(tx: f64, ty: f64, tz: f64, qx: f64, qy: f64, qz: f64, qw: f64, sx: f64, sy: f64, sz: f64) -> Mat4 {
+    let (x2, y2, z2) = (qx + qx, qy + qy, qz + qz)
+    let (xx, xy, xz) = (qx * x2, qx * y2, qx * z2)
+    let (yy, yz, zz) = (qy * y2, qy * z2, qz * z2)
+    let (wx, wy, wz) = (qw * x2, qw * y2, qw * z2)
+    Mat4 { cols: [
+        [(1.0 - (yy + zz)) * sx, (xy + wz) * sx, (xz - wy) * sx, 0.0],
+        [(xy - wz) * sy, (1.0 - (xx + zz)) * sy, (yz + wx) * sy, 0.0],
+        [(xz + wy) * sz, (yz - wx) * sz, (1.0 - (xx + yy)) * sz, 0.0],
+        [tx, ty, tz, 1.0],
+    ] }
+}
+
+pub fn Mat4.from_basis_pos(right: Vec3, up: Vec3, fwd: Vec3, pos: Vec3, scale: f64) -> Mat4 {
+    Mat4 { cols: [
+        [right.x * scale, right.y * scale, right.z * scale, 0.0],
+        [up.x * scale, up.y * scale, up.z * scale, 0.0],
+        [fwd.x * scale, fwd.y * scale, fwd.z * scale, 0.0],
+        [pos.x, pos.y, pos.z, 1.0],
+    ] }
+}
+
+pub fn Mat4.mul(a: Mat4, b: Mat4) -> Mat4 {
+    Mat4 { cols: [
+        a.transform4(b.cols[0]),
+        a.transform4(b.cols[1]),
+        a.transform4(b.cols[2]),
+        a.transform4(b.cols[3]),
+    ] }
+}
+
+pub fn Mat4.transform4(m: Mat4, v: [f64; 4]) -> [f64; 4] {
+    let out: [f64; 4] = [0.0; 4]
+    for i in 0..4 {
+        out[i] = m.cols[0][i] * v[0] + m.cols[1][i] * v[1] + m.cols[2][i] * v[2] + m.cols[3][i] * v[3]
+    }
+    out
+}
+
+pub fn Mat4.transform_point(m: Mat4, p: Vec3) -> Vec3 {
+    vec3(
+        m.cols[0][0] * p.x + m.cols[1][0] * p.y + m.cols[2][0] * p.z + m.cols[3][0],
+        m.cols[0][1] * p.x + m.cols[1][1] * p.y + m.cols[2][1] * p.z + m.cols[3][1],
+        m.cols[0][2] * p.x + m.cols[1][2] * p.y + m.cols[2][2] * p.z + m.cols[3][2],
+    )
+}
+
+pub fn Mat4.transform_dir(m: Mat4, d: Vec3) -> Vec3 {
+    vec3(
+        m.cols[0][0] * d.x + m.cols[1][0] * d.y + m.cols[2][0] * d.z,
+        m.cols[0][1] * d.x + m.cols[1][1] * d.y + m.cols[2][1] * d.z,
+        m.cols[0][2] * d.x + m.cols[1][2] * d.y + m.cols[2][2] * d.z,
+    )
+}
+
+pub fn Mat4.to_f32_cols(m: Mat4) -> [f32; 16] {
+    [
+        m.cols[0][0].to_f32(), m.cols[0][1].to_f32(), m.cols[0][2].to_f32(), m.cols[0][3].to_f32(),
+        m.cols[1][0].to_f32(), m.cols[1][1].to_f32(), m.cols[1][2].to_f32(), m.cols[1][3].to_f32(),
+        m.cols[2][0].to_f32(), m.cols[2][1].to_f32(), m.cols[2][2].to_f32(), m.cols[2][3].to_f32(),
+        m.cols[3][0].to_f32(), m.cols[3][1].to_f32(), m.cols[3][2].to_f32(), m.cols[3][3].to_f32(),
+    ]
+}
+
+/// Right-handed perspective projection, Metal/WebGPU clip depth [0, 1].
+pub fn perspective(vfov: f64, aspect: f64, near: f64, far: f64) -> Mat4 {
+    let (s, c) = (0.5 * vfov).sin_cos()
+    let h = c / s
+    let range = 1.0 / (far - near)
+    Mat4 { cols: [
+        [h / aspect, 0.0, 0.0, 0.0],
+        [0.0, h, 0.0, 0.0],
+        [0.0, 0.0, -far * range, -1.0],
+        [0.0, 0.0, -near * far * range, 0.0],
+    ] }
+}
+
+pub fn look_at(eye: Vec3, center: Vec3, up: Vec3) -> Mat4 {
+    let f = center.sub(eye).normalize()
+    let s = f.cross(up).normalize()
+    let u = s.cross(f)
+    Mat4 { cols: [
+        [s.x, u.x, -f.x, 0.0],
+        [s.y, u.y, -f.y, 0.0],
+        [s.z, u.z, -f.z, 0.0],
+        [-eye.dot(s), -eye.dot(u), eye.dot(f), 1.0],
+    ] }
+}
+
+priv fn Mat4.minors(m: Mat4, i: u64, j: u64) -> [f64; 3] {
+    let (y, z, w) = (m.cols[1], m.cols[2], m.cols[3])
+    [z[i] * w[j] - w[i] * z[j], y[i] * w[j] - w[i] * y[j], y[i] * z[j] - z[i] * y[j]]
+}
+
+priv fn Mat4.cofactors(m: Mat4, sign: f64, rows: [(u64, [f64; 3]); 3]) -> [f64; 4] {
+    let out: [f64; 4] = [0.0; 4]
+    for i in 0u64..4 {
+        let of = if i == 0 { m.cols[1] } else { m.cols[0] }
+        let k: u64 = if i == 0 { 0 } else { i - 1 }
+        let sum = of[rows[0].0] * rows[0].1[k] - of[rows[1].0] * rows[1].1[k] + of[rows[2].0] * rows[2].1[k]
+        out[i] = if i % 2 == 0 { sign * sum } else { -sign * sum }
+    }
+    out
+}
+
+pub fn Mat4.inverse(m: Mat4) -> Mat4 {
+    let (a, b, c, d, e, f) = (m.minors(2, 3), m.minors(1, 3), m.minors(1, 2), m.minors(0, 3), m.minors(0, 2), m.minors(0, 1))
+    let cols = [
+        m.cofactors(1.0, [(1, a), (2, b), (3, c)]),
+        m.cofactors(-1.0, [(0, a), (2, d), (3, e)]),
+        m.cofactors(1.0, [(0, b), (1, d), (3, f)]),
+        m.cofactors(-1.0, [(0, c), (1, e), (2, f)]),
+    ]
+    let x = m.cols[0]
+    let det = x[0] * cols[0][0] + x[2] * cols[2][0] + (x[1] * cols[1][0] + x[3] * cols[3][0])
+    if det.abs() < 1e-12 { return Mat4.identity() }
+    let inv_det = 1.0 / det
+    for i in 0..4 { for k in 0..4 { cols[i][k] = cols[i][k] * inv_det } }
+    Mat4 { cols }
+}
+
+/// C² minimum-jerk quintic easing: 10u³ - 15u⁴ + 6u⁵ (zero velocity & acceleration at ends).
+pub fn min_jerk(u: f64) -> f64 {
+    let x = clamp01(u)
+    let x2 = x * x
+    let x3 = x2 * x
+    x3 * (10.0 + x * (-15.0 + 6.0 * x))
+}
+
+pub fn clamp01(u: f64) -> f64 {
+    if u < 0.0 { 0.0 } else if u > 1.0 { 1.0 } else { u }
+}
+
+/// Catmull-Rom cubic spline interpolation between `p1` and `p2`.
+pub fn catmull_rom(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, u: f64) -> Vec3 {
+    let u2 = u * u
+    let u3 = u2 * u
+    vec3(
+        0.5 * ((2.0 * p1.x) + (-p0.x + p2.x) * u + (2.0 * p0.x - 5.0 * p1.x + 4.0 * p2.x - p3.x) * u2 + (-p0.x + 3.0 * p1.x - 3.0 * p2.x + p3.x) * u3),
+        0.5 * ((2.0 * p1.y) + (-p0.y + p2.y) * u + (2.0 * p0.y - 5.0 * p1.y + 4.0 * p2.y - p3.y) * u2 + (-p0.y + 3.0 * p1.y - 3.0 * p2.y + p3.y) * u3),
+        0.5 * ((2.0 * p1.z) + (-p0.z + p2.z) * u + (2.0 * p0.z - 5.0 * p1.z + 4.0 * p2.z - p3.z) * u2 + (-p0.z + 3.0 * p1.z - 3.0 * p2.z + p3.z) * u3),
+    )
+}
+
+@derive(Copy)
+pub struct Ray {
+    pub origin: Vec3
+    pub dir: Vec3
+}
+
+pub fn ray_sphere(ray: Ray, center: Vec3, radius: f64) -> Option<f64> {
+    let oc = ray.origin.sub(center)
+    let b = oc.dot(ray.dir)
+    let c = oc.dot(oc) - radius * radius
+    let disc = b * b - c
+    if disc < 0.0 { return .None }
+    let sq = std.f64.sqrt(disc)
+    let t0 = -b - sq
+    if t0 > 0.01 { return .Some(t0) }
+    let t1 = -b + sq
+    if t1 > 0.01 { return .Some(t1) }
+    .None
+}
+
+pub fn ray_plane(ray: Ray, plane_pt: Vec3, plane_n: Vec3) -> Option<Vec3> {
+    let denom = ray.dir.dot(plane_n)
+    if denom.abs() < 1e-6 { return .None }
+    let t = plane_pt.sub(ray.origin).dot(plane_n) / denom
+    if t <= 0.01 { return .None }
+    .Some(ray.origin.add(ray.dir.scale(t)))
+}

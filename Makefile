@@ -1,11 +1,11 @@
-# Visual Blood — 100% pure Blood 0.0.25 RAD IDE & CLI workspace (powered by BloodSwiftKit v0.5.0)
+# Visual Blood — 100% pure Blood 0.0.28 RAD IDE & CLI workspace (powered by BloodSwiftKit v0.10.3)
 export PATH := $(HOME)/.blood/bin:$(PATH):$(HOME)/.local/bin
 
 APP_NAME    := VisualBlood
 CLI_BIN     := visual-blood
 PKG_PREFIX  := visual_blood
 INCLUDE_GUI := yes
-BLOOD_VER   := 0.0.25
+BLOOD_VER   := 0.0.28
 PREFIX_BIN  ?= $(HOME)/.local/bin
 APP_DIR     ?= /Applications
 

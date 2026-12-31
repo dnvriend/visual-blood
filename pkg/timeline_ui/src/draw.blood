@@ -1,0 +1,411 @@
+/// Generic After Effects-grade `BSKDrawView` command generator for `TimelineModel` (`caps: []`).
+/// Produces sticky Time Ruler + pinned rows, collapsible layers & subtracks, UTF-8-safe labels,
+/// monotonic ruler ticks (>= 32 px spacing), red playhead scrubber, and V/H scrollbars.
+namespace visual_blood_timeline_ui
+
+@derive(Eq, std.Json)
+pub struct DrawCmd {
+    pub op: str
+    @std.Json(omit_empty) pub x: Option<f64> = .None
+    @std.Json(omit_empty) pub y: Option<f64> = .None
+    @std.Json(omit_empty) pub w: Option<f64> = .None
+    @std.Json(omit_empty) pub h: Option<f64> = .None
+    @std.Json(omit_empty) pub x2: Option<f64> = .None
+    @std.Json(omit_empty) pub y2: Option<f64> = .None
+    @std.Json(omit_empty) pub r: Option<f64> = .None
+    @std.Json(omit_empty) pub color: Option<str> = .None
+    @std.Json(omit_empty) pub stroke: Option<bool> = .None
+    @std.Json(omit_empty) pub line_width: Option<f64> = .None
+    @std.Json(omit_empty) pub text: Option<str> = .None
+    @std.Json(omit_empty) pub size: Option<f64> = .None
+    @std.Json(omit_empty) pub bold: Option<bool> = .None
+    @std.Json(omit_empty) pub mono: Option<bool> = .None
+    @std.Json(omit_empty) pub align: Option<str> = .None
+    @std.Json(omit_empty) pub alpha: Option<f64> = .None
+}
+
+priv fn cmd_rect(x: f64, y: f64, w: f64, h: f64, color: str, alpha: f64 = 1.0) -> DrawCmd {
+    DrawCmd { op: "rect", x: .Some(x), y: .Some(y), w: .Some(w), h: .Some(h), color: .Some(color.clone()), alpha: .Some(alpha) }
+}
+
+priv fn cmd_rrect(x: f64, y: f64, w: f64, h: f64, r: f64, color: str, stroke: bool = false, alpha: f64 = 1.0) -> DrawCmd {
+    DrawCmd { op: "rrect", x: .Some(x), y: .Some(y), w: .Some(w), h: .Some(h), r: .Some(r), color: .Some(color.clone()), stroke: .Some(stroke), alpha: .Some(alpha) }
+}
+
+priv fn cmd_line(x: f64, y: f64, x2: f64, y2: f64, color: str, lw: f64 = 1.0, alpha: f64 = 1.0) -> DrawCmd {
+    DrawCmd { op: "line", x: .Some(x), y: .Some(y), x2: .Some(x2), y2: .Some(y2), color: .Some(color.clone()), line_width: .Some(lw), alpha: .Some(alpha) }
+}
+
+priv fn cmd_circle(x: f64, y: f64, r: f64, color: str, stroke: bool = false) -> DrawCmd {
+    DrawCmd { op: "circle", x: .Some(x), y: .Some(y), r: .Some(r), color: .Some(color.clone()), stroke: .Some(stroke) }
+}
+
+priv fn cmd_text(x: f64, y: f64, text: str, color: str, size: f64 = 11.0, bold: bool = false, mono: bool = false) -> DrawCmd {
+    DrawCmd { op: "text", x: .Some(x), y: .Some(y), text: .Some(text.clone()), color: .Some(color.clone()), size: .Some(size), bold: .Some(bold), mono: .Some(mono) }
+}
+
+pub fn track_left() -> f64 { TIMELINE_LABEL_W + 8.0 }
+
+pub fn track_right(width: f64) -> f64 {
+    let r = width - TIMELINE_VSCROLL_W - 14.0
+    if r > track_left() + 40.0 { r } else { track_left() + 40.0 }
+}
+
+pub fn time_to_x(model: TimelineModel, t: f64, width: f64) -> f64 {
+    let tw = track_right(width) - track_left()
+    let vd = model.visible_duration()
+    let safe_vd = if vd > 0.01 { vd } else { 10.0 }
+    track_left() + ((t - model.scroll_t) / safe_vd) * tw
+}
+
+pub fn x_to_time(model: TimelineModel, x: f64, width: f64) -> f64 {
+    let tw = track_right(width) - track_left()
+    let vd = model.visible_duration()
+    let safe_vd = if vd > 0.01 { vd } else { 10.0 }
+    let t = model.scroll_t + ((x - track_left()) / tw) * safe_vd
+    model.clamp_t(t)
+}
+
+/// Safely truncate a UTF-8 string to at most `max_bytes` without ever slicing inside a multi-byte character.
+pub fn truncate_utf8_label(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes { return s.clone() }
+    if max_bytes <= 1u64 { return "" }
+    let cut = s.floor_char_boundary(max_bytes - 1u64)
+    if cut == 0u64 { return "" }
+    "${s[0..cut]}…"
+}
+
+/// Format seconds as `MM:SS:FF` timecode.
+pub fn format_timecode(t: f64, fps: f64) -> str {
+    let f = if fps > 1.0 { fps } else { 30.0 }
+    let safe_t = if t < 0.0 { 0.0 } else { t }
+    let total_frames = (safe_t * f + 0.5).to_i64()
+    let fi = f.to_i64()
+    let secs = total_frames / fi
+    let rem_f = total_frames % fi
+    let mins = secs / 60
+    let rem_s = secs % 60
+    let ms = if mins < 10 { "0$mins" } else { "$mins" }
+    let ss = if rem_s < 10 { "0$rem_s" } else { "$rem_s" }
+    let ff = if rem_f < 10 { "0$rem_f" } else { "$rem_f" }
+    "$ms:$ss:$ff"
+}
+
+/// Pick a clean ruler tick step (in seconds) guaranteeing >= 36 px between major tick labels.
+pub fn pick_tick_step(vis_dur: f64, track_w: f64) -> f64 {
+    let vd = if vis_dur > 0.05 { vis_dur } else { 1.0 }
+    let tw = if track_w > 40.0 { track_w } else { 40.0 }
+    let candidates: Vec<f64> = [0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 20.0, 30.0, 60.0, 120.0]
+    for step in candidates {
+        if (step / vd) * tw >= 36.0 {
+            return step
+        }
+    }
+    120.0
+}
+
+priv fn format_tick_label(t_sec: f64) -> str {
+    let whole = (t_sec + 0.0001).floor()
+    if (t_sec - whole).abs() < 0.05 {
+        "${whole.to_i64()}s"
+    } else {
+        let tenths = (t_sec * 10.0 + 0.5).to_i64()
+        let wi = tenths / 10
+        let frac = tenths % 10
+        "${wi}.${frac}s"
+    }
+}
+
+/// Compute strictly monotonic ruler tick tuples `(t_sec, x_px, label)` with >= 32 px label spacing.
+pub fn compute_ruler_ticks(model: TimelineModel, width: f64) -> Vec<(f64, f64, str)> {
+    let ticks: Vec<(f64, f64, str)> = []
+    let dur = model.safe_duration()
+    let vis_dur = model.visible_duration()
+    let tw = track_right(width) - track_left()
+    let tr_lo = TIMELINE_LABEL_W + 1.0
+    let tr_hi = width - TIMELINE_VSCROLL_W - 1.0
+    let step = pick_tick_step(vis_dur, tw)
+    let first_idx = (model.scroll_t / step).floor().to_i64()
+    let idx = if first_idx < 0 { 0 } else { first_idx }
+    let max_idx = ((model.scroll_t + vis_dur) / step).ceil().to_i64() + 1
+    let last_x = -1000.0
+
+    while idx <= max_idx {
+        let t = idx.to_f64() * step
+        if t > dur + 0.001 { break }
+        let sx = time_to_x(model, t, width)
+        if sx >= tr_lo && sx <= tr_hi + 8.0 && (sx - last_x) >= 32.0 {
+            ticks.push((t, sx, format_tick_label(t)))
+            last_x = sx
+        }
+        idx += 1
+    }
+    ticks
+}
+
+priv fn clamp_bar(x0: f64, x1: f64, lo: f64, hi: f64) -> Option<(f64, f64)> {
+    let a = if x0 < lo { lo } else { x0 }
+    let b = if x1 > hi { hi } else { x1 }
+    if b <= a { .None } else { .Some((a, b - a)) }
+}
+
+priv fn push_span_bar(mut cmds: Vec<DrawCmd>, model: TimelineModel, sp: TimelineSpan, ry: f64, pad_y: f64, width: f64, tr_lo: f64, tr_hi: f64, alpha: f64) {
+    let x0 = time_to_x(model, sp.t_start, width)
+    let x1 = time_to_x(model, sp.t_end, width)
+    if clamp_bar(x0, x1, tr_lo, tr_hi) is .Some((bx, bw)) {
+        let is_sel = !model.selected_item_id.is_empty() && sp.id == model.selected_item_id
+        let rw = if bw > 6.0 { bw - 1.5 } else { 6.0 }
+        let rh = TIMELINE_ROW_H - pad_y * 2.0
+        cmds.push(cmd_rrect(bx, ry + pad_y, rw, rh, 3.5, sp.color.clone(), false, if is_sel { 0.95 } else { alpha }))
+        if is_sel {
+            cmds.push(cmd_rrect(bx, ry + pad_y, rw, rh, 3.5, "#FACC15", true, 1.0))
+        }
+        if rw >= 30.0 && !sp.label.is_empty() {
+            let max_bytes = ((rw - 8.0) / 5.8).to_u64()
+            let lbl = truncate_utf8_label(sp.label, max_bytes)
+            if !lbl.is_empty() {
+                cmds.push(cmd_text(bx + 5.0, ry + 6.0, lbl, "#F8FAFC", 9.5, is_sel, false))
+            }
+        }
+    }
+}
+
+priv fn push_keyframe_diamonds(mut cmds: Vec<DrawCmd>, model: TimelineModel, kfs: Vec<TimelineKeyframe>, ry: f64, width: f64, tr_lo: f64, tr_hi: f64, use_diamond_glyph: bool) {
+    let cy = ry + TIMELINE_ROW_H * 0.5
+    for kf in kfs {
+        let kx = time_to_x(model, kf.t, width)
+        if kx < tr_lo || kx > tr_hi { continue }
+        let is_sel = !model.selected_item_id.is_empty() && kf.id == model.selected_item_id
+        let col = if is_sel { "#FACC15" } else { kf.color.clone() }
+        if use_diamond_glyph {
+            cmds.push(cmd_text(kx - 5.0, cy - 7.0, "◆", col, 12.0, true, false))
+        } else {
+            cmds.push(cmd_circle(kx, cy, if is_sel { 4.8 } else { 3.6 }, col))
+        }
+    }
+}
+
+priv fn push_markers(mut cmds: Vec<DrawCmd>, model: TimelineModel, markers: Vec<TimelineMarker>, ry: f64, width: f64, tr_lo: f64, tr_hi: f64) {
+    for mk in markers {
+        let mx = time_to_x(model, mk.t, width)
+        if mx < tr_lo || mx > tr_hi { continue }
+        let is_sel = !model.selected_item_id.is_empty() && mk.id == model.selected_item_id
+        let col = if is_sel { "#FACC15" } else { mk.color.clone() }
+        cmds.push(cmd_rrect(mx - 4.0, ry + 5.0, 8.0, TIMELINE_ROW_H - 10.0, 2.0, col, false, 0.92))
+        if !mk.label.is_empty() && mx + 8.0 < tr_hi - 20.0 {
+            let lbl = truncate_utf8_label(mk.label, 16u64)
+            cmds.push(cmd_text(mx + 6.0, ry + 6.0, lbl, "#E2E8F0", 9.5, is_sel, false))
+        }
+    }
+}
+
+priv fn draw_layer_row(mut cmds: Vec<DrawCmd>, model: TimelineModel, li: u64, ry: f64, width: f64, tr_lo: f64, tr_hi: f64) {
+    let l = model.layers[li]
+    let is_sel = l.id == model.selected_row_id
+    if is_sel {
+        cmds.push(cmd_rect(0.0, ry, TIMELINE_LABEL_W, TIMELINE_ROW_H, "#223047"))
+    }
+    let exp_ch = if l.subtracks.is_empty() { "·" } else if l.expanded { "▾" } else { "▸" }
+    cmds.push(cmd_text(8.0, ry + 6.0, exp_ch, "#94A3B8", 11.0, true, false))
+    let vis_ch = if l.visible { "👁" } else { "·" }
+    cmds.push(cmd_text(24.0, ry + 6.0, vis_ch, if l.visible { "#E2E8F0" } else { "#475569" }, 11.0, false, false))
+    let badge_lbl = if !l.mode_badge.is_empty() { truncate_utf8_label(l.mode_badge, 6u64) } else if !l.badge.is_empty() { truncate_utf8_label(l.badge, 4u64) } else { "—" }
+    cmds.push(cmd_text(44.0, ry + 6.5, badge_lbl, "#93C5FD", 9.5, false, true))
+    let name_lbl = truncate_utf8_label(l.label, 18u64)
+    cmds.push(cmd_text(84.0, ry + 6.0, name_lbl, if is_sel { "#F8FAFC" } else { "#CBD5E1" }, 11.0, is_sel, false))
+    let parent_lbl = if l.parent_label.is_empty() { "—" } else { truncate_utf8_label("↳ ${l.parent_label}", 14u64) }
+    cmds.push(cmd_text(196.0, ry + 7.0, parent_lbl, "#94A3B8", 9.5, false, true))
+
+    let bar_alpha = if l.visible { 0.72 } else { 0.25 }
+    if l.spans.is_empty() {
+        let x0 = time_to_x(model, l.in_s, width)
+        let x1 = time_to_x(model, l.out_s, width)
+        if clamp_bar(x0, x1, tr_lo, tr_hi) is .Some((bx, bw)) {
+            cmds.push(cmd_rrect(bx, ry + 5.0, if bw > 6.0 { bw } else { 6.0 }, TIMELINE_ROW_H - 10.0, 4.0, l.color, false, bar_alpha))
+        }
+    } else {
+        for sp in l.spans {
+            push_span_bar(mut cmds, model, sp, ry, 4.5, width, tr_lo, tr_hi, bar_alpha)
+        }
+    }
+    push_keyframe_diamonds(mut cmds, model, l.keyframes, ry, width, tr_lo, tr_hi, false)
+}
+
+priv fn draw_subtrack_row(mut cmds: Vec<DrawCmd>, model: TimelineModel, li: u64, si: u64, ry: f64, width: f64, tr_lo: f64, tr_hi: f64) {
+    let sub = model.layers[li].subtracks[si]
+    let is_sel = sub.id == model.selected_row_id
+    if is_sel {
+        cmds.push(cmd_rect(0.0, ry, TIMELINE_LABEL_W, TIMELINE_ROW_H, "#1D283A"))
+    }
+    let lbl = truncate_utf8_label("↳ ${sub.label}", 24u64)
+    cmds.push(cmd_text(28.0, ry + 7.0, lbl, if is_sel { "#F8FAFC" } else { "#94A3B8" }, 10.0, is_sel, false))
+
+    for sp in sub.spans {
+        push_span_bar(mut cmds, model, sp, ry, 5.0, width, tr_lo, tr_hi, 0.78)
+    }
+    push_keyframe_diamonds(mut cmds, model, sub.keyframes, ry, width, tr_lo, tr_hi, true)
+    push_markers(mut cmds, model, sub.markers, ry, width, tr_lo, tr_hi)
+}
+
+priv fn draw_sticky_header(mut cmds: Vec<DrawCmd>, model: TimelineModel, width: f64, tr_lo: f64, tr_hi: f64) {
+    let sticky_h = model.sticky_height()
+    cmds.push(cmd_rect(0.0, 0.0, width, TIMELINE_RULER_H, "#1A2230"))
+    if sticky_h > TIMELINE_RULER_H {
+        cmds.push(cmd_rect(0.0, TIMELINE_RULER_H, TIMELINE_LABEL_W, sticky_h - TIMELINE_RULER_H, "#1F2633"))
+        cmds.push(cmd_rect(tr_lo, TIMELINE_RULER_H, width - TIMELINE_LABEL_W, sticky_h - TIMELINE_RULER_H, "#18202D"))
+    }
+    cmds.push(cmd_line(0.0, TIMELINE_RULER_H, width, TIMELINE_RULER_H, "#2A3548", 1.0))
+
+    cmds.push(cmd_text(10.0, 6.0, format_timecode(model.playhead_s, model.fps), "#38BDF8", 12.0, true, true))
+    cmds.push(cmd_text(90.0, 7.0, "LAYER / MODE", "#94A3B8", 9.5, true, true))
+    cmds.push(cmd_text(196.0, 7.0, "PARENT", "#94A3B8", 9.5, true, true))
+
+    // Work area indicator bar inside ruler
+    if model.work_out_s > model.work_in_s {
+        let wx0 = time_to_x(model, model.work_in_s, width)
+        let wx1 = time_to_x(model, model.work_out_s, width)
+        if clamp_bar(wx0, wx1, tr_lo, tr_hi) is .Some((bx, bw)) {
+            cmds.push(cmd_rect(bx, TIMELINE_RULER_H - 3.0, bw, 3.0, "#38BDF8", 0.45))
+        }
+    }
+
+    // Strictly monotonic ruler ticks (>= 32 px label spacing)
+    let ticks = compute_ruler_ticks(model, width)
+    for tk in ticks {
+        let sx = tk.1
+        let lbl = tk.2
+        cmds.push(cmd_line(sx, 14.0, sx, TIMELINE_RULER_H, "#64748B", 1.0))
+        cmds.push(cmd_text(sx + 3.0, 3.0, lbl, "#CBD5E1", 9.5, false, true))
+    }
+
+    // Pinned sticky rows (e.g. Markers/Audio in AE, Camera Cuts/Dialogue in 3D Director)
+    for pi in 0u64..model.pinned_rows.len() {
+        let pr = model.pinned_rows[pi]
+        let py = TIMELINE_RULER_H + pi.to_f64() * TIMELINE_ROW_H
+        if pr.id == model.selected_row_id {
+            cmds.push(cmd_rect(0.0, py, TIMELINE_LABEL_W, TIMELINE_ROW_H, "#223047"))
+        }
+        let prefix = if pr.badge.is_empty() { "" } else { "${pr.badge} " }
+        let hdr_lbl = truncate_utf8_label("${prefix}${pr.label}", 22u64)
+        cmds.push(cmd_text(10.0, py + 6.0, hdr_lbl, "#FBBF24", 11.0, true, false))
+        if !pr.count_label.is_empty() {
+            cmds.push(cmd_text(196.0, py + 7.0, truncate_utf8_label(pr.count_label, 10u64), "#94A3B8", 9.5, false, true))
+        }
+        for sp in pr.spans {
+            push_span_bar(mut cmds, model, sp, py, 3.5, width, tr_lo, tr_hi, 0.85)
+        }
+        push_markers(mut cmds, model, pr.markers, py, width, tr_lo, tr_hi)
+        cmds.push(cmd_line(0.0, py + TIMELINE_ROW_H, width, py + TIMELINE_ROW_H, "#2A3548", 1.0))
+    }
+}
+
+priv fn draw_scrollbars(mut cmds: Vec<DrawCmd>, model: TimelineModel, width: f64, height: f64, row_count: u64, active_vscroll: bool, active_hscroll: bool) {
+    let sticky_h = model.sticky_height()
+    let body_bottom = height - TIMELINE_HSCROLL_H
+    let dur = model.safe_duration()
+    let vis_dur = model.visible_duration()
+
+    // Vertical scrollbar (right rail)
+    let vs_x = width - TIMELINE_VSCROLL_W
+    let vs_h = model.viewport_height(height)
+    let ch = model.content_height()
+    let max_sy = model.max_scroll_y(height)
+    let sy = clamp_f64(model.scroll_y, 0.0, max_sy)
+    cmds.push(cmd_rect(vs_x, sticky_h, TIMELINE_VSCROLL_W, vs_h, "#0D121A"))
+    cmds.push(cmd_line(vs_x, sticky_h, vs_x, body_bottom, "#243044", 1.0))
+    let v_ratio = if ch > vs_h && ch > 1.0 { vs_h / ch } else { 1.0 }
+    let v_thumb_h = clamp_f64(vs_h * v_ratio, 22.0, if vs_h > 4.0 { vs_h - 4.0 } else { 4.0 })
+    let v_frac = if max_sy > 0.1 { sy / max_sy } else { 0.0 }
+    let v_thumb_y = sticky_h + 2.0 + v_frac * (vs_h - 4.0 - v_thumb_h)
+    let vcol = if active_vscroll { "#38BDF8" } else if max_sy > 0.1 { "#64748B" } else { "#2D3B4F" }
+    cmds.push(cmd_rrect(vs_x + 3.0, v_thumb_y, TIMELINE_VSCROLL_W - 6.0, v_thumb_h, 4.0, vcol))
+
+    // Horizontal scrollbar (bottom rail)
+    let hs_y = body_bottom
+    let hs_w = width - TIMELINE_LABEL_W - TIMELINE_VSCROLL_W
+    cmds.push(cmd_rect(0.0, hs_y, width, TIMELINE_HSCROLL_H, "#0D121A"))
+    cmds.push(cmd_line(0.0, hs_y, width, hs_y, "#243044", 1.0))
+    cmds.push(cmd_text(10.0, hs_y + 2.0, "${row_count} rows · ${dur}s", "#64748B", 9.0, false, true))
+    let h_ratio = if dur > 0.1 { vis_dur / dur } else { 1.0 }
+    let h_thumb_w = clamp_f64((hs_w - 4.0) * h_ratio, 28.0, if hs_w > 4.0 { hs_w - 4.0 } else { 4.0 })
+    let max_st = model.max_scroll_t()
+    let h_frac = if max_st > 0.01 { clamp_f64(model.scroll_t, 0.0, max_st) / max_st } else { 0.0 }
+    let h_thumb_x = TIMELINE_LABEL_W + 2.0 + h_frac * (hs_w - 4.0 - h_thumb_w)
+    let hcol = if active_hscroll { "#38BDF8" } else if max_st > 0.01 { "#64748B" } else { "#2D3B4F" }
+    cmds.push(cmd_rrect(h_thumb_x, hs_y + 3.0, h_thumb_w, TIMELINE_HSCROLL_H - 6.0, 4.0, hcol))
+}
+
+/// Build the complete `BSKDrawView` command list for `TimelineModel`.
+pub fn build_timeline_draw_commands(model: TimelineModel, width: f64, height: f64) -> Vec<DrawCmd> {
+    build_timeline_draw_commands_with_drag(model, TimelineDragState.idle(), width, height)
+}
+
+/// Build `BSKDrawView` commands using live `TimelineDragState` for active scrollbar highlights.
+pub fn build_timeline_draw_commands_with_drag(
+    model: TimelineModel,
+    drag: TimelineDragState,
+    width: f64,
+    height: f64,
+) -> Vec<DrawCmd> {
+    let cmds: Vec<DrawCmd> = Vec.with_capacity(256)
+    let w = if width > TIMELINE_LABEL_W + 80.0 { width } else { TIMELINE_LABEL_W + 80.0 }
+    let h = if height > 90.0 { height } else { 90.0 }
+    let tr_lo = TIMELINE_LABEL_W + 1.0
+    let tr_hi = w - TIMELINE_VSCROLL_W - 1.0
+    let sticky_h = model.sticky_height()
+    let body_bottom = h - TIMELINE_HSCROLL_H
+
+    // 1. Base background
+    cmds.push(cmd_rect(0.0, 0.0, w, h, "#11161F"))
+    cmds.push(cmd_rect(0.0, 0.0, TIMELINE_LABEL_W, h, "#161C27"))
+
+    // 2. Vertical time grid lines
+    let ticks = compute_ruler_ticks(model, w)
+    for tk in ticks {
+        let sx = tk.1
+        if sx >= tr_lo && sx <= tr_hi {
+            cmds.push(cmd_line(sx, sticky_h, sx, body_bottom, "#1E293B", 0.7, 0.7))
+        }
+    }
+
+    // 3. Scrollable layers + expanded subtracks
+    let max_sy = model.max_scroll_y(h)
+    let sy = clamp_f64(model.scroll_y, 0.0, max_sy)
+    let rows = flatten_visible_rows(model)
+    for ri in 0u64..rows.len() {
+        let ry = sticky_h + ri.to_f64() * TIMELINE_ROW_H - sy
+        if ry + TIMELINE_ROW_H <= sticky_h { continue }
+        if ry >= body_bottom { break }
+
+        let row_bg = if (ri % 2u64) == 0u64 { "#141A24" } else { "#171E2A" }
+        cmds.push(cmd_rect(tr_lo, ry, tr_hi - tr_lo, TIMELINE_ROW_H, row_bg))
+        cmds.push(cmd_line(0.0, ry + TIMELINE_ROW_H, tr_hi, ry + TIMELINE_ROW_H, "#202A3A", 0.8))
+
+        match rows[ri] {
+            .Layer(li) => draw_layer_row(mut cmds, model, li, ry, w, tr_lo, tr_hi),
+            .Subtrack(li, si) => draw_subtrack_row(mut cmds, model, li, si, ry, w, tr_lo, tr_hi),
+        }
+    }
+
+    // 4. Sticky header (ruler + pinned rows) drawn on top so scrolled rows clip cleanly beneath
+    draw_sticky_header(mut cmds, model, w, tr_lo, tr_hi)
+
+    // 5. Vertical pane divider
+    cmds.push(cmd_line(TIMELINE_LABEL_W, 0.0, TIMELINE_LABEL_W, h, "#2A3548", 1.2))
+
+    // 6. Red playhead vertical line + top scrub handle
+    let px = time_to_x(model, model.playhead_s, w)
+    if px >= tr_lo && px <= tr_hi + 8.0 {
+        cmds.push(cmd_line(px, 0.0, px, body_bottom, "#EF4444", 1.8))
+        cmds.push(cmd_rrect(px - 5.5, 2.0, 11.0, 13.0, 2.5, "#EF4444"))
+    }
+
+    // 7. Visible vertical & horizontal scrollbars
+    draw_scrollbars(mut cmds, model, w, h, rows.len(), drag.active_vscroll, drag.active_hscroll)
+    cmds
+}
+
+/// Encode `build_timeline_draw_commands` directly to `BSKDrawView` JSON string.
+pub fn encode_timeline_draw_json(model: TimelineModel, width: f64, height: f64) -> str {
+    std.json.encode(build_timeline_draw_commands(model, width, height))
+}

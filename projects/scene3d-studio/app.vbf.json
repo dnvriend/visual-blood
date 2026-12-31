@@ -1,0 +1,190 @@
+{
+  "name": "Scene3DStudio",
+  "version": "0.1.0",
+  "main_form": "DirectorForm",
+  "active_form": "DirectorForm",
+  "options": {
+    "app_name": "Scene3DStudio",
+    "bundle_id": "dev.visualblood.scene3d-studio",
+    "short_version": "0.1.0",
+    "build_number": "1",
+    "min_macos": "15.0",
+    "output_dir": "dist",
+    "build_config": "debug",
+    "icon_path": "",
+    "codesign_identity": "-",
+    "obs_service_name": "",
+    "obs_environment": "dev",
+    "obs_trace_ui": false,
+    "obs_trace_http": false,
+    "obs_trace_db": false
+  },
+  "forms": [
+    {
+      "id": "DirectorForm",
+      "title": "Scene3D Studio — 3D Blocking & Timeline Workbench",
+      "width": 1280,
+      "height": 800,
+      "grid_size": 8,
+      "layout": "vstack",
+      "is_frame": false,
+      "components": [
+        {
+          "id": "studio_frame_host",
+          "kind": "TFrame",
+          "label": "StudioWorkbenchFrame",
+          "x": 0,
+          "y": 0,
+          "w": 1280,
+          "h": 800,
+          "text": "StudioWorkbenchFrame",
+          "binding": "scene_director",
+          "parent": "",
+          "on_click": "",
+          "on_change": ""
+        }
+      ],
+      "non_visuals": [
+        {
+          "id": "scene_director",
+          "kind": "TScene3DDirector",
+          "target": "vp_main",
+          "query": "fps=30;msaa=4;camera_mode=free",
+          "path": "scene_brief.v1.json",
+          "methods": "GET",
+          "auth": "public",
+          "transport": "metal3",
+          "port": 0,
+          "level": "info",
+          "sink": "file",
+          "enabled": true
+        },
+        {
+          "id": "audio_sync",
+          "kind": "TAudioTimelineSync",
+          "target": "audio/dialogue_mix.wav",
+          "query": "volume=1.0;muted=false",
+          "path": "",
+          "methods": "GET",
+          "auth": "public",
+          "transport": "avaudio",
+          "port": 0,
+          "level": "info",
+          "sink": "file",
+          "enabled": true
+        },
+        {
+          "id": "menu_file",
+          "kind": "TMainMenu",
+          "target": "File",
+          "query": "New Scene | Open Scene Brief… | Save Scene Brief | --- | Import GLB Asset… | Load Audio Track… | --- | Render Snapshot PNG…",
+          "path": "",
+          "methods": "GET",
+          "auth": "public",
+          "transport": "stdio",
+          "port": 0,
+          "level": "info",
+          "sink": "file",
+          "enabled": true
+        },
+        {
+          "id": "menu_camera",
+          "kind": "TMainMenu",
+          "target": "Camera",
+          "query": "Free Orbit Camera | Active Cut Camera | --- | Snap Front (1) | Snap Right (2) | Snap Top (3) | Reset Framing (0) | --- | Toggle Wireframe | Check Stage Clipping",
+          "path": "",
+          "methods": "GET",
+          "auth": "public",
+          "transport": "stdio",
+          "port": 0,
+          "level": "info",
+          "sink": "file",
+          "enabled": true
+        }
+      ],
+      "code": ""
+    },
+    {
+      "id": "StudioWorkbenchFrame",
+      "title": "StudioWorkbenchFrame — Viewport + Asset Browser + AE Timeline",
+      "width": 1280,
+      "height": 760,
+      "grid_size": 8,
+      "layout": "vstack",
+      "is_frame": true,
+      "components": [
+        {
+          "id": "grp_workspace",
+          "kind": "TFrame",
+          "label": "Workspace Row",
+          "x": 0,
+          "y": 0,
+          "w": 1280,
+          "h": 500,
+          "text": "ViewportRowFrame",
+          "binding": "",
+          "parent": "",
+          "on_click": "",
+          "on_change": ""
+        },
+        {
+          "id": "tl_main",
+          "kind": "TTimeline",
+          "label": "Scene Timeline",
+          "x": 0,
+          "y": 500,
+          "w": 1280,
+          "h": 260,
+          "text": "Camera Cuts | Dialogue | Lead Ship | Wingman | Look-At",
+          "binding": "scene_director",
+          "parent": "",
+          "on_click": "",
+          "on_change": "on_timeline_change"
+        }
+      ],
+      "non_visuals": [],
+      "code": ""
+    },
+    {
+      "id": "ViewportRowFrame",
+      "title": "ViewportRowFrame — Asset Browser Bin + Metal 3 Viewport",
+      "width": 1280,
+      "height": 500,
+      "grid_size": 8,
+      "layout": "hsplit",
+      "is_frame": true,
+      "components": [
+        {
+          "id": "asset_bin",
+          "kind": "TAssetBrowser3D",
+          "label": "3D Asset Bin",
+          "x": 0,
+          "y": 0,
+          "w": 300,
+          "h": 500,
+          "text": "assets",
+          "binding": "scene_director",
+          "parent": "",
+          "on_click": "",
+          "on_change": "on_asset_selected"
+        },
+        {
+          "id": "vp_main",
+          "kind": "TViewport3D",
+          "label": "3D Metal Viewport",
+          "x": 300,
+          "y": 0,
+          "w": 980,
+          "h": 500,
+          "text": "main",
+          "binding": "scene_director",
+          "parent": "",
+          "on_click": "",
+          "on_change": "on_viewport_event"
+        }
+      ],
+      "non_visuals": [],
+      "code": ""
+    }
+  ]
+}

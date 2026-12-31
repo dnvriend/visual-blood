@@ -1,0 +1,664 @@
+/// Deterministic f(t) evaluator, parenting, fleet formations, spatial drag math, and scene validator.
+namespace visual_blood_scene3d
+
+@derive(Copy)
+pub struct EvaluatedPose {
+    pub pos: Vec3
+    pub tangent: Vec3
+    pub facing: Vec3
+    pub up: Vec3
+    pub right: Vec3
+    pub model: Mat4
+    pub speed_mps: f64
+}
+
+pub struct EvaluatedLayer {
+    pub layer_index: u64
+    pub layer_id: str
+    pub name: str
+    pub kind: LayerKind
+    pub asset_path: str
+    pub authority: Authority
+    pub active: bool
+    pub pose: EvaluatedPose
+    pub look_target: Option<Vec3>
+    pub wingmen: Vec<EvaluatedPose>
+}
+
+pub struct EvaluatedScene {
+    pub t: f64
+    pub layers: Vec<EvaluatedLayer>
+    pub active_cut_id: str
+    pub active_camera_layer_id: str
+    pub active_fov_deg: f64
+    pub active_hints: Vec<HintEvent>
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum FindingSeverity {
+    Error,
+    Warning,
+}
+
+@derive(Eq, std.Json)
+pub struct ValidationFinding {
+    pub severity: FindingSeverity
+    pub rule: str
+    pub target: str
+    pub message: str
+    pub fix: str
+    pub suggested_pos: Option<Vec3> = .None
+    pub suggested_pos_bl: Vec<f64> = []
+}
+
+@derive(Eq, std.Json)
+pub struct ValidationReport {
+    pub ok: bool
+    pub errors: u64
+    pub warnings: u64
+    pub findings: Vec<ValidationFinding>
+}
+
+priv fn apply_ease(u: f64, ease: EaseKind) -> f64 {
+    let x = clamp01(u)
+    match ease {
+        .Linear => x
+        .MinJerk => min_jerk(x)
+        .EaseIn => x * x * (3.0 - 2.0 * x) * x
+        .EaseOut => 1.0 - (1.0 - x) * (1.0 - x)
+    }
+}
+
+/// Evaluate local spline position and bank angle (deg) from sorted waypoints at time `t`.
+pub fn eval_waypoints_pos_bank(wps: [Waypoint], t: f64) -> (Vec3, f64) {
+    let n = wps.len()
+    if n == 0 { return (vec3(0.0, 0.0, 0.0), 0.0) }
+    if n == 1 || t <= wps[0].t { return (wps[0].pos, wps[0].bank_deg) }
+    if t >= wps[n - 1].t { return (wps[n - 1].pos, wps[n - 1].bank_deg) }
+
+    let seg: u64 = 0
+    for i in 0u64..(n - 1) {
+        if t >= wps[i].t && t <= wps[i + 1].t {
+            seg = i
+            break
+        }
+    }
+    let w1 = wps[seg]
+    let w2 = wps[seg + 1]
+    let dt = w2.t - w1.t
+    let raw_u = if dt > 1e-6 { (t - w1.t) / dt } else { 0.0 }
+    let u = apply_ease(raw_u, w1.ease)
+
+    let p0 = if seg > 0 { wps[seg - 1].pos } else { w1.pos.add(w1.pos.sub(w2.pos)) }
+    let p3 = if seg + 2 < n { wps[seg + 2].pos } else { w2.pos.add(w2.pos.sub(w1.pos)) }
+    let pos = catmull_rom(p0, w1.pos, w2.pos, p3, u)
+    let bank = w1.bank_deg + (w2.bank_deg - w1.bank_deg) * u
+    (pos, bank)
+}
+
+/// Resolve world position of a layer (handling AE-style parent chains safely up to depth 8).
+pub fn eval_layer_world_pos(p: SceneProject, idx: u64, t: f64) -> (Vec3, f64) {
+    if idx >= p.layers.len() { return (vec3(0.0, 0.0, 0.0), 0.0) }
+    let (pos, bank) = eval_waypoints_pos_bank(p.layers[idx].waypoints.view_of(), t)
+    let cur_parent = p.layers[idx].parent_id.clone()
+    let depth: u64 = 0
+    while !cur_parent.is_empty() && depth < 8u64 {
+        let .Some(pi) = p.find_layer_index(cur_parent.clone()) else { break }
+        if pi == idx { break }
+        let (ppos, pbank) = eval_waypoints_pos_bank(p.layers[pi].waypoints.view_of(), t)
+        pos = pos.add(ppos)
+        bank += pbank
+        cur_parent = p.layers[pi].parent_id.clone()
+        depth += 1
+    }
+    (pos, bank)
+}
+
+/// Evaluate Look-At target point for a layer at time `t`, if an active `LookAtSpan` covers `t`.
+/// Smoothly min-jerk interpolates when `target_end_point` is set (camera pans / crane handoffs).
+pub fn eval_layer_look_at(p: SceneProject, idx: u64, t: f64) -> Option<Vec3> {
+    if idx >= p.layers.len() { return .None }
+    for span in p.layers[idx].look_at {
+        if t >= span.t_start && t <= span.t_end {
+            if !span.target_layer_id.is_empty() {
+                if p.find_layer_index(span.target_layer_id.clone()) is .Some(ti) {
+                    let (tpos, _) = eval_layer_world_pos(p, ti, t)
+                    return .Some(tpos)
+                }
+            }
+            if span.target_end_point is .Some(ep) {
+                let dt = span.t_end - span.t_start
+                let u = if dt > 1e-6 { min_jerk(clamp01((t - span.t_start) / dt)) } else { 0.0 }
+                return .Some(span.target_point.lerp(ep, u))
+            }
+            return .Some(span.target_point)
+        }
+    }
+    .None
+}
+
+/// Build the world transform for a mounted 3D talking head (`head.glb` is Y-up, facing +Z, scaled by ~0.10).
+pub fn build_head_model(actor_pos: Vec3, head_y: f64, head_scale: f64, facing: Vec3) -> Mat4 {
+    let sc = if head_scale > 0.01 { head_scale } else { 0.10 }
+    let fwd = if facing.len_sq() > 1e-6 { facing.normalize() } else { vec3(0.0, 0.0, 1.0) }
+    let ref_up = if fwd.y.abs() > 0.95 { vec3(0.0, 0.0, 1.0) } else { vec3(0.0, 1.0, 0.0) }
+    let right = ref_up.cross(fwd).normalize()
+    let up = fwd.cross(right).normalize()
+    let world_pos = actor_pos.add(vec3(0.0, head_y, 0.0))
+    Mat4.from_basis_pos(right, up, fwd, world_pos, sc)
+}
+
+/// Evaluate the active Shot Camera (`eye, target, fov_deg, camera_layer_id`) from `camera_cuts` at `eval.t`.
+pub fn eval_active_cut_camera(p: SceneProject, eval: EvaluatedScene) -> Option<(Vec3, Vec3, f64, str)> {
+    if eval.active_camera_layer_id.is_empty() { return .None }
+    let .Some(ci) = p.find_layer_index(eval.active_camera_layer_id.clone()) else { return .None }
+    let cp = eval.layers[ci].pose
+    let tgt = eval.layers[ci].look_target ?? cp.pos.add(cp.facing.scale(8.0))
+    .Some((cp.pos, tgt, eval.active_fov_deg, eval.active_camera_layer_id.clone()))
+}
+
+/// Build an orthonormal model matrix with optional banking roll (radians) and forward axis sign.
+pub fn build_actor_pose(pos: Vec3, tangent: Vec3, facing: Vec3, bank_rad: f64, forward_sign: f64, speed_mps: f64) -> EvaluatedPose {
+    let world_up = vec3(0.0, 1.0, 0.0)
+    let fwd = facing.normalize()
+    let ref_up = if fwd.y.abs() > 0.96 { vec3(0.0, 0.0, 1.0) } else { world_up }
+    let raw_right = fwd.cross(ref_up).normalize()
+    let raw_up = raw_right.cross(fwd).normalize()
+    let (sb, cb) = bank_rad.sin_cos()
+    let right = raw_right.scale(cb).add(raw_up.scale(sb)).normalize()
+    let up = right.cross(fwd).normalize()
+
+    let local_z = fwd.scale(forward_sign)
+    let local_x = up.cross(local_z).normalize()
+    let local_y = local_z.cross(local_x).normalize()
+    let model = Mat4.from_basis_pos(local_x, local_y, local_z, pos, 1.0)
+    EvaluatedPose { pos, tangent, facing: fwd, up, right, model, speed_mps }
+}
+
+/// Generate local wingman offset vectors (in actor right/up/back space) for a `FleetFormation`.
+/// Slot 0 is always the leader `(0, 0, 0)` (returned list contains wingmen slots `1..count`).
+pub fn eval_fleet_wingmen_offsets(f: FleetFormation) -> Vec<Vec3> {
+    let out: Vec<Vec3> = []
+    if f.count <= 1 { return out }
+    let sp = if f.spacing > 0.2 { f.spacing } else { 5.0 }
+    for i in 1u64..f.count {
+        let rank = ((i + 1u64) / 2u64).to_f64()
+        let side: f64 = if (i % 2u64) == 1u64 { 1.0 } else { -1.0 }
+        let off = match f.kind {
+            .Wedge => vec3(side * rank * sp, -rank * sp * 0.14, -rank * sp * 0.92)
+            .Echelon => vec3(i.to_f64() * sp * 0.95, i.to_f64() * sp * 0.12, -i.to_f64() * sp * 0.85)
+            .Escort => vec3(side * sp * 1.15, (if i > 2 { 0.35 * sp } else { -0.15 * sp }), -rank * sp * 0.55)
+            .Swarm => {
+                let ang = i.to_f64() * 2.39996 // golden angle spiral
+                let rad = sp * (0.6 + 0.35 * rank)
+                let (s, c) = ang.sin_cos()
+                vec3(c * rad, s * rad * 0.45, -rank * sp * 0.65)
+            }
+        }
+        out.push(off)
+    }
+    out
+}
+
+/// Normalize any yaw angle in degrees cleanly into `(-180.0, 180.0]`.
+pub fn normalize_yaw_deg(deg: f64) -> f64 {
+    let d = deg
+    while d > 180.0 { d -= 360.0 }
+    while d <= -180.0 { d += 360.0 }
+    if d.abs() < 1e-9 { 0.0 } else { d }
+}
+
+/// Shortest wrapped angular difference in degrees (`[0.0 .. 180.0]`).
+pub fn yaw_diff_deg(a: f64, b: f64) -> f64 {
+    normalize_yaw_deg(a - b).abs()
+}
+
+/// Detect baked Character layers whose on-disk `work/<actor>.glb` root position or yaw
+/// differs from the current `SceneProject` blocking (e.g. after an interrupted Blender bake).
+/// Uses a `3.0 deg` yaw threshold to ignore Blender's `+/-1.5 deg` idle sway.
+pub fn find_stale_baked_actors(
+    p: SceneProject,
+    baked_origins: [Option<Vec3>],
+    baked_yaws: [Option<f64>],
+) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0u64..p.layers.len() {
+        let l = p.layers[i]
+        if !(l.kind is .Character) || !l.preserve_scale || l.waypoints.is_empty() { continue }
+        let stale = false
+        if i < baked_origins.len() && baked_origins[i] is .Some(bo) {
+            if l.waypoints[0].pos.sub(bo).len() > 0.03 {
+                stale = true
+            }
+        }
+        if i < baked_yaws.len() && baked_yaws[i] is .Some(byaw) {
+            if yaw_diff_deg(l.rot_z_deg, byaw) > 3.0 {
+                stale = true
+            }
+        }
+        if stale {
+            out.push(l.id.clone())
+        }
+    }
+    out
+}
+
+/// Rotate a direction vector around +Y by `rad` (right-handed CCW looking from +Y,
+/// exact parity with Blender Z-up `+rot_z_deg`).
+pub fn rotate_vec3_y(v: Vec3, rad: f64) -> Vec3 {
+    let (s, c) = rad.sin_cos()
+    vec3(v.x * c + v.z * s, v.y, -v.x * s + v.z * c)
+}
+
+/// Compute ray-plane yaw angle (radians, `atan2(dx, dz)`) around `anchor` on the horizontal XZ plane.
+/// Matches right-handed +Y rotation where `+Z` = 0 and turning `+Z` toward `+X` = `+π/2`.
+pub fn drag_yaw_angle_rad(ray: Ray, anchor: Vec3) -> Option<f64> {
+    let .Some(hit) = ray_plane(ray, anchor, vec3(0.0, 1.0, 0.0)) else { return .None }
+    let dx = hit.x - anchor.x
+    let dz = hit.z - anchor.z
+    if dx * dx + dz * dz < 1e-4 { return .None }
+    .Some(std.f64.atan2(dx, dz))
+}
+
+/// Deterministically evaluate the entire 3D scene at time `t` (pure `f(t)`).
+pub fn eval_scene(p: SceneProject, t_raw: f64) -> EvaluatedScene {
+    let t = if t_raw < 0.0 { 0.0 } else if t_raw > p.duration_s { p.duration_s } else { t_raw }
+    let eps = 0.025
+
+    let eval_layers: Vec<EvaluatedLayer> = []
+    for i in 0u64..p.layers.len() {
+        let layer = p.layers[i]
+        let active = layer.visible && t >= layer.in_s && t <= layer.out_s
+        let (pos, bank_deg) = eval_layer_world_pos(p, i, t)
+        let (p_prev, _) = eval_layer_world_pos(p, i, if t - eps < 0.0 { 0.0 } else { t - eps })
+        let (p_next, _) = eval_layer_world_pos(p, i, if t + eps > p.duration_s { p.duration_s } else { t + eps })
+        let delta = p_next.sub(p_prev)
+        let span_dt = (if t + eps > p.duration_s { p.duration_s } else { t + eps }) - (if t - eps < 0.0 { 0.0 } else { t - eps })
+        let speed_mps = if span_dt > 1e-6 { delta.len() / span_dt } else { 0.0 }
+        let tangent = if delta.len_sq() > 1e-8 { delta.normalize() } else { vec3(0.0, 0.0, 1.0) }
+
+        let look_target = eval_layer_look_at(p, i, t)
+        let pose = if layer.kind is .Stage {
+            let m = Mat4.from_basis_pos(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0), pos, 1.0)
+            EvaluatedPose { pos, tangent: vec3(0.0, 0.0, 1.0), facing: vec3(0.0, 0.0, 1.0), up: vec3(0.0, 1.0, 0.0), right: vec3(1.0, 0.0, 0.0), model: m, speed_mps: 0.0 }
+        } else if layer.kind is .Character && layer.preserve_scale && look_target.is_none() {
+            // Baked character GLB already has initial `baked_rot_z_deg` baked into its mesh: apply exact delta +Y yaw
+            let dyaw = (layer.rot_z_deg - layer.baked_rot_z_deg) * PI / 180.0
+            let (sy, cy) = dyaw.sin_cos()
+            let rx = vec3(cy, 0.0, -sy)
+            let rz = vec3(sy, 0.0, cy)
+            let m = Mat4.from_basis_pos(rx, vec3(0.0, 1.0, 0.0), rz, pos, 1.0)
+            let face_rad = layer.rot_z_deg * PI / 180.0
+            let (fs, fc) = face_rad.sin_cos()
+            let facing_v = vec3(fs, 0.0, fc).normalize()
+            EvaluatedPose { pos, tangent: facing_v, facing: facing_v, up: vec3(0.0, 1.0, 0.0), right: rx, model: m, speed_mps }
+        } else {
+            let base_facing = match look_target {
+                .Some(tp) => {
+                    let d = tp.sub(pos)
+                    if d.len_sq() > 1e-6 { d.normalize() } else { tangent }
+                }
+                .None => {
+                    if delta.len_sq() <= 1e-8 {
+                        let face_rad = layer.rot_z_deg * PI / 180.0
+                        let (fs, fc) = face_rad.sin_cos()
+                        vec3(fs, 0.0, fc).normalize()
+                    } else {
+                        tangent
+                    }
+                }
+            }
+            let facing = if (look_target.is_some() || delta.len_sq() > 1e-8) && layer.rot_z_deg.abs() > 1e-4 {
+                rotate_vec3_y(base_facing, layer.rot_z_deg * PI / 180.0).normalize()
+            } else {
+                base_facing
+            }
+            build_actor_pose(pos, tangent, facing, bank_deg * PI / 180.0, layer.forward_sign, speed_mps)
+        }
+
+        let wingmen: Vec<EvaluatedPose> = []
+        if active && layer.formation is .Some(form) {
+            let offs = eval_fleet_wingmen_offsets(form)
+            for off in offs {
+                let wpos = pose.pos
+                    .add(pose.right.scale(off.x))
+                    .add(pose.up.scale(off.y))
+                    .add(pose.facing.scale(off.z))
+                let wpose = build_actor_pose(wpos, pose.tangent, pose.facing, bank_deg * PI / 180.0, layer.forward_sign, speed_mps)
+                wingmen.push(wpose)
+            }
+        }
+
+        eval_layers.push(EvaluatedLayer {
+            layer_index: i,
+            layer_id: layer.id.clone(),
+            name: layer.name.clone(),
+            kind: layer.kind,
+            asset_path: layer.asset_path.clone(),
+            authority: layer.authority,
+            active,
+            pose,
+            look_target,
+            wingmen,
+        })
+    }
+
+    let active_cut_id = ""
+    let active_camera_layer_id = ""
+    let active_fov_deg = 42.0
+    for cut in p.camera_cuts {
+        if t >= cut.t_start && t <= cut.t_end {
+            active_cut_id = cut.id.clone()
+            active_camera_layer_id = cut.camera_layer_id.clone()
+            active_fov_deg = cut.fov_deg
+            break
+        }
+    }
+
+    let active_hints: Vec<HintEvent> = []
+    for h in p.hints {
+        if t >= h.t_start && t <= h.t_end {
+            active_hints.push(h.clone())
+        }
+    }
+
+    EvaluatedScene {
+        t,
+        layers: eval_layers,
+        active_cut_id,
+        active_camera_layer_id,
+        active_fov_deg,
+        active_hints,
+    }
+}
+
+/// Homeworld-style 3D handle drag math:
+/// - Default: horizontal XZ plane at `handle_pos.y` (in `Stage` mode, deck-snapped to `y = 0.0`).
+/// - With `alt_held` (Option key): vertical Y altitude drag along camera-facing vertical plane.
+pub fn drag_handle_position(ray: Ray, handle_pos: Vec3, alt_held: bool, cam_eye: Vec3, mode: SceneMode) -> Option<Vec3> {
+    if alt_held {
+        let to_cam = vec3(cam_eye.x - handle_pos.x, 0.0, cam_eye.z - handle_pos.z).normalize()
+        let .Some(hit) = ray_plane(ray, handle_pos, to_cam) else { return .None }
+        let y_clamped = if mode is .Stage && hit.y < 0.0 { 0.0 } else { hit.y }
+        return .Some(vec3(handle_pos.x, y_clamped, handle_pos.z))
+    }
+    let plane_y = if mode is .Stage { 0.0 } else { handle_pos.y }
+    let .Some(hit) = ray_plane(ray, vec3(handle_pos.x, plane_y, handle_pos.z), vec3(0.0, 1.0, 0.0)) else { return .None }
+    .Some(vec3(hit.x, plane_y, hit.z))
+}
+
+/// Axis-constrained 3D translate gizmo drag: projects `ray` onto the camera-facing plane
+/// containing `axis` through `anchor`, returning `anchor + axis * scalar`.
+pub fn drag_along_axis(ray: Ray, anchor: Vec3, axis_raw: Vec3, cam_eye: Vec3) -> Option<Vec3> {
+    let axis = axis_raw.normalize()
+    let to_cam = cam_eye.sub(anchor)
+    let side = to_cam.cross(axis)
+    let plane_n = if side.len_sq() > 1e-6 {
+        axis.cross(side).normalize()
+    } else {
+        // Fallback perpendicular vector when camera looks right down the axis
+        let ref_v = if axis.y.abs() < 0.9 { vec3(0.0, 1.0, 0.0) } else { vec3(1.0, 0.0, 0.0) }
+        axis.cross(ref_v).normalize()
+    }
+    let .Some(hit) = ray_plane(ray, anchor, plane_n) else { return .None }
+    let proj = hit.sub(anchor).dot(axis)
+    .Some(anchor.add(axis.scale(proj)))
+}
+
+/// Move a layer to `new_world_pos` at time `t` with After Effects auto-keying:
+/// - Subtracts parent world offset if `parent_id` is set.
+/// - If a waypoint exists within `0.25s` of `t` (or the layer has 1 waypoint), updates it.
+/// - Otherwise inserts a new sorted `Waypoint` at `t`!
+/// Returns the updated/inserted waypoint index.
+pub fn move_layer_at_t(mut p: SceneProject, layer_idx: u64, t: f64, new_world_pos: Vec3) -> u64 {
+    if layer_idx >= p.layers.len() { return 0u64 }
+    let local_pos = new_world_pos
+    let pid = p.layers[layer_idx].parent_id.clone()
+    if !pid.is_empty() {
+        if p.find_layer_index(pid) is .Some(pi) {
+            let (ppos, _) = eval_layer_world_pos(p, pi, t)
+            local_pos = new_world_pos.sub(ppos)
+        }
+    }
+
+    let n = p.layers[layer_idx].waypoints.len()
+    if n == 0u64 {
+        p.layers[layer_idx].waypoints.push(Waypoint { t, pos: local_pos, ease: .MinJerk })
+        return 0u64
+    }
+    if n == 1u64 {
+        p.layers[layer_idx].waypoints[0].pos = local_pos
+        return 0u64
+    }
+
+    // Check for an existing waypoint within 0.25s of t
+    let best_i: i64 = -1
+    let best_dt = 0.251
+    for i in 0u64..n {
+        let dt = (p.layers[layer_idx].waypoints[i].t - t).abs()
+        if dt < best_dt {
+            best_dt = dt
+            best_i = i.to_i64()
+        }
+    }
+    if best_i >= 0 {
+        let idx = best_i.to_u64()
+        p.layers[layer_idx].waypoints[idx].pos = local_pos
+        return idx
+    }
+
+    // Auto-insert a new waypoint in sorted t order
+    let next: Vec<Waypoint> = Vec.with_capacity(n + 1u64)
+    let inserted = false
+    let out_idx: u64 = n
+    for i in 0u64..n {
+        let w = p.layers[layer_idx].waypoints[i]
+        if !inserted && t < w.t {
+            out_idx = next.len()
+            next.push(Waypoint { t, pos: local_pos, ease: .MinJerk })
+            inserted = true
+        }
+        next.push(w)
+    }
+    if !inserted {
+        out_idx = next.len()
+        next.push(Waypoint { t, pos: local_pos, ease: .MinJerk })
+    }
+    p.layers[layer_idx].waypoints = next
+    out_idx
+}
+
+/// Validate scene integrity, parent chains, timing spans, and character walk speed (`> 1.6 m/s`).
+/// Findings are sorted worst-first (Error before Warning).
+pub fn validate_scene(p: SceneProject) -> ValidationReport {
+    let errors: Vec<ValidationFinding> = []
+    let warnings: Vec<ValidationFinding> = []
+
+    if p.duration_s <= 0.0 {
+        errors.push(ValidationFinding {
+            severity: .Error, rule: "SCENE_DURATION", target: p.name.clone(),
+            message: "Scene duration must be > 0.0s (got ${p.duration_s}s).",
+            fix: "Set duration_s to a positive duration such as 10.0.",
+        })
+    }
+    if p.fps <= 0.0 {
+        errors.push(ValidationFinding {
+            severity: .Error, rule: "SCENE_FPS", target: p.name.clone(),
+            message: "Scene fps must be > 0 (got ${p.fps}).",
+            fix: "Set fps to 30.0 (standard 3D broadcast).",
+        })
+    }
+
+    // Check duplicate layer IDs & per-layer rules
+    for i in 0u64..p.layers.len() {
+        let l = p.layers[i]
+        for j in (i + 1u64)..p.layers.len() {
+            if p.layers[j].id == l.id {
+                errors.push(ValidationFinding {
+                    severity: .Error, rule: "DUPLICATE_LAYER_ID", target: l.id.clone(),
+                    message: "Duplicate layer id '${l.id}'.",
+                    fix: "Assign a unique id to each layer in layers[].",
+                })
+            }
+        }
+        if l.in_s > l.out_s {
+            errors.push(ValidationFinding {
+                severity: .Error, rule: "LAYER_SPAN", target: l.id.clone(),
+                message: "Layer '${l.id}' has in_s (${l.in_s}) > out_s (${l.out_s}).",
+                fix: "Ensure in_s <= out_s.",
+            })
+        }
+        if !l.parent_id.is_empty() {
+            if l.parent_id == l.id {
+                errors.push(ValidationFinding {
+                    severity: .Error, rule: "PARENT_CYCLE", target: l.id.clone(),
+                    message: "Layer '${l.id}' cannot parent to itself.",
+                    fix: "Clear parent_id or choose another parent layer.",
+                })
+            } else if p.find_layer_index(l.parent_id.clone()).is_none() {
+                errors.push(ValidationFinding {
+                    severity: .Error, rule: "MISSING_PARENT", target: l.id.clone(),
+                    message: "Layer '${l.id}' references unknown parent_id '${l.parent_id}'.",
+                    fix: "Set parent_id to an existing layer id or empty string.",
+                })
+            }
+        }
+        if l.waypoints.is_empty() && !(l.kind is .Stage) {
+            warnings.push(ValidationFinding {
+                severity: .Warning, rule: "NO_WAYPOINTS", target: l.id.clone(),
+                message: "Layer '${l.id}' has no waypoints (defaults to origin).",
+                fix: "Add at least one Waypoint with t and pos.",
+            })
+        }
+        // Waypoint monotonicity + Character walk-speed check (> 1.6 m/s)
+        let max_walk = p.ai_freedom.max_character_walk_mps
+        for k in 0u64..l.waypoints.len() {
+            if k + 1u64 < l.waypoints.len() {
+                let w0 = l.waypoints[k]
+                let w1 = l.waypoints[k + 1u64]
+                if w1.t < w0.t {
+                    errors.push(ValidationFinding {
+                        severity: .Error, rule: "WAYPOINT_ORDER", target: l.id.clone(),
+                        message: "Layer '${l.id}' waypoint ${k + 1} time (${w1.t}s) precedes waypoint $k (${w0.t}s).",
+                        fix: "Sort waypoints in non-decreasing t order.",
+                    })
+                } else if l.kind is .Character && w1.t > w0.t {
+                    let dist = w1.pos.sub(w0.pos).len()
+                    let speed = dist / (w1.t - w0.t)
+                    if speed > max_walk {
+                        warnings.push(ValidationFinding {
+                            severity: .Warning, rule: "WALK_SPEED", target: l.id.clone(),
+                            message: "Character '${l.name}' moves at ${speed} m/s between wp $k and ${k + 1} (limit ${max_walk} m/s).",
+                            fix: "Increase time between waypoints or shorten travel distance so speed <= ${max_walk} m/s.",
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    // Check camera cuts
+    for cut in p.camera_cuts {
+        if cut.t_start >= cut.t_end {
+            errors.push(ValidationFinding {
+                severity: .Error, rule: "CUT_SPAN", target: cut.id.clone(),
+                message: "Camera cut '${cut.id}' has t_start (${cut.t_start}) >= t_end (${cut.t_end}).",
+                fix: "Set t_end > t_start.",
+            })
+        }
+        if p.find_layer_index(cut.camera_layer_id.clone()).is_none() {
+            errors.push(ValidationFinding {
+                severity: .Error, rule: "CUT_MISSING_CAMERA", target: cut.id.clone(),
+                message: "Camera cut '${cut.id}' references missing camera '${cut.camera_layer_id}'.",
+                fix: "Point camera_layer_id to an existing Camera layer.",
+            })
+        }
+    }
+
+    // Check hints
+    for h in p.hints {
+        if h.t_start > h.t_end {
+            errors.push(ValidationFinding {
+                severity: .Error, rule: "HINT_SPAN", target: h.id.clone(),
+                message: "Hint '${h.id}' has t_start (${h.t_start}) > t_end (${h.t_end}).",
+                fix: "Ensure t_start <= t_end.",
+            })
+        }
+        if p.find_layer_index(h.layer_id.clone()).is_none() {
+            errors.push(ValidationFinding {
+                severity: .Error, rule: "HINT_MISSING_LAYER", target: h.id.clone(),
+                message: "Hint '${h.id}' references missing layer '${h.layer_id}'.",
+                fix: "Point layer_id to an existing layer.",
+            })
+        }
+        if !h.target_layer_id.is_empty() && p.find_layer_index(h.target_layer_id.clone()).is_none() {
+            warnings.push(ValidationFinding {
+                severity: .Warning, rule: "HINT_MISSING_TARGET", target: h.id.clone(),
+                message: "Hint '${h.id}' references missing target_layer_id '${h.target_layer_id}'.",
+                fix: "Update target_layer_id to a valid layer or clear it.",
+            })
+        }
+    }
+
+    let err_count = errors.len()
+    let warn_count = warnings.len()
+    let findings: Vec<ValidationFinding> = []
+    for e in errors { findings.push(e.clone()) }
+    for w in warnings { findings.push(w.clone()) }
+    ValidationReport { ok: err_count == 0, errors: err_count, warnings: warn_count, findings }
+}
+
+priv fn fmt_signed_2dp(v: f64) -> str {
+    let neg = v < 0.0
+    let a = if neg { -v } else { v }
+    let scaled = (a * 100.0 + 0.5).to_i64()
+    let whole = scaled / 100
+    let frac = scaled % 100
+    let pad = if frac < 10 { "0" } else { "" }
+    let sign = if neg && scaled > 0 { "-" } else if !neg && scaled > 0 { "+" } else { "" }
+    "${sign}${whole}.${pad}${frac}"
+}
+
+priv fn fmt_plain_2dp(v: f64) -> str {
+    let neg = v < 0.0
+    let a = if neg { -v } else { v }
+    let scaled = (a * 100.0 + 0.5).to_i64()
+    let whole = scaled / 100
+    let frac = scaled % 100
+    let pad = if frac < 10 { "0" } else { "" }
+    let sign = if neg && scaled > 0 { "-" } else { "" }
+    "${sign}${whole}.${pad}${frac}"
+}
+
+/// Validate scene integrity PLUS live actor-vs-stage clipping against `stage_grid` (if loaded),
+/// emitting `STAGE_CLIP` warnings with collision-free `suggested_pos` and `suggested_pos_bl`.
+pub fn validate_scene_with_stage(
+    p: SceneProject,
+    stage_grid: Option<StageObstacleGrid>,
+    t: f64 = 0.0,
+    actor_samples: [Vec<Vec3>] = [],
+) -> ValidationReport {
+    let rep = validate_scene(p)
+    let .Some(grid) = stage_grid else { return rep }
+    let clips = check_actors_clipping_stage(p, grid, t, actor_samples)
+    if clips.is_empty() { return rep }
+    for c in clips {
+        let pen_cm = (c.penetration_m * 100.0 + 0.5).to_i64()
+        let dx_s = fmt_signed_2dp(c.nudge_dx)
+        let dz_s = fmt_signed_2dp(c.nudge_dz)
+        let bx = if c.suggested_pos_bl.len() >= 3u64 { fmt_plain_2dp(c.suggested_pos_bl[0]) } else { "0.00" }
+        let by = if c.suggested_pos_bl.len() >= 3u64 { fmt_plain_2dp(c.suggested_pos_bl[1]) } else { "0.00" }
+        let bz = if c.suggested_pos_bl.len() >= 3u64 { fmt_plain_2dp(c.suggested_pos_bl[2]) } else { "0.00" }
+        rep.findings.push(ValidationFinding {
+            severity: .Warning,
+            rule: "STAGE_CLIP",
+            target: c.actor_id.clone(),
+            message: "clip: ${c.actor_name} intersects stage (~${pen_cm} cm) — nudge [$dx_s, $dz_s]",
+            fix: "Move ${c.actor_id} to pos_bl [$bx, $by, $bz] (clear of stage)",
+            suggested_pos: .Some(c.suggested_pos),
+            suggested_pos_bl: c.suggested_pos_bl.clone(),
+        })
+        rep.warnings += 1u64
+    }
+    rep
+}
