@@ -139,6 +139,7 @@ pub fn control_props_for_kind(kind: str) -> Vec<str> {
         "TTimeline" => ["caption", "duration_s", "fps", "playhead_s", "zoom", "tracks", "pinned_rows", "visible"],
         "TDirectorTimeline" => ["caption", "tracks", "duration_s", "playhead_s", "visible"],
         "TCard" => ["caption", "text", "visible"],
+        "TSettingsGroup" => ["caption", "text", "visible"],
         "TMarkdown" => ["caption", "text", "visible"],
         "TEmptyState" => ["caption", "text", "visible"],
         "TVStack" => ["caption", "visible"],
@@ -199,6 +200,7 @@ fn control_struct_type(kind: str) -> str {
         "TTimeline" => "TTimeline",
         "TDirectorTimeline" => "TDirectorTimeline",
         "TCard" => "TCard",
+        "TSettingsGroup" => "TCard",
         "TMarkdown" => "TCard",
         "TEmptyState" => "TCard",
         "TVStack" => "TCard",
@@ -304,7 +306,7 @@ pub fn emit_handler_unit(unit_ns: str, form: visual_blood_core.Form) -> str {
 }
 
 fn is_container_kind(kind: str) -> bool {
-    kind == "TCard" || kind == "TVStack" || kind == "THStack" || kind == "TSplitView" || kind == "TDisclosureGroup" || kind == "TDropZone" || kind == "TFrame"
+    kind == "TCard" || kind == "TSettingsGroup" || kind == "TVStack" || kind == "THStack" || kind == "TSplitView" || kind == "TDisclosureGroup" || kind == "TDropZone" || kind == "TFrame"
 }
 
 fn emit_str_vec_literal(pipe_text: str, fallback: str) -> str {
@@ -392,6 +394,7 @@ fn emit_control_expr_with_children(project: visual_blood_core.Project, form: vis
         "TTabControl" => "blood_swift_kit.tab_strip(form.${fid}.items.clone(), [], form.${fid}.selected.clone(), \"top\", \"${ev}\")",
         "TMenuButton" => "rad_menu_button(form.${fid}.caption.clone(), form.${fid}.items.clone(), \"${ev}\")",
         "TCard" => "blood_swift_kit.card(form.${fid}.caption.clone(), form.${fid}.text.clone(), ${children_expr})",
+        "TSettingsGroup" => "blood_swift_kit.settings_group(form.${fid}.caption.clone(), form.${fid}.text.clone(), ${children_expr})",
         "TVStack" => "blood_swift_kit.vstack(8.0, 8.0, ${children_expr})",
         "THStack" => "blood_swift_kit.hstack(8.0, 4.0, ${children_expr})",
         "TSplitView" => "blood_swift_kit.hsplit(${children_expr})",
@@ -1825,7 +1828,7 @@ pub fn ensure_staged_pkg_ready(blood_bin: str, root: str) -> (bool, str) needs {
     let lock_path = "${root}/package.lock"
     let lock_body = try { std.sys.Fs.read_text(lock_path)? } catch { _ => "" }
     let blood_deps_ok = !lock_body.contains("anomalyco/blood.git") || lock_body.contains("refs/tags/v0.0.28")
-    if !lock_body.is_empty() && lock_body.contains("v0.12.0") && blood_deps_ok {
+    if !lock_body.is_empty() && lock_body.contains("v0.13.0") && blood_deps_ok {
         let (fetch_ok, _) = run_step(blood_bin, ["pkg", "fetch"], root)
         if fetch_ok {
             return (true, "")
@@ -1973,7 +1976,7 @@ pub fn build_project_bundle(s: IdeState, debug_mode: bool, force_release: bool, 
     }
     let eff_caps = visual_blood_core.emit_package_blood_caps(s.project, base_caps)
     let extra_deps = "${visual_blood_core.emit_package_blood_deps(s.project)}${emit_audio_ui_pkg_dep(s.project)}${emit_daw_pkg_deps(s.project)}${emit_timeline_scene3d_pkg_deps(s.project)}"
-    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"${short_ver}\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    deps: [\n${core_dep}${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.12.0\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
+    let pkg_manifest = "Package {\n    name: \"${unit_ns}\"\n    version: \"${short_ver}\"\n    src: \"src\"\n    entry: \"${unit_ns}.main\"\n    caps: ${eff_caps}\n    deps: [\n${core_dep}${extra_deps}        Dep {\n            name: \"blood_swift_kit\"\n            source: .Git {\n                url: \"file:///Users/dennisvriend/projects/blood-swift-kit\"\n                tag: \"v0.13.0\"\n                path: \"pkg/blood_swift_kit\"\n            }\n            caps: []\n            allow_ffi: true\n        }\n    ]\n}\n"
 
     let icon_file = ""
     if !opts.icon_path.trim().is_empty() && file_exists(opts.icon_path.trim()) {

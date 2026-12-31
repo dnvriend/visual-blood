@@ -78,6 +78,7 @@ fn render_component_node(c: visual_blood_core.Component, action_prefix: str) -> 
         "TSymbol" => blood_swift_kit.symbol(if c.text.is_empty() { "star.fill" } else { c.text }),
         "TSeparator" => blood_swift_kit.divider(),
         "TCard" => blood_swift_kit.card(c.label, c.text, []),
+        "TSettingsGroup" => blood_swift_kit.settings_group(c.label, c.text, []),
         "TToast" => blood_swift_kit.toast(c.label, if c.text.is_empty() { "checkmark.circle.fill" } else { c.text }, "ok"),
         "TChart" => blood_swift_kit.chart(c.label, "bar", parse_chart_points(c.text)),
         "TPieChart" => blood_swift_kit.pie_chart(c.label, "donut", parse_chart_points(c.text)),

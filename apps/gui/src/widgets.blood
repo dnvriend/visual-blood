@@ -29,6 +29,7 @@ pub fn kind_symbol(kind: str) -> str {
         "TSwitch" => "switch.2",
         "TBadge" => "seal",
         "TCard" => "rectangle.on.rectangle",
+        "TSettingsGroup" => "slider.horizontal.3",
         "TDataGrid" => "tablecells",
         "TChart" => "chart.xyaxis.line",
         "TPieChart" => "chart.pie.fill",

@@ -4,9 +4,9 @@ Lock {
       name: "blood_swift_kit"
       url: "file:///Users/dennisvriend/projects/blood-swift-kit"
       version: "0.12.0"
-      ref: "refs/tags/v0.12.0"
-      commit: "b43e4e7c01f1f69aa7ae4ad5dc6578d1aabf5595"
-      hash: "blake3:080377600a335bf4473ed4239365b64e3e71fff9d63d144b3225bc38316c38c0"
+      ref: "refs/tags/v0.13.0"
+      commit: "8c9b26858c7d6b6144e946a72dd7cb4cdec57f83"
+      hash: "blake3:9c38bf627a84252f8390ec39295c5db86eb467847fa3d354a5953d0c305b6c37"
       path: "pkg/blood_swift_kit"
       allow_ffi: true
     }
